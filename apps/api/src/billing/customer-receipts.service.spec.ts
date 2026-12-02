@@ -362,6 +362,58 @@ describe('CustomerReceiptsService', () => {
     expect(ledger.registrarComprobante).toHaveBeenCalledTimes(1);
   });
 
+  it('reconoce como el mismo recaudo las aplicaciones repetidas en otro orden', async () => {
+    const request = {
+      ...dto,
+      monto: 80_000,
+      aplicaciones: [
+        { invoiceId: 'invoice-1', amount: 40_000 },
+        { invoiceId: 'invoice-2', amount: 40_000 },
+      ],
+    };
+    tx.invoice.findMany.mockResolvedValue([
+      {
+        id: 'invoice-1',
+        numero: 'FV-001',
+        customerId: 'customer-1',
+        terceroId: 'third-party-1',
+        total: new Prisma.Decimal(126_000),
+        status: 'ISSUED',
+      },
+      {
+        id: 'invoice-2',
+        numero: 'FV-002',
+        customerId: 'customer-1',
+        terceroId: 'third-party-2',
+        total: new Prisma.Decimal(100_000),
+        status: 'ISSUED',
+      },
+    ]);
+    tx.comprobanteContable.findMany.mockResolvedValue([
+      { origenId: 'invoice-1' },
+      { origenId: 'invoice-2' },
+    ]);
+
+    await service.create('tenant-1', 'user-1', request);
+    const requestHash = createdReceiptInputs[0].data.requestHash;
+    expect(requestHash).toBe(
+      'ff95bf29397366a164454e9ddf81c8934a2c57cc8570063350c74270183fd914',
+    );
+    tx.customerReceipt.findUnique.mockReset().mockResolvedValue({
+      id: 'receipt-1',
+      requestHash,
+    });
+
+    const replay = await service.create('tenant-1', 'user-1', {
+      ...request,
+      aplicaciones: [...request.aplicaciones].reverse(),
+    });
+
+    expect(replay).toEqual(expect.objectContaining({ id: 'receipt-1' }));
+    expect(tx.customerReceipt.create).toHaveBeenCalledTimes(1);
+    expect(ledger.registrarComprobante).toHaveBeenCalledTimes(1);
+  });
+
   it('rechecks idempotency after a concurrent request releases the invoice lock', async () => {
     await service.create('tenant-1', 'user-1', dto);
     const requestHash = createdReceiptInputs[0]?.data.requestHash;
