@@ -41,6 +41,20 @@ rollout a Production debe ser una operación independiente, después de validar
 compatibilidad API/esquema, backup y rollback. Este repositorio no añade un
 workflow de despliegue Production ni ejecuta rollouts.
 
+## Configuración del frontend Docker
+
+La imagen web self-hosted requiere el argumento de build público
+`NEXT_PUBLIC_API_URL`, utilizado por componentes cliente para formar URLs de
+recursos servidos por la API. El Dockerfile falla si falta, para evitar una
+imagen que apunte silenciosamente a `localhost:4000`. Esta URL queda incluida
+en el JavaScript público y no debe contener secretos.
+
+En runtime, configurar `API_URL` con la URL privada de API alcanzable desde la
+red de la web (por ejemplo, `http://api:4000` dentro de Compose). El BFF usa
+`API_URL` antes de `NEXT_PUBLIC_API_URL`; la imagen no contiene ni necesita
+credenciales de backend. Para Vercel se mantiene la configuración de variables
+del proyecto y su build normal.
+
 ## Frontend de staging en Vercel
 
 El propietario confirmó el 2026-10-24 que `staging.dusema.com` debe apuntar a
