@@ -6,11 +6,13 @@ import {
   useCreateProduct,
   useUpdateProduct,
 } from '@/features/billing/hooks/use-billing';
+import { useMe } from '@/features/auth/hooks/use-auth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Plus, Loader2, Pencil } from 'lucide-react';
+import { ProductTaxDeclarationPanel } from '@/features/billing/components/product-tax-declaration-panel';
 
 function cop(n: number) {
   return new Intl.NumberFormat('es-CO', {
@@ -21,6 +23,17 @@ function cop(n: number) {
 }
 
 export default function ProductosPage() {
+  const me = useMe();
+  const user = me.data?.user;
+  const taxDeclarationIdentity =
+    !me.isError &&
+    !me.isLoading &&
+    !me.isFetching &&
+    user?.rol === 'ADMIN' &&
+    user.id &&
+    user.tenantId
+      ? { userId: user.id, tenantId: user.tenantId }
+      : undefined;
   const [search, setSearch] = useState('');
   const { data: products, isLoading } = useProducts(search || undefined);
   const createMutation = useCreateProduct();
@@ -175,6 +188,16 @@ export default function ProductosPage() {
                 <p className="text-xs text-muted-foreground">
                   {cop(p.precio)} — IVA {p.impuesto}%
                 </p>
+                {taxDeclarationIdentity && (
+                  <ProductTaxDeclarationPanel
+                    key={JSON.stringify([
+                      taxDeclarationIdentity.tenantId,
+                      taxDeclarationIdentity.userId,
+                    ])}
+                    productServiceId={p.id}
+                    identity={taxDeclarationIdentity}
+                  />
+                )}
               </div>
               <Button variant="ghost" size="sm" onClick={() => startEdit(p)}>
                 <Pencil className="size-3.5" />

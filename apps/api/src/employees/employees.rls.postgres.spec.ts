@@ -264,6 +264,8 @@ describe('empleados PostgreSQL RLS', () => {
       { tableName: 'pila_exports' },
       { tableName: 'pila_ubicaciones_laborales' },
       { tableName: 'product_services' },
+      { tableName: 'product_tax_declaration_components' },
+      { tableName: 'product_tax_declarations' },
       { tableName: 'rangos_numeracion_electronica' },
       { tableName: 'resultados_intentos_facturas_electronicas' },
       { tableName: 'secuencias_comprobante' },

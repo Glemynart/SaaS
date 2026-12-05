@@ -167,6 +167,23 @@ enum ImpuestoTipo {
   EXENTO
 }
 
+enum ProductTaxDeclarationStatus {
+  PENDING_REVIEW
+}
+
+enum ProductTaxDeclarationComponentKind {
+  TAX_REFERENCE
+  CLASSIFICATION_REFERENCE
+  OTHER_REFERENCE
+}
+
+enum ProductTaxReferenceSystem {
+  DIAN
+  MATIAS
+  INTERNAL
+  OTHER
+}
+
 enum TipoDocIdentidad {
   CC
   CE
@@ -430,6 +447,7 @@ model User {
   employeeDisbursementsVerified        EmployeeDisbursement[]         @relation("EmployeeDisbursementVerifiedBy")
   employeeDisbursementsCancelled       EmployeeDisbursement[]         @relation("EmployeeDisbursementCancelledBy")
   employeeDisbursementReversalsCreated EmployeeDisbursementReversal[] @relation("EmployeeDisbursementReversalCreatedBy")
+  productTaxDeclarationsCreated       ProductTaxDeclaration[]         @relation("ProductTaxDeclarationActor")
 
   @@unique([tenantId, email]) // Un email es único por empresa, no globalmente
   @@unique([tenantId, id], map: "users_tenantId_id_key")
@@ -1860,10 +1878,60 @@ model ProductService {
   precio      Decimal @db.Decimal(12, 2)
   impuesto    Decimal @default(19) @db.Decimal(5, 2)
   activo      Boolean @default(true)
+  taxDeclarations ProductTaxDeclaration[]
 
+  @@unique([id, tenantId], map: "product_services_id_tenant_key")
   @@index([tenantId])
   @@index([tenantId, activo])
   @@map("product_services")
+}
+
+// Administrative tax declarations are immutable proposals. They are not
+// selected by Billing and cannot authorize a fiscal snapshot or issuance.
+model ProductTaxDeclaration {
+  id                    String                       @id @default(uuid())
+  createdAt             DateTime                     @default(now())
+  tenantId              String
+  productServiceId      String
+  version               Int
+  contentHash           String?                      @db.VarChar(64)
+  status                ProductTaxDeclarationStatus @default(PENDING_REVIEW)
+  declaredEffectiveFrom DateTime?                    @db.Date
+  declaredEffectiveTo   DateTime?                    @db.Date
+  actorId               String
+  idempotencyKey        String                       @db.VarChar(36)
+
+  product    ProductService                  @relation(fields: [productServiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  actor      User                            @relation("ProductTaxDeclarationActor", fields: [tenantId, actorId], references: [tenantId, id], onDelete: Restrict)
+  components ProductTaxDeclarationComponent[]
+
+  @@unique([tenantId, productServiceId, version], map: "product_tax_declarations_product_version_key")
+  @@unique([tenantId, idempotencyKey], map: "product_tax_declarations_idempotency_key")
+  @@unique([id, tenantId], map: "product_tax_declarations_id_tenant_key")
+  @@index([tenantId, productServiceId, createdAt])
+  @@map("product_tax_declarations")
+}
+
+model ProductTaxDeclarationComponent {
+  id                     String                               @id @default(uuid())
+  tenantId               String
+  declarationId          String
+  position               Int
+  componentKind          ProductTaxDeclarationComponentKind
+  referenceSystem        ProductTaxReferenceSystem
+  referenceCode          String                               @db.VarChar(80)
+  referenceLabelSnapshot String                               @db.VarChar(160)
+  sourceLabel            String                               @db.VarChar(160)
+  sourceVersion          String?                              @db.VarChar(80)
+  sourceReference        String?                              @db.VarChar(500)
+  declaredRate           Decimal?                             @db.Decimal(7, 4)
+
+  declaration ProductTaxDeclaration @relation(fields: [declarationId, tenantId], references: [id, tenantId], onDelete: Restrict)
+
+  @@unique([tenantId, declarationId, position], map: "product_tax_declaration_components_position_key")
+  @@unique([id, tenantId], map: "product_tax_declaration_components_id_tenant_key")
+  @@index([tenantId, declarationId])
+  @@map("product_tax_declaration_components")
 }
 
 // =============================================================================
