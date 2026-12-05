@@ -592,6 +592,41 @@ describeWithIsolatedRuntime(
       ).rejects.toThrow('Product tax declarations are append-only');
     });
 
+    it('rejects adding components to a committed declaration with the runtime login', async () => {
+      const created = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        service.create(adminA, productA, proposal()),
+      );
+
+      await expect(
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          tenantPrisma.execute((tx) =>
+            tx.productTaxDeclarationComponent.create({
+              data: {
+                id: randomUUID(),
+                tenantId: tenantA,
+                declarationId: created.id,
+                position: 99,
+                componentKind:
+                  ProductTaxDeclarationComponentKind.OTHER_REFERENCE,
+                referenceSystem: ProductTaxReferenceSystem.OTHER,
+                referenceCode: 'LATE-APPEND',
+                referenceLabelSnapshot: 'Late append regression',
+                sourceLabel: 'Synthetic PostgreSQL regression',
+              },
+            }),
+          ),
+        ),
+      ).rejects.toThrow(
+        'Product tax declaration components must be inserted with their declaration',
+      );
+
+      await expect(
+        admin.productTaxDeclarationComponent.count({
+          where: { tenantId: tenantA, declarationId: created.id },
+        }),
+      ).resolves.toBe(2);
+    });
+
     it('does not apply pending proposals retroactively or change Billing, Ledger, or numbering', async () => {
       const before = {
         invoice: await admin.invoice.findUniqueOrThrow({

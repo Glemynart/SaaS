@@ -3131,28 +3131,42 @@ semántica/evidencia de reversos.
   migración añade RLS forzado, referencias compuestas tenant-scoped y
   privilegios runtime de lectura/inserción; la interfaz presenta el panel solo
   con identidad de sesión verificada y rol ADMIN.
+- La validación PostgreSQL encontró que un login runtime podía insertar un
+  componente en una declaración ya confirmada: las filas existentes eran
+  inmutables, pero el agregado podía cambiar sin actualizar su hash. La
+  migración `20261205110000_product_tax_declaration_component_write_scope`
+  restringe la inserción de componentes a la misma transacción que creó la
+  declaración; la prueba real conserva la creación inicial de múltiples
+  componentes y rechaza la inserción tardía.
 - La primera aplicación de la entrega sobre `main` encontró diferencias en
   `schema.prisma` y en la página del catálogo porque los commits H2 habían
   acumulado cambios funcionales previos. La rama candidata conserva el esquema
   y la página de `main`, incorporando únicamente los modelos de propuestas y
   el panel; se excluyó la antigua prueba de página, que cubría cambios previos
   ausentes de `main`.
-- Validación local repetida en la rama candidata hasta
-  `a6ec303d`: API 4 suites/42 pruebas; Web 5 suites/17 pruebas; typecheck API y
-  Web; ESLint focalizado; `prisma generate`, `prisma validate`; build API y
-  Web. El build Web conserva dos advertencias existentes de `<img>` en
-  configuración de identidad. La ruta BFF también conserva las cookies de
-  sesión renovadas en la respuesta 400 por JSON inválido; la regresión verifica
-  `HttpOnly`, `Secure`, `SameSite`, `Path`, `Cache-Control` y que no se invoque
-  la API.
-- La integración PostgreSQL de esta rama no se ejecutó: sigue faltando una
-  base desechable con procedencia verificada y conexiones administrativas y
-  runtime autenticadas. Los resultados PostgreSQL 17.11 de la rama H2 original
-  son evidencia histórica y no se presentan como repetidos sobre el candidato;
-  instalación limpia y actualización desde el baseline aún requieren esa
-  validación. Tampoco se ejecutó el flujo del panel en navegador; las pruebas
-  Web citadas cubren API de cliente, clave de caché, BFF y helpers, no son una
-  validación E2E de la interfaz.
-- No se hizo push ni se abrió PR. El consumo/costo actual y el efecto de
-  Vercel Preview frente al límite operativo de USD 5 siguen sin verificarse.
-  MATIAS, aprobación fiscal y transmisión permanecen fuera de este incremento.
+- Validación local final en el candidato sobre `main@1e8c153a`: PostgreSQL
+  17.11 aplicó 126 migraciones (123 de baseline y tres del candidato) tanto en
+  instalación limpia como en actualización. Bootstrap autenticó por SCRAM;
+  migrator aplicó migraciones y el verificador se conectó con login runtime
+  real. La suite PostgreSQL del candidato pasó 11/11 pruebas. El Browser E2E
+  pasó contra API y PostgreSQL descartables con dos tenants sintéticos; cubrió
+  ADMIN, rechazo de OPERADOR, versiones, hash, tarifa cero, `PENDING_REVIEW`,
+  validaciones, recarga, aislamiento y ausencia de efectos financieros. El
+  test no llamó al endpoint de emisión MATIAS.
+- También pasaron 28 pruebas unitarias focalizadas, typecheck de API, ESLint y
+  Prettier del spec afectado. El runner integrado construyó API/Web para el
+  E2E. Las bases usaron `tmpfs`, una red interna comprobada sin colisión, sin
+  puertos de contenedor publicados y sin volúmenes persistentes; el runner
+  limpió los recursos que creó.
+- Verificación de Vercel del 2026-12-05: plan Hobby; uso de los últimos 30
+  días, hasta las 05:00 del 2026-12-05: Functions Storage 3.33/10 GB para el
+  equipo (3.31 GB de `saa-s-web`) y Deployment Storage 1.80/10 GB (1.73 GB de
+  `saa-s-web`). `currentSpend` informó USD 0 y el presupuesto no está
+  configurado; el CLI no devolvió cifras de facturación, por lo que se conserva
+  ese dato como no verificable desde CLI. Hobby pausa el uso que excede el
+  incluido; abrir/actualizar un PR genera Preview y fusionar a `main` genera
+  Production. El margen actual permite solicitar un Preview monitorizado; su
+  consumo incremental debe observarse porque no se puede inferir del uso previo.
+  No se autoriza Production sin release compatible de API/esquema y aprobación
+  operativa. MATIAS, aprobación fiscal y transmisión permanecen fuera de este
+  incremento.
