@@ -31,7 +31,9 @@ async function proxy(
     auth.response.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
     return response;
   } catch (error) {
-    if (error instanceof InvalidJsonBodyError) return invalidJsonBodyResponse();
+    if (error instanceof InvalidJsonBodyError) {
+      return invalidJsonBodyResponse(auth.response);
+    }
     const response = privateNoStore(jsonError(error));
     auth.response.cookies.getAll().forEach((cookie) => response.cookies.set(cookie));
     return response;

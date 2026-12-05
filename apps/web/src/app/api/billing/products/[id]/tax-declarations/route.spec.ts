@@ -91,6 +91,25 @@ describe('product tax declaration BFF', () => {
     );
   });
 
+  it('preserves refreshed auth cookies when the submitted JSON is invalid', async () => {
+    const authResponse = adminContext();
+    const response = await POST(
+      new NextRequest(`http://localhost/api/billing/products/${productId}/tax-declarations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{invalid',
+      }),
+      { params: Promise.resolve({ id: productId }) },
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(authResponse.cookies.get('session')?.value).toBe('synthetic-session');
+    expect(response.cookies.get('session')?.value).toBe('synthetic-session');
+    expect(response.cookies.get('session')?.httpOnly).toBe(true);
+    expect(callBackend).not.toHaveBeenCalled();
+  });
+
   it('rejects malformed product identifiers before forwarding', async () => {
     adminContext();
     const response = await GET(

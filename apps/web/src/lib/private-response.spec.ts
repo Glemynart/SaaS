@@ -17,4 +17,25 @@ describe('private response helpers', () => {
       message: 'El cuerpo de la solicitud debe ser JSON válido',
     });
   });
+
+  it('copies session cookies while keeping the response private', () => {
+    const sessionResponse = NextResponse.json({ ok: true });
+    sessionResponse.cookies.set('session', 'synthetic-session', {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      path: '/',
+    });
+
+    const response = invalidJsonBodyResponse(sessionResponse);
+
+    expect(response.cookies.get('session')).toMatchObject({
+      value: 'synthetic-session',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      path: '/',
+    });
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+  });
 });
