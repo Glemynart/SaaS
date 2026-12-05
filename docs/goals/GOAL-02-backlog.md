@@ -3137,9 +3137,20 @@ semántica/evidencia de reversos.
   y la página de `main`, incorporando únicamente los modelos de propuestas y
   el panel; se excluyó la antigua prueba de página, que cubría cambios previos
   ausentes de `main`.
-- La validación de esta rama derivada de `main` está pendiente. La evidencia
-  PostgreSQL 17.11 ya registrada en la rama H2 original no se presenta como
-  repetida sobre este candidato. La integración real de PostgreSQL se ejecutará
-  con dos conexiones autenticadas y una base desechable antes de recomendar
-  merge. MATIAS, aprobación fiscal y transmisión permanecen fuera de este
-  incremento.
+- Validación local repetida en la rama candidata hasta
+  `a6ec303d`: API 4 suites/42 pruebas; Web 5 suites/17 pruebas; typecheck API y
+  Web; ESLint focalizado; `prisma generate`, `prisma validate`; build API y
+  Web. El build Web conserva dos advertencias existentes de `<img>` en
+  configuración de identidad. La ruta BFF también conserva las cookies de
+  sesión renovadas en la respuesta 400 por JSON inválido; la regresión verifica
+  `HttpOnly`, `Secure`, `SameSite`, `Path`, `Cache-Control` y que no se invoque
+  la API.
+- La integración PostgreSQL de esta rama no se ejecutó: sigue faltando una
+  base desechable con procedencia verificada y conexiones administrativas y
+  runtime autenticadas. Los resultados PostgreSQL 17.11 de la rama H2 original
+  son evidencia histórica y no se presentan como repetidos sobre el candidato;
+  instalación limpia y actualización desde el baseline aún requieren esa
+  validación.
+- No se hizo push ni se abrió PR. El consumo/costo actual y el efecto de
+  Vercel Preview frente al límite operativo de USD 5 siguen sin verificarse.
+  MATIAS, aprobación fiscal y transmisión permanecen fuera de este incremento.
