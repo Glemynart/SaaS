@@ -3150,7 +3150,9 @@ semántica/evidencia de reversos.
   runtime autenticadas. Los resultados PostgreSQL 17.11 de la rama H2 original
   son evidencia histórica y no se presentan como repetidos sobre el candidato;
   instalación limpia y actualización desde el baseline aún requieren esa
-  validación.
+  validación. Tampoco se ejecutó el flujo del panel en navegador; las pruebas
+  Web citadas cubren API de cliente, clave de caché, BFF y helpers, no son una
+  validación E2E de la interfaz.
 - No se hizo push ni se abrió PR. El consumo/costo actual y el efecto de
   Vercel Preview frente al límite operativo de USD 5 siguen sin verificarse.
   MATIAS, aprobación fiscal y transmisión permanecen fuera de este incremento.
