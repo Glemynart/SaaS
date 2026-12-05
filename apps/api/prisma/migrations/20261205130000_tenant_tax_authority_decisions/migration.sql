@@ -1,5 +1,62 @@
 BEGIN;
 
+DO $$
+DECLARE
+  snapshot_owner_oid OID;
+  session_user_oid OID;
+  session_user_is_superuser BOOLEAN;
+BEGIN
+  SELECT oid, rolsuper INTO session_user_oid, session_user_is_superuser
+    FROM pg_catalog.pg_roles WHERE rolname = session_user;
+  SELECT oid INTO snapshot_owner_oid
+    FROM pg_catalog.pg_roles
+   WHERE rolname = 'saas_fiscal_snapshot_function_owner';
+  IF snapshot_owner_oid IS NULL THEN
+    IF NOT session_user_is_superuser THEN
+      RAISE EXCEPTION 'Pre-create saas_fiscal_snapshot_function_owner and grant temporary SET-only membership to the migration identity';
+    END IF;
+    CREATE ROLE saas_fiscal_snapshot_function_owner
+      NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT
+      NOREPLICATION NOBYPASSRLS;
+    SELECT oid INTO snapshot_owner_oid
+      FROM pg_catalog.pg_roles
+     WHERE rolname = 'saas_fiscal_snapshot_function_owner';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles
+     WHERE oid = snapshot_owner_oid
+       AND (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolinherit
+            OR rolreplication OR rolbypassrls)
+  ) THEN
+    RAISE EXCEPTION 'saas_fiscal_snapshot_function_owner has unsafe role attributes';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_auth_members
+     WHERE member = snapshot_owner_oid
+  ) THEN
+    RAISE EXCEPTION 'saas_fiscal_snapshot_function_owner must not inherit another role';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_auth_members
+     WHERE roleid = snapshot_owner_oid AND member <> session_user_oid
+  ) THEN
+    RAISE EXCEPTION 'Only the migration identity may temporarily SET saas_fiscal_snapshot_function_owner';
+  END IF;
+  IF NOT session_user_is_superuser
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid = snapshot_owner_oid
+          AND member = session_user_oid
+          AND set_option
+          AND NOT inherit_option
+          AND NOT admin_option
+     ) THEN
+    RAISE EXCEPTION 'Migration identity must have temporary SET-only membership in saas_fiscal_snapshot_function_owner';
+  END IF;
+END;
+$$;
+
 CREATE TYPE "TaxAuthorityEvidenceKind" AS ENUM (
   'AUTHORITY_DESIGNATION', 'TAX_APPLICABILITY', 'SELF_REVIEW_EXCEPTION', 'OFFICIAL_REFERENCE'
 );
@@ -266,9 +323,14 @@ CREATE TABLE "fiscal_tax_treatment_snapshots" (
 CREATE INDEX "fiscal_tax_treatment_snapshots_tenant_product_date_idx"
   ON "fiscal_tax_treatment_snapshots"("tenantId", "productServiceId", "applicableOn");
 
-GRANT SELECT ON TABLE public.fiscal_tax_treatment_snapshots
-TO saas_audit_log_function_owner;
+GRANT SELECT ("id", "snapshotHash", "tenantId", "electronicInvoiceLineId")
+ON TABLE public.fiscal_tax_treatment_snapshots
+TO saas_fiscal_snapshot_function_owner;
 SET ROLE saas_audit_log_function_owner;
+GRANT USAGE ON SCHEMA audit_private TO saas_fiscal_snapshot_function_owner;
+GRANT CREATE ON SCHEMA audit_private TO saas_fiscal_snapshot_function_owner;
+RESET ROLE;
+SET ROLE saas_fiscal_snapshot_function_owner;
 CREATE FUNCTION audit_private.protect_fiscal_snapshotted_invoice_line() RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -288,8 +350,6 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION audit_private.protect_fiscal_snapshotted_invoice_line() FROM PUBLIC;
-RESET ROLE;
-SET ROLE saas_audit_log_function_owner;
 DO $$
 BEGIN
   EXECUTE format(
@@ -302,6 +362,16 @@ RESET ROLE;
 CREATE TRIGGER "lineas_fe_fiscal_snapshot_immutability"
   BEFORE UPDATE OR DELETE ON "lineas_facturas_electronicas"
   FOR EACH ROW EXECUTE FUNCTION audit_private.protect_fiscal_snapshotted_invoice_line();
+SET ROLE saas_fiscal_snapshot_function_owner;
+DO $$
+BEGIN
+  EXECUTE format(
+    'REVOKE EXECUTE ON FUNCTION audit_private.protect_fiscal_snapshotted_invoice_line() FROM %I',
+    session_user
+  );
+END;
+$$;
+RESET ROLE;
 
 CREATE FUNCTION public.reject_tax_authority_mutation() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -413,6 +483,48 @@ AS $$
   )
 $$;
 REVOKE ALL ON FUNCTION audit_private.tax_actor_has_capability(TEXT, TEXT, TEXT, public."TaxAuthorityCapability") FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION audit_private.tax_actor_has_capability(TEXT, TEXT, TEXT, public."TaxAuthorityCapability")
+  TO saas_fiscal_snapshot_function_owner;
+RESET ROLE;
+SET ROLE saas_fiscal_snapshot_function_owner;
+CREATE FUNCTION audit_private.find_fiscal_treatment_snapshot(
+  p_tenant_id TEXT,
+  p_line_id TEXT,
+  p_application_grant_id TEXT
+) RETURNS TABLE (id TEXT, "snapshotHash" TEXT)
+LANGUAGE SQL STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT snapshot."id", snapshot."snapshotHash"
+    FROM public.fiscal_tax_treatment_snapshots AS snapshot
+   WHERE snapshot."tenantId" = p_tenant_id
+     AND snapshot."electronicInvoiceLineId" = p_line_id
+     AND p_tenant_id IS NOT NULL
+     AND p_tenant_id IS NOT DISTINCT FROM audit_private.current_tenant_id()
+     AND audit_private.current_actor_id() IS NOT NULL
+     AND audit_private.tax_actor_has_capability(
+       p_tenant_id,
+       audit_private.current_actor_id(),
+       p_application_grant_id,
+       'APPLY_TREATMENT'::public."TaxAuthorityCapability"
+     )
+$$;
+REVOKE ALL ON FUNCTION audit_private.find_fiscal_treatment_snapshot(TEXT, TEXT, TEXT) FROM PUBLIC;
+DO $$
+DECLARE runtime_role RECORD;
+BEGIN
+  FOR runtime_role IN SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('saas_api_runtime', 'saas_ci_runtime') LOOP
+    EXECUTE format(
+      'GRANT EXECUTE ON FUNCTION audit_private.find_fiscal_treatment_snapshot(TEXT, TEXT, TEXT) TO %I',
+      runtime_role.rolname
+    );
+  END LOOP;
+END;
+$$;
+RESET ROLE;
+SET ROLE saas_audit_log_function_owner;
+REVOKE CREATE ON SCHEMA audit_private FROM saas_fiscal_snapshot_function_owner;
 RESET ROLE;
 
 -- Replace tenant-only proposal access with the explicit tenant-scoped
@@ -610,12 +722,7 @@ CREATE POLICY "product_tax_decisions_tenant_policy" ON "product_tax_decisions"
 ALTER TABLE "fiscal_tax_treatment_snapshots" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "fiscal_tax_treatment_snapshots" FORCE ROW LEVEL SECURITY;
 CREATE POLICY "fiscal_tax_treatment_snapshots_tenant_policy" ON "fiscal_tax_treatment_snapshots"
-  USING (
-    "tenantId" = (SELECT audit_private.current_tenant_id())
-    AND audit_private.tax_actor_has_capability(
-      "tenantId", (SELECT audit_private.current_actor_id()), "applicationGrantId", 'APPLY_TREATMENT'
-    )
-  )
+  FOR INSERT
   WITH CHECK (
     "tenantId" = (SELECT audit_private.current_tenant_id())
     AND "capturedByUserId" = (SELECT audit_private.current_actor_id())
@@ -642,7 +749,7 @@ CREATE POLICY "fiscal_tax_treatment_snapshots_tenant_policy" ON "fiscal_tax_trea
                    AND e."kind" = 'TAX_APPLICABILITY')
   );
 CREATE POLICY "fiscal_tax_treatment_snapshots_function_owner_select"
-  ON "fiscal_tax_treatment_snapshots" FOR SELECT TO saas_audit_log_function_owner
+  ON "fiscal_tax_treatment_snapshots" FOR SELECT TO saas_fiscal_snapshot_function_owner
   USING (true);
 
 REVOKE ALL PRIVILEGES ON TABLE
@@ -668,8 +775,11 @@ BEGIN
   FOR runtime_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('saas_api_runtime', 'saas_ci_runtime') LOOP
     EXECUTE format('GRANT SELECT ON tax_authority_evidence, tax_authority_designations, tax_authority_designation_revocations TO %I', runtime_role.rolname);
     EXECUTE format('GRANT SELECT, INSERT ON tax_capability_grants, tax_capability_grant_capabilities, tax_capability_grant_revocations TO %I', runtime_role.rolname);
-    EXECUTE format('GRANT SELECT, INSERT ON product_tax_decisions, fiscal_tax_treatment_snapshots TO %I', runtime_role.rolname);
-    EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON tax_authority_evidence, tax_authority_designations, tax_authority_designation_revocations, tax_capability_grants, tax_capability_grant_capabilities, tax_capability_grant_revocations, product_tax_decisions, fiscal_tax_treatment_snapshots FROM %I', runtime_role.rolname);
+    EXECUTE format('GRANT SELECT, INSERT ON product_tax_decisions TO %I', runtime_role.rolname);
+    EXECUTE format('GRANT INSERT ON fiscal_tax_treatment_snapshots TO %I', runtime_role.rolname);
+    EXECUTE format('REVOKE ALL PRIVILEGES ON fiscal_tax_treatment_snapshots FROM %I', runtime_role.rolname);
+    EXECUTE format('GRANT INSERT ON fiscal_tax_treatment_snapshots TO %I', runtime_role.rolname);
+    EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON tax_authority_evidence, tax_authority_designations, tax_authority_designation_revocations, tax_capability_grants, tax_capability_grant_capabilities, tax_capability_grant_revocations, product_tax_decisions FROM %I', runtime_role.rolname);
   END LOOP;
 END;
 $$;

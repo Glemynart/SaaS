@@ -447,27 +447,37 @@ describeWithIsolatedRuntime(
       await Promise.all([admin.$disconnect(), runtime.$disconnect()]);
     });
 
-    it('uses a real runtime login with least-privilege table and database grants', async () => {
-      const identity = await runtime.$queryRaw<
-        {
-          current_user: string;
-          rolsuper: boolean;
-          rolcreatedb: boolean;
-          rolcreaterole: boolean;
-          rolinherit: boolean;
-          rolreplication: boolean;
-          rolbypassrls: boolean;
-          can_select_proposals: boolean;
-          can_insert_proposals: boolean;
-          can_update_proposals: boolean;
-          can_delete_proposals: boolean;
-          can_select_migrations: boolean;
-          can_create_schema: boolean;
-          can_create_database: boolean;
-          can_create_temp_table: boolean;
-          memberships: number;
-        }[]
-      >`
+  it('uses a real runtime login with least-privilege table and database grants', async () => {
+    const identity = await runtime.$queryRaw<
+      {
+        current_user: string;
+        rolsuper: boolean;
+        rolcreatedb: boolean;
+        rolcreaterole: boolean;
+        rolinherit: boolean;
+        rolreplication: boolean;
+        rolbypassrls: boolean;
+        can_select_proposals: boolean;
+        can_insert_proposals: boolean;
+        can_update_proposals: boolean;
+        can_delete_proposals: boolean;
+        can_select_snapshots: boolean;
+        can_select_any_snapshot_column: boolean;
+        can_select_snapshot_id: boolean;
+        can_select_snapshot_hash: boolean;
+        can_insert_snapshots: boolean;
+        can_update_snapshots: boolean;
+        can_delete_snapshots: boolean;
+        can_truncate_snapshots: boolean;
+        can_maintain_snapshots: boolean;
+        can_lookup_snapshot: boolean;
+        can_select_migrations: boolean;
+        can_create_schema: boolean;
+        can_create_database: boolean;
+        can_create_temp_table: boolean;
+        memberships: number;
+      }[]
+    >`
       SELECT current_user,
              role.rolsuper,
              role.rolcreatedb,
@@ -479,6 +489,16 @@ describeWithIsolatedRuntime(
              has_table_privilege(current_user, 'public.product_tax_declarations', 'INSERT') AS can_insert_proposals,
              has_table_privilege(current_user, 'public.product_tax_declarations', 'UPDATE') AS can_update_proposals,
              has_table_privilege(current_user, 'public.product_tax_declarations', 'DELETE') AS can_delete_proposals,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS can_select_snapshots,
+             has_any_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS can_select_any_snapshot_column,
+             has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'id', 'SELECT') AS can_select_snapshot_id,
+             has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'snapshotHash', 'SELECT') AS can_select_snapshot_hash,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'INSERT') AS can_insert_snapshots,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'UPDATE') AS can_update_snapshots,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'DELETE') AS can_delete_snapshots,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'TRUNCATE') AS can_truncate_snapshots,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'MAINTAIN') AS can_maintain_snapshots,
+             has_function_privilege(current_user, 'audit_private.find_fiscal_treatment_snapshot(text,text,text)', 'EXECUTE') AS can_lookup_snapshot,
              has_table_privilege(current_user, 'public._prisma_migrations', 'SELECT') AS can_select_migrations,
              has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_schema,
              has_database_privilege(current_user, current_database(), 'CREATE') AS can_create_database,
@@ -489,26 +509,36 @@ describeWithIsolatedRuntime(
       WHERE role.rolname = current_user
     `;
 
-      expect(identity).toEqual([
-        {
-          current_user: runtimeRole,
-          rolsuper: false,
-          rolcreatedb: false,
-          rolcreaterole: false,
-          rolinherit: false,
-          rolreplication: false,
-          rolbypassrls: false,
-          can_select_proposals: true,
-          can_insert_proposals: true,
-          can_update_proposals: false,
-          can_delete_proposals: false,
-          can_select_migrations: false,
-          can_create_schema: false,
-          can_create_database: false,
-          can_create_temp_table: false,
-          memberships: 0,
-        },
-      ]);
+    expect(identity).toEqual([
+      {
+        current_user: runtimeRole,
+        rolsuper: false,
+        rolcreatedb: false,
+        rolcreaterole: false,
+        rolinherit: false,
+        rolreplication: false,
+        rolbypassrls: false,
+        can_select_proposals: true,
+        can_insert_proposals: true,
+        can_update_proposals: false,
+        can_delete_proposals: false,
+        can_select_snapshots: false,
+        can_select_any_snapshot_column: false,
+        can_select_snapshot_id: false,
+        can_select_snapshot_hash: false,
+        can_insert_snapshots: true,
+        can_update_snapshots: false,
+        can_delete_snapshots: false,
+        can_truncate_snapshots: false,
+        can_maintain_snapshots: false,
+        can_lookup_snapshot: true,
+        can_select_migrations: false,
+        can_create_schema: false,
+        can_create_database: false,
+        can_create_temp_table: false,
+        memberships: 0,
+      },
+    ]);
 
     const helperPrivileges = await admin.$queryRaw<
       { publicCanExecute: boolean; runtimeCanExecute: boolean }[]
@@ -550,6 +580,140 @@ describeWithIsolatedRuntime(
     `;
     expect(helperRole).toEqual([
       { canLogin: false, bypassRls: false, runtimeCanSetRole: false },
+    ]);
+    const snapshotFunctionRole = await admin.$queryRaw<
+      {
+        canLogin: boolean;
+        superuser: boolean;
+        createDatabase: boolean;
+        createRole: boolean;
+        inherit: boolean;
+        replication: boolean;
+        bypassRls: boolean;
+        runtimeCanSetRole: boolean;
+        canReadSnapshots: boolean;
+        canReadSnapshotId: boolean;
+        canReadSnapshotHash: boolean;
+        canReadSnapshotTenantLine: boolean;
+        cannotReadSnapshotPayload: boolean;
+        canInsertSnapshots: boolean;
+        canUpdateSnapshots: boolean;
+        canDeleteSnapshots: boolean;
+        canTruncateSnapshots: boolean;
+        canMaintainSnapshots: boolean;
+        canReadProposals: boolean;
+        canCreateAuditPrivateObjects: boolean;
+        canCheckCapabilities: boolean;
+      }[]
+    >`
+      SELECT role.rolcanlogin AS "canLogin",
+             role.rolsuper AS "superuser",
+             role.rolcreatedb AS "createDatabase",
+             role.rolcreaterole AS "createRole",
+             role.rolinherit AS "inherit",
+             role.rolreplication AS "replication",
+             role.rolbypassrls AS "bypassRls",
+             pg_catalog.pg_has_role('saas_ci_runtime', role.oid, 'SET') AS "runtimeCanSetRole",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS "canReadSnapshots",
+             has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'id', 'SELECT') AS "canReadSnapshotId",
+             has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'snapshotHash', 'SELECT') AS "canReadSnapshotHash",
+             (has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'tenantId', 'SELECT')
+              AND has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'electronicInvoiceLineId', 'SELECT')) AS "canReadSnapshotTenantLine",
+             NOT EXISTS (
+               SELECT 1 FROM pg_catalog.pg_attribute AS attribute
+                WHERE attribute.attrelid = 'public.fiscal_tax_treatment_snapshots'::regclass
+                  AND attribute.attnum > 0
+                  AND NOT attribute.attisdropped
+                  AND attribute.attname NOT IN ('id', 'snapshotHash', 'tenantId', 'electronicInvoiceLineId')
+                  AND has_column_privilege(role.rolname, attribute.attrelid, attribute.attnum, 'SELECT')
+             ) AS "cannotReadSnapshotPayload",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'INSERT') AS "canInsertSnapshots",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'UPDATE') AS "canUpdateSnapshots",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'DELETE') AS "canDeleteSnapshots",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'TRUNCATE') AS "canTruncateSnapshots",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'MAINTAIN') AS "canMaintainSnapshots",
+             has_table_privilege(role.rolname, 'public.product_tax_declarations', 'SELECT') AS "canReadProposals",
+             has_schema_privilege(role.rolname, 'audit_private', 'CREATE') AS "canCreateAuditPrivateObjects",
+             has_function_privilege(role.rolname, 'audit_private.tax_actor_has_capability(text,text,text,public."TaxAuthorityCapability")', 'EXECUTE') AS "canCheckCapabilities"
+        FROM pg_catalog.pg_roles role
+       WHERE role.rolname = 'saas_fiscal_snapshot_function_owner'
+    `;
+    expect(snapshotFunctionRole).toEqual([
+      {
+        canLogin: false,
+        superuser: false,
+        createDatabase: false,
+        createRole: false,
+        inherit: false,
+        replication: false,
+        bypassRls: false,
+        runtimeCanSetRole: false,
+        canReadSnapshots: false,
+        canReadSnapshotId: true,
+        canReadSnapshotHash: true,
+        canReadSnapshotTenantLine: true,
+        cannotReadSnapshotPayload: true,
+        canInsertSnapshots: false,
+        canUpdateSnapshots: false,
+        canDeleteSnapshots: false,
+        canTruncateSnapshots: false,
+        canMaintainSnapshots: false,
+        canReadProposals: false,
+        canCreateAuditPrivateObjects: false,
+        canCheckCapabilities: true,
+      },
+    ]);
+    const snapshotFunctionAcl = await admin.$queryRaw<
+      {
+        name: string;
+        owner: string;
+        securityDefiner: boolean;
+        config: string[];
+        publicCanExecute: boolean;
+        runtimeCanExecute: boolean;
+        migratorCanExecute: boolean;
+      }[]
+    >`
+      SELECT fn.proname AS name,
+             fn.proowner::regrole::text AS owner,
+             fn.prosecdef AS "securityDefiner",
+             fn.proconfig AS config,
+             EXISTS (
+               SELECT 1 FROM pg_catalog.aclexplode(
+                 COALESCE(fn.proacl, pg_catalog.acldefault('f', fn.proowner))
+               ) acl
+               WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+             ) AS "publicCanExecute",
+             has_function_privilege('saas_ci_runtime', fn.oid, 'EXECUTE') AS "runtimeCanExecute",
+             has_function_privilege('saas_ci_migrator', fn.oid, 'EXECUTE') AS "migratorCanExecute"
+        FROM pg_catalog.pg_proc fn
+        JOIN pg_catalog.pg_namespace ns ON ns.oid = fn.pronamespace
+       WHERE ns.nspname = 'audit_private'
+         AND fn.proname IN (
+           'protect_fiscal_snapshotted_invoice_line',
+           'find_fiscal_treatment_snapshot'
+         )
+       ORDER BY fn.proname
+    `;
+    expect(snapshotFunctionAcl).toEqual([
+      {
+        name: 'find_fiscal_treatment_snapshot',
+        owner: 'saas_fiscal_snapshot_function_owner',
+        securityDefiner: true,
+        config: ['search_path=pg_catalog, pg_temp'],
+        publicCanExecute: false,
+        runtimeCanExecute: true,
+        migratorCanExecute: false,
+      },
+      {
+        name: 'protect_fiscal_snapshotted_invoice_line',
+        owner: 'saas_fiscal_snapshot_function_owner',
+        securityDefiner: true,
+        config: ['search_path=pg_catalog, pg_temp'],
+        publicCanExecute: false,
+        runtimeCanExecute: false,
+        migratorCanExecute: false,
+      },
     ]);
 
     const identityGuard = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
@@ -1429,6 +1593,100 @@ describeWithIsolatedRuntime(
     expect(JSON.stringify(storedSnapshot.componentsSnapshot)).not.toContain(
       'MATIAS-SYNTHETIC-MAPPING',
     );
+    const replayLookup = await inTenant(
+      tenantA,
+      reviewerA,
+      UserRole.OPERADOR,
+      () =>
+        tenantPrisma.execute(
+          (tx) =>
+            tx.$queryRaw<{ id: string; snapshotHash: string }[]>`
+            SELECT snapshot.id, snapshot."snapshotHash"
+              FROM audit_private.find_fiscal_treatment_snapshot(
+                ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+              ) AS snapshot
+          `,
+        ),
+    );
+    expect(replayLookup).toEqual([
+      { id: snapshot.id, snapshotHash: snapshot.snapshotHash },
+    ]);
+    await expect(
+      runtime.$queryRaw<{ id: string }[]>`
+        SELECT id FROM public.fiscal_tax_treatment_snapshots
+         WHERE id = ${snapshot.id}
+      `,
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+        tenantPrisma.execute(
+          (tx) =>
+            tx.$queryRaw<{ id: string }[]>`
+            SELECT id FROM public.fiscal_tax_treatment_snapshots
+             WHERE id = ${snapshot.id}
+          `,
+        ),
+      ),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+        tenantPrisma.execute(
+          (tx) =>
+            tx.$executeRaw`
+            UPDATE public.fiscal_tax_treatment_snapshots
+               SET "snapshotHash" = ${'0'.repeat(64)}
+             WHERE id = ${snapshot.id}
+          `,
+        ),
+      ),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+        tenantPrisma.execute(
+          (tx) =>
+            tx.$executeRaw`
+            DELETE FROM public.fiscal_tax_treatment_snapshots
+             WHERE id = ${snapshot.id}
+          `,
+        ),
+      ),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      runtime.$queryRaw<{ id: string }[]>`
+        SELECT id, "snapshotHash"
+          FROM audit_private.find_fiscal_treatment_snapshot(
+            ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+          )
+      `,
+    ).resolves.toEqual([]);
+    await expect(
+      inTenant(tenantB, adminB, UserRole.ADMIN, () =>
+        tenantPrisma.execute(
+          (tx) =>
+            tx.$queryRaw<{ id: string }[]>`
+            SELECT id, "snapshotHash"
+              FROM audit_private.find_fiscal_treatment_snapshot(
+                ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+              )
+          `,
+        ),
+      ),
+    ).resolves.toEqual([]);
+    await expect(
+      inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+        tenantPrisma.execute(async (tx) => {
+          await tx.$queryRaw`
+            SELECT pg_catalog.set_config('app.current_tenant_id', ${tenantB}, true)
+          `;
+          return tx.$queryRaw<{ id: string }[]>`
+            SELECT id, "snapshotHash"
+              FROM audit_private.find_fiscal_treatment_snapshot(
+                ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+              )
+          `;
+        }),
+      ),
+    ).resolves.toEqual([]);
     await expect(
       admin.lineaFacturaElectronica.update({
         where: { id: electronicInvoiceLineA },
@@ -1578,6 +1836,189 @@ describeWithIsolatedRuntime(
         where: { tenantId: tenantA, declarationId: created.id },
       }),
     ).resolves.toBe(2);
+  });
+
+  it('serializes concurrent snapshot retries and draft-line updates', async () => {
+    const concurrencyGrant = await inTenant(
+      tenantA,
+      adminA,
+      UserRole.ADMIN,
+      () =>
+        delegations.delegate(adminA, {
+          idempotencyKey: randomUUID(),
+          granteeUserId: reviewerA,
+          sourceGrantId: rootGrantA,
+          capabilities: [
+            TaxAuthorityCapability.REVIEW_PROPOSALS,
+            TaxAuthorityCapability.APPROVE_PROPOSALS,
+            TaxAuthorityCapability.APPLY_TREATMENT,
+          ],
+          reason: 'Synthetic concurrent snapshot coverage',
+          validFrom: '2026-12-01',
+          validUntil: '2027-12-31',
+        }),
+    );
+    const declaration = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+      service.create(adminA, productA, proposal(randomUUID(), 'RACE-02')),
+    );
+    const decision = await inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+      review.decide(reviewerA, productA, declaration.id, {
+        idempotencyKey: randomUUID(),
+        action: 'APPROVE',
+        reason: 'Synthetic concurrent snapshot approval',
+        applicabilityEvidenceId,
+        validFrom: '2026-12-01',
+        validUntil: '2027-12-31',
+      }),
+    );
+    const createLine = (descripcion: string) =>
+      admin.lineaFacturaElectronica.create({
+        data: {
+          tenantId: tenantA,
+          facturaElectronicaId: electronicInvoiceA,
+          productServiceId: productA,
+          productoSnapshot: { name: 'Synthetic concurrent snapshot product' },
+          descripcion,
+          unidad: '94',
+          cantidad: new Prisma.Decimal('1.000'),
+          valorUnitario: new Prisma.Decimal('100.00'),
+          descuento: new Prisma.Decimal('0.00'),
+          porcentajeImpuesto: new Prisma.Decimal('19.00'),
+          subtotal: new Prisma.Decimal('100.00'),
+          impuestos: new Prisma.Decimal('19.00'),
+          total: new Prisma.Decimal('119.00'),
+        },
+        select: { id: true },
+      });
+    const replayLine = await createLine('Concurrent snapshot retry line');
+    const replayInput: ApplyFiscalTaxTreatmentDto = {
+      decisionId: decision.id,
+      applicabilityEvidenceId,
+      applicableOn: '2026-12-05',
+    };
+    const replayResults = await Promise.all([
+      inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+        fiscalTreatments.apply(reviewerA, replayLine.id, replayInput),
+      ),
+      inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+        fiscalTreatments.apply(reviewerA, replayLine.id, replayInput),
+      ),
+    ]);
+    expect(replayResults[0].id).toBe(replayResults[1].id);
+    expect(replayResults[0].snapshotHash).toBe(replayResults[1].snapshotHash);
+    expect(
+      replayResults.map((result) => result.idempotentReplay).sort(),
+    ).toEqual([false, true]);
+    expect(
+      await admin.fiscalTaxTreatmentSnapshot.count({
+        where: {
+          tenantId: tenantA,
+          electronicInvoiceLineId: replayLine.id,
+        },
+      }),
+    ).toBe(1);
+    expect(
+      await admin.auditLog.count({
+        where: {
+          tenantId: tenantA,
+          action: 'FISCAL_TAX_TREATMENT_SNAPSHOT_CREATED',
+          entityId: replayResults[0].id,
+        },
+      }),
+    ).toBe(1);
+
+    const updateRaceLine = await createLine('Concurrent snapshot line update');
+    let signalLineLocked!: () => void;
+    let releaseLineUpdate!: () => void;
+    const lineLocked = new Promise<void>((resolve) => {
+      signalLineLocked = resolve;
+    });
+    const releaseUpdate = new Promise<void>((resolve) => {
+      releaseLineUpdate = resolve;
+    });
+    const updateTransaction = admin.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT "id" FROM public."lineas_facturas_electronicas"
+         WHERE "id" = ${updateRaceLine.id}
+         FOR UPDATE
+      `;
+      signalLineLocked();
+      await releaseUpdate;
+      return tx.lineaFacturaElectronica.update({
+        where: { id: updateRaceLine.id },
+        data: {
+          cantidad: new Prisma.Decimal('2.000'),
+          subtotal: new Prisma.Decimal('200.00'),
+          impuestos: new Prisma.Decimal('38.00'),
+          total: new Prisma.Decimal('238.00'),
+        },
+      });
+    });
+    await lineLocked;
+    let applySettled = false;
+    const snapshotPromise = inTenant(
+      tenantA,
+      reviewerA,
+      UserRole.OPERADOR,
+      () => fiscalTreatments.apply(reviewerA, updateRaceLine.id, replayInput),
+    ).finally(() => {
+      applySettled = true;
+    });
+    let waitingOnLineLock = false;
+    try {
+      for (let attempt = 0; attempt < 100 && !applySettled; attempt += 1) {
+        const [activity] = await admin.$queryRaw<{ waiting: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_stat_activity
+             WHERE pid <> pg_backend_pid()
+               AND datname = current_database()
+               AND wait_event_type = 'Lock'
+               AND query ILIKE '%FOR UPDATE OF line, invoice%'
+          ) AS waiting
+        `;
+        if (activity?.waiting) {
+          waitingOnLineLock = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    } finally {
+      releaseLineUpdate();
+    }
+    const [lineUpdateResult, snapshotResult] = await Promise.allSettled([
+      updateTransaction,
+      snapshotPromise,
+    ]);
+    expect(waitingOnLineLock).toBe(true);
+    expect(lineUpdateResult.status).toBe('fulfilled');
+    expect(snapshotResult.status).toBe('fulfilled');
+    if (
+      lineUpdateResult.status === 'fulfilled' &&
+      snapshotResult.status === 'fulfilled'
+    ) {
+      const storedLine = await admin.lineaFacturaElectronica.findUniqueOrThrow({
+        where: { id: updateRaceLine.id },
+        select: { cantidad: true, subtotal: true, impuestos: true },
+      });
+      const storedSnapshot =
+        await admin.fiscalTaxTreatmentSnapshot.findUniqueOrThrow({
+          where: { id: snapshotResult.value.id },
+          select: { subtotalSnapshot: true, taxAmountSnapshot: true },
+        });
+      expect(storedLine.cantidad.toFixed(3)).toBe('2.000');
+      expect(storedSnapshot.subtotalSnapshot.toFixed(2)).toBe(
+        storedLine.subtotal.toFixed(2),
+      );
+      expect(storedSnapshot.taxAmountSnapshot.toFixed(2)).toBe(
+        storedLine.impuestos.toFixed(2),
+      );
+    }
+    await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+      delegations.revokeDelegation(adminA, concurrencyGrant.id, {
+        idempotencyKey: randomUUID(),
+        reason: 'Synthetic concurrent snapshot fixture cleanup',
+      }),
+    );
   });
 
   it('does not apply pending proposals retroactively or change Billing, Ledger, or numbering', async () => {

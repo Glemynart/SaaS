@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   ConflictException,
   ForbiddenException,
@@ -7,7 +7,6 @@ import {
 } from '@nestjs/common';
 import {
   EstadoFacturaElectronica,
-  Prisma,
   ProductTaxDecisionAction,
   TaxAuthorityCapability,
   TaxAuthorityEvidenceKind,
@@ -122,7 +121,6 @@ export class FiscalTaxTreatmentService {
         throw new ConflictException('La aprobación fue revocada o sustituida.');
       }
 
-      const applicableOn = new Date(`${dto.applicableOn}T00:00:00.000Z`);
       const applicableDay = dto.applicableOn;
       const decisionFrom = day(decision.validFrom);
       const decisionUntil = day(decision.validUntil);
@@ -228,9 +226,14 @@ export class FiscalTaxTreatmentService {
       const snapshotHash = createHash('sha256')
         .update(JSON.stringify(snapshotPayload), 'utf8')
         .digest('hex');
-      const prior = await tx.fiscalTaxTreatmentSnapshot.findFirst({
-        where: { tenantId: context.tenantId, electronicInvoiceLineId: line.id },
-      });
+      const [prior] = await tx.$queryRaw<
+        { id: string; snapshotHash: string }[]
+      >`
+        SELECT snapshot.id, snapshot."snapshotHash"
+          FROM audit_private.find_fiscal_treatment_snapshot(
+            ${context.tenantId}, ${line.id}, ${applicationGrantId}
+          ) AS snapshot
+      `;
       if (prior) {
         if (prior.snapshotHash !== snapshotHash) {
           throw new ConflictException(
@@ -244,53 +247,68 @@ export class FiscalTaxTreatmentService {
         };
       }
 
-      const snapshot = await tx.fiscalTaxTreatmentSnapshot.create({
-        data: {
-          tenantId: context.tenantId,
-          electronicInvoiceLineId: line.id,
-          productServiceId: line.productServiceId,
-          declarationId: declaration.id,
-          declarationVersion: declaration.version,
-          declarationHash: declaration.contentHash,
-          decisionId: decision.id,
-          applicationGrantId,
-          applicabilityEvidenceId: evidence.id,
-          capturedByUserId: userId,
-          applicableOn,
-          subtotalSnapshot: new Prisma.Decimal(line.subtotal),
-          taxRateSnapshot:
-            line.porcentajeImpuesto === null
-              ? null
-              : new Prisma.Decimal(line.porcentajeImpuesto),
-          taxAmountSnapshot: new Prisma.Decimal(line.impuestos),
-          componentsSnapshot,
-          snapshotHash,
-        },
-        select: { id: true, snapshotHash: true },
-      });
-      await this.audit.log(
-        {
-          tenantId: context.tenantId,
-          userId,
-          action: 'FISCAL_TAX_TREATMENT_SNAPSHOT_CREATED',
-          entityType: 'FiscalTaxTreatmentSnapshot',
-          entityId: snapshot.id,
-          metadata: {
-            electronicInvoiceLineId: line.id,
-            productServiceId: line.productServiceId,
-            declarationId: declaration.id,
-            declarationVersion: declaration.version,
-            declarationHash: declaration.contentHash,
-            decisionId: decision.id,
-            applicationGrantId,
-            snapshotHash,
-            transmission: false,
-            financialMutation: false,
+      // The line row is already locked in this transaction, so competing
+      // requests serialize before the prior-snapshot lookup. Avoid ON CONFLICT
+      // here because its conflict target would require runtime SELECT access.
+      const inserted = await tx.$executeRaw`
+        INSERT INTO public.fiscal_tax_treatment_snapshots (
+          "id", "tenantId", "electronicInvoiceLineId", "productServiceId",
+          "declarationId", "declarationVersion", "declarationHash", "decisionId",
+          "applicationGrantId", "applicabilityEvidenceId", "capturedByUserId",
+          "applicableOn", "subtotalSnapshot", "taxRateSnapshot", "taxAmountSnapshot",
+          "componentsSnapshot", "snapshotHash"
+        ) VALUES (
+          ${randomUUID()}, ${context.tenantId}, ${line.id}, ${line.productServiceId},
+          ${declaration.id}, ${declaration.version}, ${declaration.contentHash}, ${decision.id},
+          ${applicationGrantId}, ${evidence.id}, ${userId}, ${applicableDay}::date,
+          ${line.subtotal.toString()}::numeric, ${line.porcentajeImpuesto?.toString() ?? null}::numeric,
+          ${line.impuestos.toString()}::numeric, ${JSON.stringify(componentsSnapshot)}::jsonb,
+          ${snapshotHash}
+        )
+      `;
+      const [snapshot] = await tx.$queryRaw<
+        { id: string; snapshotHash: string }[]
+      >`
+        SELECT existing.id, existing."snapshotHash"
+          FROM audit_private.find_fiscal_treatment_snapshot(
+            ${context.tenantId}, ${line.id}, ${applicationGrantId}
+          ) AS existing
+      `;
+      if (!snapshot) {
+        throw new ConflictException(
+          'No fue posible recuperar el snapshot fiscal de esta línea.',
+        );
+      }
+      if (snapshot.snapshotHash !== snapshotHash) {
+        throw new ConflictException(
+          'La línea ya tiene un snapshot fiscal distinto e inmutable.',
+        );
+      }
+      if (inserted === 1) {
+        await this.audit.log(
+          {
+            tenantId: context.tenantId,
+            userId,
+            action: 'FISCAL_TAX_TREATMENT_SNAPSHOT_CREATED',
+            entityType: 'FiscalTaxTreatmentSnapshot',
+            entityId: snapshot.id,
+            metadata: {
+              electronicInvoiceLineId: line.id,
+              productServiceId: line.productServiceId,
+              declarationId: declaration.id,
+              declarationVersion: declaration.version,
+              declarationHash: declaration.contentHash,
+              decisionId: decision.id,
+              applicationGrantId,
+              snapshotHash,
+              transmission: false,
+              financialMutation: false,
+            },
           },
-        },
-        tx,
-      );
-      return { ...snapshot, idempotentReplay: false };
+          tx,
+        );
+      }
+      return { ...snapshot, idempotentReplay: inserted === 0 };
     });
   }
 }

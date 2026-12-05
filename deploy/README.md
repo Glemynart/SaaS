@@ -1380,7 +1380,11 @@ URL de `staging_runtime`; la URL de migración nunca se pone en el Compose de AP
    `deploy/postgres/provision-audit-log-function-owner.sql`. El script crea o
    valida `saas_audit_log_function_owner` y concede al migrador solamente una
    membresía temporal `SET TRUE`, `INHERIT FALSE`, `ADMIN FALSE`. No pases una
-   contraseña en SQL ni en argumentos.
+   contraseña en SQL ni en argumentos. Para la misma ventana de migración,
+   carga el mismo identificador en `FISCAL_SNAPSHOT_MIGRATION_ROLE` y ejecuta
+   `deploy/postgres/provision-fiscal-snapshot-function-owner.sql`; el segundo
+   script crea o valida `saas_fiscal_snapshot_function_owner` con los mismos
+   límites de rol y membresía.
 4. Con la URL migradora obtenida de la fuente aprobada de secretos, ejecuta
    `prisma migrate deploy` contra la base aislada. La migración aborta si el rol
    propietario de funciones, la membresía temporal o los atributos no son los
@@ -1393,16 +1397,21 @@ URL de `staging_runtime`; la URL de migración nunca se pone en el Compose de AP
    script compara la clave provisionada sin devolver el material. Un ID ya
    asociado a otra clave falla de forma segura; para rotar, provisiona un ID
    nuevo y conserva el anterior hasta terminar la transición aprobada.
-6. Como DBA, revoca la membresía temporal con
-   `REVOKE saas_audit_log_function_owner FROM <rol_migrador>;`. Antes de iniciar
-   la API, confirma en `pg_auth_members` que no quede ninguna membresía del
-   runtime ni del migrador a `saas_audit_log_function_owner`. La migración no
-   puede revocar una membresía concedida por un DBA distinto.
+6. Como DBA, revoca ambas membresías temporales:
+   `REVOKE saas_audit_log_function_owner FROM <rol_migrador>;` y
+   `REVOKE saas_fiscal_snapshot_function_owner FROM <rol_migrador>;`. Antes de
+   iniciar la API, confirma en `pg_auth_members` que no quede ninguna membresía
+   del runtime ni del migrador a esos propietarios de funciones. La migración
+   no puede revocar una membresía concedida por un DBA distinto.
 7. **Después de migrar, provisionar la clave y revocar la membresía temporal**,
    ejecuta `deploy/postgres/verify-audit-runtime-readonly.sql` directamente como
    el runtime, sin `SET ROLE`. El script comprueba atributos, membresías,
    propiedad, RLS `FORCE`, políticas firmadas, ACLs de tabla y columna,
-   funciones y `_prisma_migrations`, dentro de `READ ONLY`.
+   funciones y `_prisma_migrations`, dentro de `READ ONLY`. Para los snapshots
+   fiscales comprueba que runtime no tiene `SELECT` de tabla ni columna y solo
+   puede insertar; la recuperación de `id/hash` ocurre por la función
+   tenant-scoped. También valida el rol dedicado, sus columnas de lectura
+   mínimas y la ausencia de `PUBLIC EXECUTE`.
 8. Un DBA puede ejecutar
    `deploy/postgres/verify-audit-signing-key-readonly.sql` con el ID esperado.
    Solo consulta el ID, longitud y fecha de creación; no devuelve la clave.
@@ -1411,6 +1420,9 @@ URL de `staging_runtime`; la URL de migración nunca se pone en el Compose de AP
    `AUDIT_LOG_SIGNING_KEY` y `AUDIT_LOG_SIGNING_KEY_ID` del mismo entorno. El
    runtime no debe recibir `DATABASE_URL_MIGRATION` ni credenciales DBA.
    `deploy/docker-compose.staging.yml` exige la clave antes de iniciar la API.
+   No concedas `SELECT` sobre `fiscal_tax_treatment_snapshots` para satisfacer
+   operaciones ORM con `RETURNING`; el servicio inserta sin devolver columnas y
+   consulta únicamente `id/hash` por la función autorizada.
 
 Al cargar secretos en Windows o Linux, usa el gestor de secretos y el entorno
 de proceso del cliente `psql`; no los escribas en el historial de shell, una
