@@ -7,20 +7,39 @@ existente para `apps/api`.
 ## Aplicabilidad al VPS observado
 
 El único VPS está clasificado como producción. La inspección SSH de solo lectura
-del 2026-10-24 confirmó el proyecto Compose activo `la-oficina-nitida-staging`
-en `/home/ubuntu/la-oficina-nitida/staging/docker-compose.yml`, con API y Caddy.
-Caddy publica los puertos 80/443, monta
-`/home/ubuntu/la-oficina-nitida/staging/Caddyfile` y actualmente enruta
+del 2026-12-05 confirmó el proyecto Compose activo
+`la-oficina-nitida-staging` en `/home/ubuntu/la-oficina-nitida/staging`, con API
+y Caddy. Caddy publica los puertos 80/443, monta
+`/home/ubuntu/la-oficina-nitida/staging/Caddyfile` y enruta
 `staging-api.dusema.com` a `api:4000`.
 
-El Compose versionado usa ahora el proyecto independiente
-`dusema-staging-isolated`, contiene solo la API y le asigna el alias de red
-`dusema-staging-api`. Así puede convivir con el proyecto observado sin
-reemplazar su contenedor API ni intentar publicar de nuevo 80/443. No se ha
-desplegado. La API nueva debe validarse antes de cambiar la ruta del Caddy
-existente; no inicies otro Caddy en este VPS ni ejecutes los comandos de este
-runbook hasta que estén satisfechos los prerrequisitos y exista aprobación
-operativa.
+**El staging observado no está aislado de producción.** La API staging, Caddy,
+PostgreSQL y Redis productivos comparten la red externa
+`la-oficina-nitida_laoficina`; la base observada es `oficina_nitida`. El Compose
+versionado `deploy/docker-compose.staging.yml` solo define una API, no crea
+PostgreSQL ni Redis, y se conecta a esa misma red externa. El nombre de proyecto
+`dusema-staging-isolated` y el alias `dusema-staging-api` no aíslan esa red. El
+archivo además pasa `DATABASE_URL`, JWT, AuditLog y credenciales R2/SMTP como
+variables de proceso. **No ejecutar ese Compose en el VPS ni tratarlo como una
+configuración segura de staging.**
+
+La configuración remota no se modificó. Para volver utilizable staging se
+requieren una base y volúmenes propios, red privada propia, credenciales
+exclusivas, migrador separado y una API que lea los secretos según el contrato
+file-backed aprobado. El Caddy existente no debe reemplazarse ni abrirse otro
+puerto 80/443; la futura conexión debe limitarse al servicio HTTP de staging y
+ser aprobada como intervención operativa separada.
+
+## Separación entre merge y release de Vercel
+
+La configuración propuesta en `apps/web/vercel.json` deshabilita los
+despliegues Git de la rama `main`; las ramas no especificadas, incluidas las de
+PR, conservan los Previews. Aún requiere un PR y validación del comportamiento
+de Vercel antes de depender de ella. Si se integra, separa el merge del rollout
+Production, pero no publica la API ni cambia los aliases existentes. Cualquier
+rollout a Production debe ser una operación independiente, después de validar
+compatibilidad API/esquema, backup y rollback. Este repositorio no añade un
+workflow de despliegue Production ni ejecuta rollouts.
 
 ## Frontend de staging en Vercel
 
