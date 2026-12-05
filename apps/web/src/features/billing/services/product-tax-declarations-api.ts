@@ -26,6 +26,7 @@ export interface ProductTaxDeclaration {
   id: string;
   version: number;
   status: 'PENDING_REVIEW';
+  contentHash: string | null;
   declaredEffectiveFrom: string | null;
   declaredEffectiveTo: string | null;
   createdAt: string;
@@ -51,6 +52,10 @@ function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === 'string';
 }
 
+function isNullableSha256(value: unknown): value is string | null {
+  return value === null || (typeof value === 'string' && /^[a-f0-9]{64}$/.test(value));
+}
+
 function isComponent(value: unknown): value is ProductTaxDeclaration['components'][number] {
   return (
     isRecord(value) &&
@@ -74,6 +79,7 @@ function isDeclaration(value: unknown): value is ProductTaxDeclaration {
     typeof value.id === 'string' &&
     Number.isInteger(value.version) &&
     value.status === 'PENDING_REVIEW' &&
+    isNullableSha256(value.contentHash) &&
     isNullableString(value.declaredEffectiveFrom) &&
     isNullableString(value.declaredEffectiveTo) &&
     typeof value.createdAt === 'string' &&

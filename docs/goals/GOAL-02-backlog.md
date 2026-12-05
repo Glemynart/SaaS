@@ -3117,3 +3117,29 @@ permanece fuera del incremento: ADR-027 documenta cuentas reales y ejemplos,
 pero requiere decisión de Contabilidad/Producto/Nómina sobre cuenta de salida,
 tipo de comprobante, fecha/período cerrado, conceptos de liquidación y
 semántica/evidencia de reversos.
+
+### H2 — Propuestas tributarias de producto y hash de contenido — 2026-12-05
+
+- Candidato incremental aislado desde `origin/main@1e8c153a`: administración
+  tenant-scoped de declaraciones tributarias propuestas para productos, con
+  actor ADMIN, componentes y fuentes declaradas, vigencias, versionado e
+  idempotencia. Cada propuesta permanece `PENDING_REVIEW` y es inmutable; no se
+  consume en Billing, no modifica IVA comercial ni Ledger y no habilita
+  numeración o emisión.
+- Se conserva el hash SHA-256 canónico del contenido propuesto. Los históricos
+  sin hash permanecen `NULL` y no se reclasifican como verificados. La
+  migración añade RLS forzado, referencias compuestas tenant-scoped y
+  privilegios runtime de lectura/inserción; la interfaz presenta el panel solo
+  con identidad de sesión verificada y rol ADMIN.
+- La primera aplicación de la entrega sobre `main` encontró diferencias en
+  `schema.prisma` y en la página del catálogo porque los commits H2 habían
+  acumulado cambios funcionales previos. La rama candidata conserva el esquema
+  y la página de `main`, incorporando únicamente los modelos de propuestas y
+  el panel; se excluyó la antigua prueba de página, que cubría cambios previos
+  ausentes de `main`.
+- La validación de esta rama derivada de `main` está pendiente. La evidencia
+  PostgreSQL 17.11 ya registrada en la rama H2 original no se presenta como
+  repetida sobre este candidato. La integración real de PostgreSQL se ejecutará
+  con dos conexiones autenticadas y una base desechable antes de recomendar
+  merge. MATIAS, aprobación fiscal y transmisión permanecen fuera de este
+  incremento.

@@ -8,6 +8,7 @@ import { Prisma, UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { CreateProductTaxDeclarationDto } from './dto/create-product-tax-declaration.dto';
+import { computeProductTaxDeclarationContentHash } from './product-tax-declaration-content-hash';
 
 type NormalizedComponent = {
   componentKind: CreateProductTaxDeclarationDto['components'][number]['componentKind'];
@@ -43,6 +44,7 @@ type StoredDeclaration = {
   productServiceId: string;
   actorId: string;
   version: number;
+  contentHash: string | null;
   status: 'PENDING_REVIEW';
   declaredEffectiveFrom: Date | null;
   declaredEffectiveTo: Date | null;
@@ -53,6 +55,7 @@ type StoredDeclaration = {
 export interface ProductTaxDeclarationResponse {
   readonly id: string;
   readonly version: number;
+  readonly contentHash: string | null;
   readonly status: 'PENDING_REVIEW';
   readonly declaredEffectiveFrom: string | null;
   readonly declaredEffectiveTo: string | null;
@@ -158,11 +161,24 @@ export class ProductTaxDeclarationService {
           select: { version: true },
         });
         const version = (latest?.version ?? 0) + 1;
+        const contentHash = computeProductTaxDeclarationContentHash({
+          tenantId: context.tenantId,
+          productServiceId,
+          version,
+          actorId: userId,
+          declaredEffectiveFrom: normalized.declaredEffectiveFrom,
+          declaredEffectiveTo: normalized.declaredEffectiveTo,
+          components: normalized.components.map((component, position) => ({
+            ...component,
+            position,
+          })),
+        });
         const created = await tx.productTaxDeclaration.create({
           data: {
             tenantId: context.tenantId,
             productServiceId,
             version,
+            contentHash,
             actorId: userId,
             idempotencyKey: dto.idempotencyKey,
             declaredEffectiveFrom: normalized.declaredEffectiveFrom
@@ -195,6 +211,7 @@ export class ProductTaxDeclarationService {
             metadata: {
               productServiceId,
               version,
+              contentHash,
               status: 'PENDING_REVIEW',
               componentCount: normalized.components.length,
             },
@@ -341,6 +358,7 @@ export class ProductTaxDeclarationService {
     return {
       id: declaration.id,
       version: declaration.version,
+      contentHash: declaration.contentHash,
       status: declaration.status,
       declaredEffectiveFrom:
         declaration.declaredEffectiveFrom?.toISOString().slice(0, 10) ?? null,

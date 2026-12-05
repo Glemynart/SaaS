@@ -7,6 +7,7 @@ const declaration = {
   id: 'proposal-a',
   version: 1,
   status: 'PENDING_REVIEW',
+  contentHash: 'a'.repeat(64),
   declaredEffectiveFrom: null,
   declaredEffectiveTo: null,
   createdAt: '2026-12-04T10:00:00.000Z',
@@ -85,6 +86,28 @@ describe('product tax declaration API client', () => {
         components: [],
       }),
     ).rejects.toThrow('No se pudo confirmar la declaración tributaria propuesta.');
+  });
+
+  it('accepts a legacy declaration whose hash was not recorded', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => [{ ...declaration, contentHash: null }],
+    } as Response);
+
+    await expect(productTaxDeclarationsApi.list('product-a')).resolves.toEqual([
+      { ...declaration, contentHash: null },
+    ]);
+  });
+
+  it('rejects a malformed declaration hash', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ ...declaration, contentHash: 'not-a-sha256' }),
+    } as Response);
+
+    await expect(productTaxDeclarationsApi.list('product-a')).rejects.toThrow(
+      'No se pudo confirmar el historial de declaraciones tributarias.',
+    );
   });
 
   it('preserves safe API status and message on errors', async () => {

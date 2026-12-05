@@ -1894,6 +1894,7 @@ model ProductTaxDeclaration {
   tenantId              String
   productServiceId      String
   version               Int
+  contentHash           String?                      @db.VarChar(64)
   status                ProductTaxDeclarationStatus @default(PENDING_REVIEW)
   declaredEffectiveFrom DateTime?                    @db.Date
   declaredEffectiveTo   DateTime?                    @db.Date

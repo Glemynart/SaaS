@@ -12,6 +12,7 @@ import {
 import { AuditService } from '../audit/audit.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { CreateProductTaxDeclarationDto } from './dto/create-product-tax-declaration.dto';
+import { computeProductTaxDeclarationContentHash } from './product-tax-declaration-content-hash';
 import { ProductTaxDeclarationService } from './product-tax-declaration.service';
 
 describe('ProductTaxDeclarationService', () => {
@@ -77,6 +78,7 @@ describe('ProductTaxDeclarationService', () => {
     return {
       id: `declaration-${version}`,
       version,
+      contentHash: 'a'.repeat(64),
       status: 'PENDING_REVIEW' as const,
       declaredEffectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
       declaredEffectiveTo: new Date('2026-12-31T00:00:00.000Z'),
@@ -112,6 +114,33 @@ describe('ProductTaxDeclarationService', () => {
   });
 
   it('creates a versioned pending proposal and passes the same transaction to audit', async () => {
+    const expectedContentHash = computeProductTaxDeclarationContentHash({
+      tenantId: 'tenant-a',
+      productServiceId: 'product-a',
+      version: 1,
+      actorId: 'admin-a',
+      declaredEffectiveFrom: dto.declaredEffectiveFrom?.trim() || null,
+      declaredEffectiveTo: dto.declaredEffectiveTo?.trim() || null,
+      components: dto.components.map((component, position) => ({
+        position,
+        componentKind: component.componentKind,
+        referenceSystem: component.referenceSystem,
+        referenceCode: component.referenceCode.trim(),
+        referenceLabelSnapshot: component.referenceLabelSnapshot.trim(),
+        sourceLabel: component.sourceLabel.trim(),
+        sourceVersion: component.sourceVersion?.trim() || null,
+        sourceReference: component.sourceReference?.trim() || null,
+        declaredRate:
+          component.declaredRate === undefined ||
+          component.declaredRate === null
+            ? null
+            : new Prisma.Decimal(component.declaredRate).toFixed(4),
+      })),
+    });
+    tx.productTaxDeclaration.create.mockResolvedValueOnce({
+      ...storedDeclaration(),
+      contentHash: expectedContentHash,
+    });
     const result = await service.create('admin-a', 'product-a', dto);
 
     expect(result).toMatchObject({
@@ -145,6 +174,7 @@ describe('ProductTaxDeclarationService', () => {
             tenantId: string;
             productServiceId: string;
             version: number;
+            contentHash: string;
             actorId: string;
             idempotencyKey: string;
             status?: string;
@@ -172,6 +202,9 @@ describe('ProductTaxDeclarationService', () => {
     expect(createInput.data.components.create[0]?.declaredRate.toFixed(4)).toBe(
       '19.0000',
     );
+    expect(createInput.data.contentHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(createInput.data.contentHash).toBe(expectedContentHash);
+    expect(result.contentHash).toBe(expectedContentHash);
     const [auditEvent, auditTransaction] = firstMockCall<
       [Record<string, unknown>, unknown]
     >(audit.log.mock.calls);
@@ -185,6 +218,7 @@ describe('ProductTaxDeclarationService', () => {
         version: 1,
         status: 'PENDING_REVIEW',
         componentCount: 1,
+        contentHash: createInput.data.contentHash,
       },
     });
     expect(auditTransaction).toBe(tx);
