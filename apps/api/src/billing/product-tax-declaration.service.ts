@@ -4,11 +4,16 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, UserRole } from '@prisma/client';
+import {
+  Prisma,
+  ProductTaxDecisionAction,
+  TaxAuthorityCapability,
+} from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { CreateProductTaxDeclarationDto } from './dto/create-product-tax-declaration.dto';
 import { computeProductTaxDeclarationContentHash } from './product-tax-declaration-content-hash';
+import { TaxAuthorityCapabilityService } from './tax-authority-capability.service';
 
 type NormalizedComponent = {
   componentKind: CreateProductTaxDeclarationDto['components'][number]['componentKind'];
@@ -50,6 +55,22 @@ type StoredDeclaration = {
   declaredEffectiveTo: Date | null;
   createdAt: Date;
   components: StoredComponent[];
+  decisions?: {
+    id: string;
+    sequence: number;
+    action: ProductTaxDecisionAction;
+    actorUserId: string;
+    authorityGrantId: string;
+    selfReviewExceptionGrantId: string | null;
+    applicabilityEvidenceId: string | null;
+    relatedDecisionId: string | null;
+    replacementDecisionId: string | null;
+    declarationHash: string;
+    reason: string;
+    validFrom: Date | null;
+    validUntil: Date | null;
+    createdAt: Date;
+  }[];
 };
 
 export interface ProductTaxDeclarationResponse {
@@ -57,6 +78,14 @@ export interface ProductTaxDeclarationResponse {
   readonly version: number;
   readonly contentHash: string | null;
   readonly status: 'PENDING_REVIEW';
+  readonly reviewStatus:
+    | 'PENDING_REVIEW'
+    | 'APPROVED'
+    | 'REJECTED'
+    | 'SUPERSEDED'
+    | 'REVOKED'
+    | 'EXPIRED';
+  readonly authoredByCurrentUser: boolean;
   readonly declaredEffectiveFrom: string | null;
   readonly declaredEffectiveTo: string | null;
   readonly createdAt: string;
@@ -71,6 +100,22 @@ export interface ProductTaxDeclarationResponse {
     readonly sourceReference: string | null;
     readonly declaredRate: string | null;
   }[];
+  readonly decisions: readonly {
+    readonly id: string;
+    readonly sequence: number;
+    readonly action: ProductTaxDecisionAction;
+    readonly actorUserId: string;
+    readonly authorityGrantId: string;
+    readonly selfReviewExceptionGrantId: string | null;
+    readonly applicabilityEvidenceId: string | null;
+    readonly relatedDecisionId: string | null;
+    readonly replacementDecisionId: string | null;
+    readonly declarationHash: string;
+    readonly reason: string;
+    readonly validFrom: string | null;
+    readonly validUntil: string | null;
+    readonly createdAt: string;
+  }[];
   readonly idempotentReplay?: boolean;
 }
 
@@ -79,13 +124,19 @@ export class ProductTaxDeclarationService {
   constructor(
     private readonly tenantPrisma: TenantPrismaService,
     private readonly audit: AuditService,
+    private readonly capabilities: TaxAuthorityCapabilityService,
   ) {}
 
   async list(
     productServiceId: string,
   ): Promise<ProductTaxDeclarationResponse[]> {
     return this.tenantPrisma.execute(async (tx, context) => {
-      this.assertAdmin(context.rol);
+      await this.capabilities.require(
+        tx,
+        context.tenantId,
+        context.userId,
+        TaxAuthorityCapability.CONSULT_PROPOSALS,
+      );
       const product = await tx.productService.findFirst({
         where: { id: productServiceId, tenantId: context.tenantId },
         select: { id: true },
@@ -95,10 +146,13 @@ export class ProductTaxDeclarationService {
       const declarations = await tx.productTaxDeclaration.findMany({
         where: { tenantId: context.tenantId, productServiceId },
         orderBy: [{ version: 'desc' }],
-        include: { components: { orderBy: { position: 'asc' } } },
+        include: {
+          components: { orderBy: { position: 'asc' } },
+          decisions: { orderBy: { sequence: 'asc' } },
+        },
       });
       return declarations.map((declaration) =>
-        this.toResponse(declaration as StoredDeclaration),
+        this.toResponse(declaration as StoredDeclaration, context.userId),
       );
     });
   }
@@ -113,7 +167,12 @@ export class ProductTaxDeclarationService {
 
     try {
       return await this.tenantPrisma.execute(async (tx, context) => {
-        this.assertAdmin(context.rol);
+        const authorityGrantId = await this.capabilities.require(
+          tx,
+          context.tenantId,
+          context.userId,
+          TaxAuthorityCapability.CREATE_PROPOSALS,
+        );
         if (context.userId !== expectedContextUserId) {
           throw new ForbiddenException(
             'El actor no coincide con la identidad autenticada.',
@@ -137,7 +196,10 @@ export class ProductTaxDeclarationService {
               idempotencyKey: dto.idempotencyKey,
             },
           },
-          include: { components: { orderBy: { position: 'asc' } } },
+          include: {
+            components: { orderBy: { position: 'asc' } },
+            decisions: { orderBy: { sequence: 'asc' } },
+          },
         });
         if (prior) {
           if (
@@ -150,7 +212,7 @@ export class ProductTaxDeclarationService {
             );
           }
           return {
-            ...this.toResponse(prior),
+            ...this.toResponse(prior, userId),
             idempotentReplay: true,
           };
         }
@@ -214,12 +276,13 @@ export class ProductTaxDeclarationService {
               contentHash,
               status: 'PENDING_REVIEW',
               componentCount: normalized.components.length,
+              authorityGrantId,
             },
           },
           tx,
         );
 
-        return this.toResponse(created);
+        return this.toResponse(created, userId);
       });
     } catch (error) {
       if (
@@ -248,7 +311,12 @@ export class ProductTaxDeclarationService {
     normalized: NormalizedDeclaration,
   ): Promise<ProductTaxDeclarationResponse | null> {
     return this.tenantPrisma.execute(async (tx, context) => {
-      this.assertAdmin(context.rol);
+      await this.capabilities.require(
+        tx,
+        context.tenantId,
+        context.userId,
+        TaxAuthorityCapability.CREATE_PROPOSALS,
+      );
       if (context.userId !== userId) {
         throw new ForbiddenException(
           'El actor no coincide con la identidad autenticada.',
@@ -261,7 +329,10 @@ export class ProductTaxDeclarationService {
             idempotencyKey: dto.idempotencyKey,
           },
         },
-        include: { components: { orderBy: { position: 'asc' } } },
+        include: {
+          components: { orderBy: { position: 'asc' } },
+          decisions: { orderBy: { sequence: 'asc' } },
+        },
       });
       if (!prior) return null;
       if (
@@ -274,18 +345,10 @@ export class ProductTaxDeclarationService {
         );
       }
       return {
-        ...this.toResponse(prior),
+        ...this.toResponse(prior, userId),
         idempotentReplay: true,
       };
     });
-  }
-
-  private assertAdmin(role: string): void {
-    if (role !== UserRole.ADMIN) {
-      throw new ForbiddenException(
-        'Solo un administrador puede declarar información tributaria propuesta.',
-      );
-    }
   }
 
   private normalize(
@@ -354,12 +417,15 @@ export class ProductTaxDeclarationService {
 
   private toResponse(
     declaration: StoredDeclaration,
+    currentUserId: string,
   ): ProductTaxDeclarationResponse {
     return {
       id: declaration.id,
       version: declaration.version,
       contentHash: declaration.contentHash,
       status: declaration.status,
+      reviewStatus: this.reviewStatus(declaration.decisions ?? []),
+      authoredByCurrentUser: declaration.actorId === currentUserId,
       declaredEffectiveFrom:
         declaration.declaredEffectiveFrom?.toISOString().slice(0, 10) ?? null,
       declaredEffectiveTo:
@@ -378,6 +444,44 @@ export class ProductTaxDeclarationService {
           sourceReference: component.sourceReference,
           declaredRate: component.declaredRate?.toFixed(4) ?? null,
         })),
+      decisions: (declaration.decisions ?? []).map((decision) => ({
+        id: decision.id,
+        sequence: decision.sequence,
+        action: decision.action,
+        actorUserId: decision.actorUserId,
+        authorityGrantId: decision.authorityGrantId,
+        selfReviewExceptionGrantId: decision.selfReviewExceptionGrantId,
+        applicabilityEvidenceId: decision.applicabilityEvidenceId,
+        relatedDecisionId: decision.relatedDecisionId,
+        replacementDecisionId: decision.replacementDecisionId,
+        declarationHash: decision.declarationHash,
+        reason: decision.reason,
+        validFrom: decision.validFrom?.toISOString().slice(0, 10) ?? null,
+        validUntil: decision.validUntil?.toISOString().slice(0, 10) ?? null,
+        createdAt: decision.createdAt.toISOString(),
+      })),
     };
+  }
+
+  private reviewStatus(
+    decisions: readonly {
+      action: ProductTaxDecisionAction;
+      validUntil: Date | null;
+    }[],
+  ): ProductTaxDeclarationResponse['reviewStatus'] {
+    const latest = decisions[decisions.length - 1];
+    if (!latest) return 'PENDING_REVIEW';
+    if (latest.action === ProductTaxDecisionAction.REJECT) return 'REJECTED';
+    if (latest.action === ProductTaxDecisionAction.REVOKE) return 'REVOKED';
+    if (latest.action === ProductTaxDecisionAction.SUPERSEDE)
+      return 'SUPERSEDED';
+    if (
+      latest.validUntil &&
+      latest.validUntil.toISOString().slice(0, 10) <
+        new Date().toISOString().slice(0, 10)
+    ) {
+      return 'EXPIRED';
+    }
+    return 'APPROVED';
   }
 }

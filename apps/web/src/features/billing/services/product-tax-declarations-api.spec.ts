@@ -7,6 +7,8 @@ const declaration = {
   id: 'proposal-a',
   version: 1,
   status: 'PENDING_REVIEW',
+  reviewStatus: 'PENDING_REVIEW',
+  authoredByCurrentUser: false,
   contentHash: 'a'.repeat(64),
   declaredEffectiveFrom: null,
   declaredEffectiveTo: null,
@@ -24,6 +26,7 @@ const declaration = {
       declaredRate: '0.0000',
     },
   ],
+  decisions: [],
 } as const;
 
 describe('product tax declaration API client', () => {
