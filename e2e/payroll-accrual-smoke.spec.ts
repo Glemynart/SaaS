@@ -47,6 +47,7 @@ async function registerAndSignIn(page: Page) {
   expect(registrationResponse.status()).toBe(201);
   const registration = (await registrationResponse.json()) as {
     tenant: { id: string };
+    user: { id: string };
   };
 
   await expect(page).toHaveURL(/\/login\?registered=1$/);
@@ -56,13 +57,16 @@ async function registerAndSignIn(page: Page) {
   await page.getByRole('button', { name: 'Entrar' }).click();
   await expect(page).toHaveURL(/\/dashboard$/);
 
-  return registration.tenant.id;
+  return {
+    tenantId: registration.tenant.id,
+    actorId: registration.user.id,
+  };
 }
 
 test('genera, aprueba y contabiliza una nómina desde el flujo de usuario', async ({ page }) => {
   test.setTimeout(90_000);
-  const tenantId = await registerAndSignIn(page);
-  const fixture = await seedPayrollCalculationFixture(tenantId);
+  const { tenantId, actorId } = await registerAndSignIn(page);
+  const fixture = await seedPayrollCalculationFixture(tenantId, actorId);
   const periodName = 'Nómina octubre 2026';
   let periodId = '';
 

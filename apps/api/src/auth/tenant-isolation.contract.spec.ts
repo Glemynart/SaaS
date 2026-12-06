@@ -6,7 +6,7 @@ import {
   Module,
   UseGuards,
 } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import type { Server } from 'http';
 import request from 'supertest';
@@ -20,6 +20,7 @@ const protectedHandler = jest.fn((user: CurrentUserPayload) => ({
   tenantId: user.tenantId,
 }));
 const ensureActive = jest.fn();
+const secret = 'sts-03-contract-secret';
 
 @Controller('tenant-isolation-contract')
 @UseGuards(JwtAuthGuard, ActiveTenantGuard)
@@ -31,11 +32,11 @@ class TenantIsolationContractController {
 }
 
 @Module({
+  imports: [JwtModule.register({ secret })],
   controllers: [TenantIsolationContractController],
   providers: [
     JwtAuthGuard,
     ActiveTenantGuard,
-    JwtService,
     { provide: TenantsService, useValue: { ensureActive } },
   ],
 })
@@ -45,11 +46,8 @@ describe('Tenant isolation request contracts', () => {
   let app: INestApplication;
   let server: Server;
   let jwtService: JwtService;
-  const originalJwtSecret = process.env.JWT_SECRET;
-  const secret = 'sts-03-contract-secret';
 
   beforeAll(async () => {
-    process.env.JWT_SECRET = secret;
     const moduleRef = await Test.createTestingModule({
       imports: [TenantIsolationContractModule],
     }).compile();
@@ -66,11 +64,6 @@ describe('Tenant isolation request contracts', () => {
 
   afterAll(async () => {
     await app.close();
-    if (originalJwtSecret === undefined) {
-      delete process.env.JWT_SECRET;
-    } else {
-      process.env.JWT_SECRET = originalJwtSecret;
-    }
   });
 
   it('never executes a tenant-protected handler when the authenticated context has no tenant', async () => {
@@ -128,6 +121,6 @@ describe('Tenant isolation request contracts', () => {
   });
 
   function tokenFor(payload: Record<string, string>) {
-    return jwtService.signAsync(payload, { secret, expiresIn: '15m' });
+    return jwtService.signAsync(payload, { expiresIn: '15m' });
   }
 });

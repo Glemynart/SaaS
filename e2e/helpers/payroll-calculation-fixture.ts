@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import {
+  createE2ePrismaClient,
+  installE2eTenantContext,
+  requireActiveGlobalVoucherTypes,
+} from './e2e-prisma-client';
 
 type PayrollCalculationFixture = {
   employeeId: string;
@@ -64,17 +69,14 @@ const ACCOUNT_ROLES = [
 /** Seeds only disposable account, contract, employee and legal-rule data for the UI flow. */
 export async function seedPayrollCalculationFixture(
   tenantId: string,
+  actorId: string,
   options: PayrollCalculationFixtureOptions = {},
 ): Promise<PayrollCalculationFixture> {
-  const { PrismaClient } = require('../../apps/api/node_modules/@prisma/client') as {
-    PrismaClient: new () => any;
-  };
-  const prisma = new PrismaClient();
+  const prisma = createE2ePrismaClient();
   const employeeId = randomUUID();
   const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
   const cedula = `payroll-flow-${suffix}`;
   const employeeName = 'Ana Gómez';
-  const legalParameterId = randomUUID();
   const contractId = randomUUID();
   const salarioMensual = options.salarioMensual ?? 8_000_000;
   const fechaIngreso = options.fechaIngreso ?? '2025-01-01';
@@ -84,54 +86,8 @@ export async function seedPayrollCalculationFixture(
   try {
     await prisma.$connect();
     await prisma.$transaction(async (tx: any) => {
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-      await tx.tipoComprobante.upsert({
-        where: { codigo: 'NOM' },
-        update: { activo: true },
-        create: { codigo: 'NOM', nombre: 'Nómina', prefijo: 'NOM' },
-      });
-      await tx.parametroLegalNomina.create({
-        data: {
-          id: legalParameterId,
-          tenantId,
-          vigenciaDesde: new Date('2026-01-01T00:00:00.000Z'),
-          anio: 2026,
-          smmlv: 1_750_905,
-          auxilioTransporte: 249_095,
-          uvt: 52_374,
-          topeIbcMinSmmlv: 1,
-          topeIbcMaxSmmlv: 25,
-          umbralAuxilioSmmlv: 2,
-          umbralExoneracionSmmlv: 10,
-          pctSaludEmpleado: 0.04,
-          pctPensionEmpleado: 0.04,
-          pctSaludEmpleador: 0.085,
-          pctPensionEmpleador: 0.12,
-          pctCaja: 0.04,
-          pctIcbf: 0.03,
-          pctSena: 0.02,
-          arlClaseI: 0.00522,
-          arlClaseII: 0.01044,
-          arlClaseIII: 0.02436,
-          arlClaseIV: 0.0435,
-          arlClaseV: 0.0696,
-          factorProvPrima: 0.0833,
-          factorProvCesantias: 0.0833,
-          factorProvIntCesantias: 0.01,
-          factorProvVacaciones: 0.0417,
-          fspTramos: [
-            { desdeSmmlv: 0, hastaSmmlv: 4, pct: 0 },
-            { desdeSmmlv: 4, hastaSmmlv: 16, pct: 0.01 },
-            { desdeSmmlv: 16, hastaSmmlv: 17, pct: 0.012 },
-            { desdeSmmlv: 17, hastaSmmlv: 18, pct: 0.014 },
-            { desdeSmmlv: 18, hastaSmmlv: 19, pct: 0.016 },
-            { desdeSmmlv: 19, hastaSmmlv: 20, pct: 0.018 },
-            { desdeSmmlv: 20, hastaSmmlv: null, pct: 0.02 },
-          ],
-          fuente: 'Fixture sintético de Browser E2E; no es una parametrización operativa.',
-          notas: 'Valores controlados por la prueba para el período de octubre de 2026.',
-        },
-      });
+      await installE2eTenantContext(tx, tenantId, actorId);
+      await requireActiveGlobalVoucherTypes(tx, ['NOM']);
       await tx.empleado.create({
         data: {
           id: employeeId,
@@ -213,7 +169,7 @@ export async function seedPayrollCalculationFixture(
       employeeName,
       inspect: async (periodId) =>
         prisma.$transaction(async (tx: any) => {
-          await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+          await installE2eTenantContext(tx, tenantId, actorId);
           const [period, runs, snapshots, vouchers] = await Promise.all([
             tx.payrollPeriod.findFirst({
               where: { id: periodId, tenantId },

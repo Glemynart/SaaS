@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import { createSede } from './helpers/create-sede';
 
 async function expectContractPdfDownloadFromExpediente(
@@ -38,10 +38,31 @@ async function expectContractPdfDownloadFromExpediente(
 
   const contractRow = page.getByRole('row').filter({ hasText: publishedContract.nombre });
   await expect(contractRow).toBeVisible();
+  const isContractDownloadRequest = (request: Request) => {
+    const url = new URL(request.url());
+    return (
+      request.method() === 'GET' &&
+      /^\/api\/(?:generated-documents|expediente-docs)\/[^/]+\/download$/u.test(url.pathname)
+    );
+  };
+  const downloadRequestPromise = page.context().waitForEvent('request', isContractDownloadRequest);
   const downloadPromise = page.waitForEvent('download');
   await contractRow.getByRole('button', { name: `Descargar ${publishedContract.nombre}` }).click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe(`${publishedContract.nombre}.pdf`);
+  const [downloadRequest, download] = await Promise.all([downloadRequestPromise, downloadPromise]);
+  const downloadResponse = await downloadRequest.response();
+  if (!downloadResponse) {
+    throw new Error('La solicitud de descarga del contrato no recibió respuesta HTTP.');
+  }
+  expect(downloadResponse.ok()).toBeTruthy();
+  const contentDisposition = downloadResponse.headers()['content-disposition'];
+  if (!contentDisposition?.includes("filename*=UTF-8''")) {
+    throw new Error(
+      `La descarga del contrato no incluyó un nombre de archivo UTF-8 seguro: ${contentDisposition ?? 'sin Content-Disposition'}.`,
+    );
+  }
+  const extendedFilename = contentDisposition.match(/(?:^|;)\s*filename\*=UTF-8''([^;]+)/iu)?.[1];
+  expect(extendedFilename).toBeTruthy();
+  expect(decodeURIComponent(extendedFilename!)).toBe(`${publishedContract.nombre}.pdf`);
   const downloadStream = await download.createReadStream();
   if (!downloadStream) {
     throw new Error('No se pudo leer el PDF descargado desde el expediente.');

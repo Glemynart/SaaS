@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+const mailSinkUrl = process.env.PLAYWRIGHT_MAIL_SINK_URL ?? 'http://127.0.0.1:8025';
+
 test('crea, edita, desactiva y reactiva un usuario desde la UI', async ({ page }, testInfo) => {
   const suffix = `${Date.now().toString().slice(-7)}${testInfo.retry}`;
   const nit = `5${suffix}`;
@@ -12,7 +14,7 @@ test('crea, edita, desactiva y reactiva un usuario desde la UI', async ({ page }
   const invitePassword = 'Invited-password-123!';
 
   async function capturedInvitationMessages(email: string) {
-    const response = await fetch(`http://127.0.0.1:8025/messages?to=${encodeURIComponent(email)}`);
+    const response = await fetch(`${mailSinkUrl}/messages?to=${encodeURIComponent(email)}`);
     expect(response.ok).toBeTruthy();
     const body = (await response.json()) as {
       messages: Array<{ raw: string }>;

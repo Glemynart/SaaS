@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import {
+  createE2ePrismaClient,
+  installE2eTenantContext,
+  requireActiveGlobalVoucherTypes,
+} from './e2e-prisma-client';
 
 type BillingLedgerFixture = {
   inspectInvoiceCancellation: (invoiceId: string) => Promise<{
@@ -9,12 +14,6 @@ type BillingLedgerFixture = {
       totalDebito: number | string;
       totalCredito: number | string;
     } | null;
-    audit: {
-      action: string;
-      entityType: string;
-      entityId: string | null;
-      metadata: unknown;
-    } | null;
   }>;
   disconnect: () => Promise<void>;
 };
@@ -22,29 +21,18 @@ type BillingLedgerFixture = {
 /** Seeds only disposable Browser E2E data required to issue an internal invoice. */
 export async function seedBillingLedgerFixture(
   tenantId: string,
+  actorId: string,
   customerNit: string,
   customerName: string,
 ): Promise<BillingLedgerFixture> {
-  const { PrismaClient } = require('../../apps/api/node_modules/@prisma/client') as {
-    PrismaClient: new () => any;
-  };
-  const prisma = new PrismaClient();
+  const prisma = createE2ePrismaClient();
   const suffix = randomUUID().slice(0, 8);
   const thirdPartyId = randomUUID();
 
   await prisma.$connect();
   await prisma.$transaction(async (tx: any) => {
-    await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-    await tx.tipoComprobante.upsert({
-      where: { codigo: 'FV' },
-      update: { activo: true },
-      create: { codigo: 'FV', nombre: 'Factura de venta', prefijo: 'FV' },
-    });
-    await tx.tipoComprobante.upsert({
-      where: { codigo: 'CI' },
-      update: { activo: true },
-      create: { codigo: 'CI', nombre: 'Comprobante de ingreso', prefijo: 'CI' },
-    });
+    await installE2eTenantContext(tx, tenantId, actorId);
+    await requireActiveGlobalVoucherTypes(tx, ['FV', 'CI']);
 
     const now = new Date();
     const calendarParts = new Intl.DateTimeFormat('en-US', {
@@ -166,8 +154,8 @@ export async function seedBillingLedgerFixture(
   return {
     inspectInvoiceCancellation: (invoiceId) =>
       prisma.$transaction(async (tx: any) => {
-        await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-        const [invoice, voucher, audit] = await Promise.all([
+        await installE2eTenantContext(tx, tenantId, actorId);
+        const [invoice, voucher] = await Promise.all([
           tx.invoice.findFirst({
             where: { id: invoiceId, tenantId },
             select: { status: true },
@@ -186,15 +174,6 @@ export async function seedBillingLedgerFixture(
               totalCredito: true,
             },
           }),
-          tx.auditLog.findFirst({
-            where: {
-              tenantId,
-              action: 'BILLING_INVOICE_CANCELLED',
-              entityType: 'Invoice',
-              entityId: invoiceId,
-            },
-            select: { action: true, entityType: true, entityId: true, metadata: true },
-          }),
         ]);
 
         return {
@@ -207,7 +186,6 @@ export async function seedBillingLedgerFixture(
                 totalCredito: voucher.totalCredito,
               }
             : null,
-          audit,
         };
       }),
     disconnect: () => prisma.$disconnect(),

@@ -3117,3 +3117,80 @@ permanece fuera del incremento: ADR-027 documenta cuentas reales y ejemplos,
 pero requiere decisión de Contabilidad/Producto/Nómina sobre cuenta de salida,
 tipo de comprobante, fecha/período cerrado, conceptos de liquidación y
 semántica/evidencia de reversos.
+
+### Recuperación de CI y staging Docker aislado — actualización 2026-12-06
+
+**GOAL ACTIVO:** GOAL-02. **ARQUITECTURA DISPONIBLE:** el laboratorio local
+`deploy/local-staging/compose.yaml` integra Web, API, PostgreSQL 17.11 y Mail
+Sink con redes `internal: true`, volúmenes v3 separados, puertos host solo en
+loopback, storage local, SMTP sintético y sin MATIAS/DIAN. No incluye Redis:
+el código actual no usa un cliente Redis en runtime. El API y el navegador
+consumen la identidad `staging_runtime`; el verificador real volvió a pasar
+después de recuperar los contenedores. No se repitieron migraciones.
+
+La validación local aplicada al esquema desechable registra 123 migraciones y
+la suite PostgreSQL de AuditLog/RLS aprobada; no se volvieron a aplicar
+migraciones en esta recuperación. La suite Browser E2E completa pasó en una
+sola invocación: 35/35, ejecutada desde el runner dentro de las redes internas,
+sin publicación de evidencia. La comprobación autenticada de PostgreSQL
+confirmó nuevamente el rol `staging_runtime` sin DDL ni acceso a
+`_prisma_migrations`. También pasaron el predicado equivalente al chequeo CI de
+Compose (nombres, CIDR, aislamiento y configuración loopback), su prueba fail-closed
+sin subnet, la configuración guardada y la sintaxis PowerShell 5.1. En la
+continuación anterior pasaron 75 pruebas en 7 suites, typecheck, ESLint, build
+de API, Prettier y sintaxis Node. La CI de la rama todavía no se ha ejecutado en
+GitHub.
+
+Una invocación de Compose sin fijar los tres CIDR del proyecto v3 intentó
+reconciliar sus defaults con recursos históricos y detuvo el stack antes de
+ejecutar pruebas. Se restauraron únicamente las redes v3 originales
+`10.253.246.0/24`–`10.253.248.0/24` y se reconectaron sus contenedores exactos;
+no se borraron volúmenes ni se modificaron los laboratorios v1/v2. La inspección
+confirmó etiquetas de proyecto/servicio, propiedad Compose de los ocho
+volúmenes y redes v3 internas con los CIDR esperados. Compose ahora exige el
+prefijo y los tres CIDR, sin defaults; CI comprueba nombres, CIDR y fallo
+cerrado. El nuevo lanzador valida identidad/topología y ofrece operaciones
+acotadas sin comando de destrucción; también valida por metadatos la ruta
+esperada, los siete archivos regulares y la ACL protegida de secretos
+sintéticos, sin abrir ni imprimir sus valores.
+
+La inspección actual de Docker Desktop 29.9.3 (`desktop-linux`, `x86_64`)
+muestra bindings loopback configurados en `HostConfig.PortBindings`, pero los
+bindings efectivos de `NetworkSettings.Ports` permanecen vacíos incluso tras
+recrear únicamente Mail Sink, API y Web desde el Compose validado. Los puertos
+host 4000, 3310 y 8025 no aceptan conexiones; el `verify` operativo falla
+correctamente. No se debilitó `internal: true` ni se conectó el laboratorio a
+otra red. La suite E2E pudo correr por rutas Docker internas y pasó 35/35. Se
+preservaron los contenedores E2E anteriores señalados como huérfanos; no se
+usó `--remove-orphans` ni se borraron recursos. La interfaz local desde el host
+sigue bloqueada por el port forwarding efectivo; no se da por resuelta la
+causa del Engine/Desktop.
+
+El propietario reporta desde el dashboard de Vercel, 2026-12-06: Functions
+Storage 1.84 GB / 10 GB, Deployment Storage 959.96 MB / 10 GB, deployment
+actual Ready en `1e8c153`, dominios sin cambios e integración GitHub conectada.
+Es evidencia reportada por el propietario; no se volvió a leer Billing →
+Usage. El costo del período y el margen monetario frente a USD 5 siguen sin
+verificación y no se infieren del almacenamiento.
+
+**POLÍTICA ACTUALIZADA:** por decisión del propietario se mantienen conectados
+GitHub/Vercel y los despliegues automáticos actuales durante la etapa
+precomercial; Dusema no tiene clientes activos en producción. Se retiró la
+configuración local que deshabilitaba los despliegues Git. Los merges pueden
+activar el deployment automático de Vercel y los PR pueden generar Previews;
+no se debe publicar sin que el PR y sus costos previsibles se revisen, pero la
+desconexión de Git ya no es un prerrequisito.
+
+La instantánea local mostró aproximadamente 237 MiB de RAM en los cuatro
+servicios sanos, volúmenes de PostgreSQL y uploads por aproximadamente 100 MB,
+imágenes existentes de API 2.16 GB, Web 442 MB y Playwright 6.04 GB, con 4.27
+GB libres en el disco local. No se reconstruyeron imágenes. El host local es
+x86_64; ARM64 nativo, digests ARM64 y publicación GHCR continúan sin validar.
+El costo/espacio actual del VPS no se comprobó en esta fase y no se aprovisionó
+staging remoto.
+
+La rama local `codex/goal02-release-control`, basada en `1e8c153a`, contiene la
+separación de salida Docker standalone, validación de URL pública para esa
+imagen, API file-backed, staging local aislado y guard de identidad Compose.
+Los PR #394 y #399 deben revisarse y retargetearse a `main` vigente antes de
+actualizar sus ramas; checks viejos no cuentan como validación de nuevos HEAD.

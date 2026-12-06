@@ -89,11 +89,26 @@ export class EmailService implements OnModuleInit {
 
     const realEmailRequired =
       this.config.get<boolean>('email.requireReal') === true;
+    const stagingFakeSmtpEnabled =
+      this.config.get<boolean>('email.fakeStagingSmtp') === true;
+    const stagingFakeSmtpAllowed =
+      stagingFakeSmtpEnabled &&
+      this.config.get<string>('appEnvironment') === 'staging' &&
+      (smtpHost === 'mailpit' || smtpHost === 'mail-sink') &&
+      smtpPort === 1025;
+    if (stagingFakeSmtpEnabled && !stagingFakeSmtpAllowed) {
+      this.logger.error(
+        'El SMTP simulado solo se permite en staging hacia mailpit:1025.',
+      );
+      this.degraded = true;
+      return;
+    }
     const productionRuntime = process.env.NODE_ENV === 'production';
     if (
       smtpSecure !== true &&
       smtpRequireTls !== true &&
-      (realEmailRequired || productionRuntime)
+      (realEmailRequired || productionRuntime) &&
+      !stagingFakeSmtpAllowed
     ) {
       this.logger.error(
         'Configuración SMTP insegura para correo real. Se requiere TLS implícito o STARTTLS obligatorio; EmailService operará en modo degradado.',

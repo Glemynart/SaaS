@@ -4,6 +4,7 @@ import { createServer as createNetServer } from 'node:net';
 import { URL } from 'node:url';
 
 const messages = [];
+const listenHost = process.env.MAIL_SINK_HOST ?? '127.0.0.1';
 
 function sendJson(response, statusCode, body) {
   response.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8' });
@@ -133,8 +134,8 @@ const smtpServer = createNetServer((socket) => {
   });
 });
 
-httpServer.listen(8025, '127.0.0.1');
-smtpServer.listen(1025, '127.0.0.1');
+httpServer.listen(8025, listenHost);
+smtpServer.listen(1025, listenHost);
 
 function shutdown() {
   httpServer.close();

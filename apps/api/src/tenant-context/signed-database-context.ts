@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { SYSTEM_AUDIT_ACTORS, SystemAuditActorId } from '../audit/audit-actor';
+import { resolveSecretEnvironment } from '../config/secret-files';
 
 export type DatabaseActorType = 'HUMAN' | 'SYSTEM';
 
@@ -82,7 +83,9 @@ export function getDatabaseSigningCredentials(): {
   key: Buffer;
   keyId: string;
 } {
-  const encodedKey = process.env.AUDIT_LOG_SIGNING_KEY;
+  const encodedKey = resolveSecretEnvironment('AUDIT_LOG_SIGNING_KEY', {
+    required: true,
+  });
   const keyId = process.env.AUDIT_LOG_SIGNING_KEY_ID ?? 'v1';
   if (!encodedKey || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(keyId)) {
     throw new Error(
