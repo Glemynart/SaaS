@@ -23,7 +23,7 @@ describe('AuthorizationSurfaceClassifier', () => {
   it('classifies the complete current HTTP surface without ambiguity', () => {
     const operations = classifier.classifyModuleGraph(AppModule);
 
-    expect(operations).toHaveLength(233);
+    expect(operations).toHaveLength(235);
     expect(new Set(operations.map(({ operationId }) => operationId)).size).toBe(
       operations.length,
     );
@@ -146,6 +146,24 @@ describe('AuthorizationSurfaceClassifier', () => {
       });
     }
 
+    for (const [operationId, requestMethod] of [
+      ['ProductTaxDeclarationController.list', 'GET'],
+      ['ProductTaxDeclarationController.create', 'POST'],
+    ] as const) {
+      expect(
+        operations.find((operation) => operation.operationId === operationId),
+      ).toMatchObject({
+        requestMethod,
+        controllerPath: 'billing/products/:productServiceId/tax-declarations',
+        operationPath: '/',
+        policy: AuthorizationPolicyKind.RBAC,
+        roles: [UserRole.ADMIN],
+        requiresAuthentication: true,
+        requiresActiveTenant: true,
+        status: AuthorizationClassificationStatus.CLASSIFIED,
+      });
+    }
+
     for (const expected of [
       {
         operationId: 'PilaExportController.list',
@@ -234,11 +252,11 @@ describe('AuthorizationSurfaceClassifier', () => {
     expect(countBy(operations, 'policy')).toEqual({
       [AuthorizationPolicyKind.UNAUTHENTICATED]: 12,
       [AuthorizationPolicyKind.AUTHENTICATED]: 66,
-      [AuthorizationPolicyKind.RBAC]: 155,
+      [AuthorizationPolicyKind.RBAC]: 157,
     });
     expect(countBy(operations, 'source')).toEqual({
       [AuthorizationClassificationSource.EXPLICIT]: 78,
-      [AuthorizationClassificationSource.EXISTING_RBAC]: 155,
+      [AuthorizationClassificationSource.EXISTING_RBAC]: 157,
     });
     expect(
       operations.filter(
