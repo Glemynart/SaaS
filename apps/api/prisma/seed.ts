@@ -11,8 +11,13 @@ import {
   nivelOf,
   parentCodigoOf,
 } from './seed-data/accounting-c0';
+import { resolveSecretEnvironment } from '../src/config/secret-files';
 
-const prisma = new PrismaClient();
+const databaseUrl = resolveSecretEnvironment('DATABASE_URL', {
+  required: true,
+});
+if (!databaseUrl) throw new Error('DATABASE_URL is required by Prisma seed.');
+const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
 
 async function main() {
   await seedParametrosLegales2026();

@@ -7,6 +7,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createTransport } from 'nodemailer';
+import { resolveSecretEnvironment } from '../config/secret-files';
 
 export type R2PreflightCommand =
   | PutObjectCommand
@@ -234,13 +235,22 @@ export function createR2PreflightSender(): {
   send: R2CommandSender;
   close: () => void;
 } {
+  const accessKeyId = resolveSecretEnvironment('R2_ACCESS_KEY_ID', {
+    required: true,
+  });
+  const secretAccessKey = resolveSecretEnvironment('R2_SECRET_ACCESS_KEY', {
+    required: true,
+  });
+  if (!accessKeyId || !secretAccessKey) {
+    throw new DeliveryPreflightError('R2_CONFIGURATION_INVALID');
+  }
   const client = new S3Client({
     region: 'auto',
     endpoint: process.env.R2_ENDPOINT?.trim(),
     forcePathStyle: true,
     credentials: {
-      accessKeyId: process.env.R2_ACCESS_KEY_ID ?? '',
-      secretAccessKey: process.env.R2_SECRET_ACCESS_KEY ?? '',
+      accessKeyId,
+      secretAccessKey,
     },
   });
   return {

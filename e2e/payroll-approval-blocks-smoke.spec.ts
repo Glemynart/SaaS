@@ -1,5 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { createE2ePrismaClient, installE2eTenantContext } from './helpers/e2e-prisma-client';
 
 async function registerAndSignIn(page: Page) {
   const suffix = randomInt(10_000_000, 100_000_000).toString();
@@ -27,6 +28,7 @@ async function registerAndSignIn(page: Page) {
   expect(registrationResponse.status()).toBe(201);
   const registration = (await registrationResponse.json()) as {
     tenant: { id: string };
+    user: { id: string };
   };
 
   await expect(page).toHaveURL(/\/login\?registered=1$/);
@@ -36,14 +38,14 @@ async function registerAndSignIn(page: Page) {
   await page.getByRole('button', { name: 'Entrar' }).click();
   await expect(page).toHaveURL(/\/dashboard$/);
 
-  return registration.tenant.id;
+  return {
+    tenantId: registration.tenant.id,
+    actorId: registration.user.id,
+  };
 }
 
-async function seedApprovalBlockFixture(tenantId: string) {
-  const { PrismaClient } = require('../apps/api/node_modules/@prisma/client') as {
-    PrismaClient: new () => any;
-  };
-  const prisma = new PrismaClient();
+async function seedApprovalBlockFixture(tenantId: string, actorId: string) {
+  const prisma = createE2ePrismaClient();
   const employeeId = randomUUID();
   const periodId = randomUUID();
   const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
@@ -52,34 +54,7 @@ async function seedApprovalBlockFixture(tenantId: string) {
 
   await prisma.$connect();
   await prisma.$transaction(async (tx: any) => {
-    await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-    await tx.parametroLegalNomina.create({
-      data: {
-        tenantId,
-        vigenciaDesde: new Date('2026-01-01T00:00:00.000Z'),
-        anio: 2026,
-        smmlv: 1_423_500,
-        auxilioTransporte: 202_897,
-        uvt: 49_799,
-        pctSaludEmpleado: 0.04,
-        pctPensionEmpleado: 0.04,
-        pctSaludEmpleador: 0.085,
-        pctPensionEmpleador: 0.12,
-        pctCaja: 0.04,
-        pctIcbf: 0.03,
-        pctSena: 0.02,
-        arlClaseI: 0.00522,
-        arlClaseII: 0.01044,
-        arlClaseIII: 0.02436,
-        arlClaseIV: 0.0435,
-        arlClaseV: 0.0696,
-        factorProvPrima: 0.0833,
-        factorProvCesantias: 0.0833,
-        factorProvIntCesantias: 0.01,
-        factorProvVacaciones: 0.0417,
-        fspTramos: [],
-      },
-    });
+    await installE2eTenantContext(tx, tenantId, actorId);
     await tx.empleado.create({
       data: {
         id: employeeId,
@@ -111,7 +86,7 @@ async function seedApprovalBlockFixture(tenantId: string) {
     periodName,
     inspect: () =>
       prisma.$transaction(async (tx: any) => {
-        await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+        await installE2eTenantContext(tx, tenantId, actorId);
         const [period, blocks, snapshots] = await Promise.all([
           tx.payrollPeriod.findFirst({
             where: { id: periodId, tenantId },
@@ -126,20 +101,10 @@ async function seedApprovalBlockFixture(tenantId: string) {
         return { period, blocks, snapshots };
       }),
     disconnect: async () => {
-      try {
-        await prisma.$transaction(async (tx: any) => {
-          await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-          await tx.payrollBlock.deleteMany({ where: { tenantId, payrollPeriodId: periodId } });
-          await tx.payrollPeriod.deleteMany({ where: { id: periodId, tenantId } });
-          await tx.empleado.deleteMany({ where: { id: employeeId, tenantId } });
-          await tx.parametroLegalNomina.deleteMany({
-            where: { tenantId, anio: 2026 },
-          });
-          await tx.tenant.deleteMany({ where: { id: tenantId } });
-        });
-      } finally {
-        await prisma.$disconnect();
-      }
+      // The scenario creates a historical payroll block. Its RLS migration
+      // intentionally has no DELETE policy, so the isolated test DB retains
+      // this synthetic tenant and its blocker instead of bypassing the policy.
+      await prisma.$disconnect();
     },
   };
 }
@@ -148,8 +113,8 @@ test('conserva y muestra los bloqueos detectados al rechazar aprobación de nóm
   page,
 }) => {
   test.setTimeout(90_000);
-  const tenantId = await registerAndSignIn(page);
-  const fixture = await seedApprovalBlockFixture(tenantId);
+  const { tenantId, actorId } = await registerAndSignIn(page);
+  const fixture = await seedApprovalBlockFixture(tenantId, actorId);
 
   try {
     await page.goto('/nomina/periodos');

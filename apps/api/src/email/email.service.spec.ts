@@ -77,6 +77,40 @@ describe('EmailService', () => {
     expect(service.getReadiness()).toEqual({ status: 'up' });
   });
 
+  it('allows non-TLS only for the explicit staging Mailpit sink', () => {
+    mockTransport(jest.fn());
+    const service = createService({
+      ...smtpConfig(),
+      appEnvironment: 'staging',
+      'email.smtp.host': 'mailpit',
+      'email.smtp.port': 1025,
+      'email.smtp.requireTls': false,
+      'email.requireReal': false,
+      'email.fakeStagingSmtp': true,
+    });
+
+    service.onModuleInit();
+
+    expect(createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({ host: 'mailpit', port: 1025, secure: false }),
+    );
+    expect(service.getReadiness()).toEqual({ status: 'up' });
+  });
+
+  it('rejects the fake staging SMTP switch for hosts other than Mailpit', () => {
+    mockTransport(jest.fn());
+    const service = createService({
+      ...smtpConfig(),
+      appEnvironment: 'staging',
+      'email.fakeStagingSmtp': true,
+    });
+
+    service.onModuleInit();
+
+    expect(createTransport).not.toHaveBeenCalled();
+    expect(service.getReadiness()).toEqual({ status: 'degraded' });
+  });
+
   it('supports OCI-style implicit TLS on port 465 with the TLS 1.2 floor', () => {
     mockTransport(jest.fn());
     const service = createService({

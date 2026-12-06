@@ -4,8 +4,12 @@ import { fileURLToPath } from 'node:url';
 
 const appDir = dirname(fileURLToPath(import.meta.url));
 const workspaceDir = resolve(appDir, '../..');
+const standaloneOutput = process.env.DUSEMA_STANDALONE_OUTPUT === '1';
 
 const nextConfig: NextConfig = {
+  // Keep Vercel's normal output by default; Docker opts into standalone.
+  output: standaloneOutput ? 'standalone' : undefined,
+  outputFileTracingRoot: standaloneOutput ? workspaceDir : undefined,
   serverExternalPackages: ['isomorphic-dompurify'],
   turbopack: {
     root: workspaceDir,

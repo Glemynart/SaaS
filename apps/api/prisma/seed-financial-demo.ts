@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { createHash } from 'node:crypto';
+import { ConfigService } from '@nestjs/config';
 import {
   ClaseContable,
   EstadoPeriodo,
@@ -19,6 +20,7 @@ import {
 } from '../src/payroll/accounting-preflight/payroll-accounting-preflight.service';
 import { PayrollService } from '../src/payroll/payroll.service';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { resolveSecretEnvironment } from '../src/config/secret-files';
 import { TenantContextBoundary } from '../src/tenant-context/tenant-context.boundary';
 import { TenantContextService } from '../src/tenant-context/tenant-context.service';
 import { TenantPrismaService } from '../src/tenant-prisma/tenant-prisma.service';
@@ -129,7 +131,7 @@ function assertTenant<T extends { tenantId: string }>(
   }
 }
 
-function assertLocalDemoSeedTarget(tenantId: string): void {
+function assertLocalDemoSeedTarget(tenantId: string): string {
   if (!['development', 'test'].includes(process.env.NODE_ENV ?? '')) {
     throw new Error(
       'El seed financiero solo se ejecuta con NODE_ENV=development o test.',
@@ -141,19 +143,40 @@ function assertLocalDemoSeedTarget(tenantId: string): void {
     );
   }
 
-  const databaseUrl = process.env.DATABASE_URL;
+  const databaseUrl = resolveSecretEnvironment('DATABASE_URL', {
+    required: true,
+  });
   if (!databaseUrl) throw new Error('DATABASE_URL es obligatorio.');
-  let databaseHost: string;
+  let database: URL;
   try {
-    databaseHost = new URL(databaseUrl).hostname.replace(/^\[|\]$/g, '');
+    database = new URL(databaseUrl);
   } catch {
     throw new Error('DATABASE_URL debe ser una URL PostgreSQL válida.');
   }
+
+  if (process.env.APP_ENVIRONMENT === 'staging') {
+    const isDisposableStagingDatabase =
+      process.env.NODE_ENV === 'test' &&
+      process.env.DATABASE_URL_FILE === '/run/secrets/database-url' &&
+      database.username === 'staging_runtime' &&
+      database.hostname === 'postgres' &&
+      database.pathname === '/dusema_release_control_disposable' &&
+      (database.port === '' || database.port === '5432');
+    if (!isDisposableStagingDatabase) {
+      throw new Error(
+        'El seed financiero solo admite la identidad runtime de la base staging desechable.',
+      );
+    }
+    return databaseUrl;
+  }
+
+  const databaseHost = database.hostname.replace(/^\[|\]$/g, '');
   if (!['localhost', '127.0.0.1', '::1'].includes(databaseHost)) {
     throw new Error(
       'El seed financiero solo admite una base PostgreSQL local.',
     );
   }
+  return databaseUrl;
 }
 
 function roundCurrency(value: number): number {
@@ -1003,14 +1026,15 @@ async function ensurePayrollData(
  * Adds deterministic, tenant-scoped synthetic billing and payroll data. It
  * never deletes or overwrites existing seed rows; new payroll data is posted
  * through the regular service, which changes its approved period to CAUSADA.
- * The target guard restricts use to a local development or test database.
+ * The target guard restricts use to a local development/test database or the
+ * explicitly mounted runtime identity of the disposable local staging DB.
  */
 export async function seedFinancialDemoScenario(
   tenantId: string,
   actorId: string,
 ): Promise<FinancialDemoSeedResult> {
-  assertLocalDemoSeedTarget(tenantId);
-  const prisma = new PrismaService();
+  const databaseUrl = assertLocalDemoSeedTarget(tenantId);
+  const prisma = new PrismaService(new ConfigService({ databaseUrl }));
   await prisma.$connect();
 
   const created: CreatedCounts = {
@@ -1546,19 +1570,37 @@ export async function seedFinancialDemoScenario(
       }
 
       if (seedSetup.existingPeriod?.status === PayrollPeriodStatus.CAUSADA) {
-        const vouchers = await prisma.comprobanteContable.findMany({
-          where: {
-            tenantId,
-            origenTipo: 'PAYROLL',
-            origenId: payrollPeriodId,
-            origenEvento: 'CAUSACION',
-            estado: { not: 'ANULADO' },
-          },
-          select: { id: true },
-        });
+        const vouchers = await tenantPrisma.execute((tx) =>
+          tx.comprobanteContable.findMany({
+            where: {
+              tenantId,
+              origenTipo: 'PAYROLL',
+              origenId: payrollPeriodId,
+              origenEvento: 'CAUSACION',
+              estado: { not: 'ANULADO' },
+            },
+            select: { id: true },
+          }),
+        );
         if (vouchers.length !== 1) {
+          const observedPayrollVouchers = await tenantPrisma.execute((tx) =>
+            tx.comprobanteContable.findMany({
+              where: {
+                tenantId,
+                origenTipo: 'PAYROLL',
+                origenId: payrollPeriodId,
+              },
+              select: { origenEvento: true, estado: true },
+            }),
+          );
+          const observedSummary = observedPayrollVouchers
+            .map(
+              ({ origenEvento, estado }) =>
+                `${origenEvento ?? 'SIN_EVENTO'}:${estado}`,
+            )
+            .join(', ');
           throw new Error(
-            'La nómina demo figura causada, pero no conserva exactamente un comprobante vigente.',
+            `La nómina demo figura causada, pero no conserva exactamente un comprobante vigente (coincidencias=${vouchers.length}; asientos del origen=${observedSummary || 'ninguno'}).`,
           );
         }
         return {

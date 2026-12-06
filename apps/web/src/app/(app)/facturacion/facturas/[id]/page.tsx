@@ -19,6 +19,14 @@ import type {
   CustomerReceiptMethod,
   InvoiceReceiptApplication,
 } from '@/features/billing/services/billing-api';
+import {
+  customerReceiptRequestHash,
+  legacyCustomerReceiptRequestHash,
+  parsePendingCustomerReceipt,
+  pendingCustomerReceiptKey,
+  reservePendingCustomerReceipt,
+  type PendingCustomerReceipt,
+} from '@/features/billing/services/pending-customer-receipt';
 
 function cop(n: number) {
   return new Intl.NumberFormat('es-CO', {
@@ -68,11 +76,47 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
   const [fechaRecibo, setFechaRecibo] = useState('');
   const [medio, setMedio] = useState<CustomerReceiptMethod>('TRANSFERENCIA');
   const [referencia, setReferencia] = useState('');
-  const requestKey = useRef<{ signature: string; key: string } | null>(null);
+  const receiptScope =
+    me?.user?.tenantId && me.user.id
+      ? pendingCustomerReceiptKey(me.user.tenantId, me.user.id)
+      : null;
+  const [pendingReceipt, setPendingReceipt] = useState<PendingCustomerReceipt | null>(null);
+  const [pendingReceiptStatus, setPendingReceiptStatus] = useState<
+    'loading' | 'ready' | 'unavailable' | 'corrupt'
+  >('loading');
+  const [isPreparingReceipt, setIsPreparingReceipt] = useState(false);
+  const receiptSubmissionInFlight = useRef(false);
 
   useEffect(() => {
     setFechaRecibo((current) => current || localToday());
   }, []);
+
+  useEffect(() => {
+    if (!receiptScope) {
+      setPendingReceiptStatus('unavailable');
+      return;
+    }
+    let stored: string | null;
+    try {
+      stored = window.localStorage.getItem(receiptScope);
+    } catch {
+      setPendingReceipt(null);
+      setPendingReceiptStatus('unavailable');
+      return;
+    }
+    if (!stored) {
+      setPendingReceipt(null);
+      setPendingReceiptStatus('ready');
+      return;
+    }
+    try {
+      setPendingReceipt(parsePendingCustomerReceipt(stored));
+      setPendingReceiptStatus('ready');
+    } catch {
+      setPendingReceipt(null);
+      setPendingReceiptStatus('corrupt');
+    }
+  }, [receiptScope]);
 
   useEffect(() => {
     if (!receivableInvoices) return;
@@ -133,21 +177,70 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
         amount: amountCents / 100,
       })),
     };
-    const signature = JSON.stringify(payload);
-    if (requestKey.current?.signature !== signature) {
-      requestKey.current = { signature, key: crypto.randomUUID() };
+    if (receiptSubmissionInFlight.current) return;
+    receiptSubmissionInFlight.current = true;
+    setIsPreparingReceipt(true);
+    if (!receiptScope || pendingReceiptStatus !== 'ready') {
+      receiptSubmissionInFlight.current = false;
+      setIsPreparingReceipt(false);
+      toast.error(
+        'No se puede asegurar la clave del recaudo en esta sesión. No se envió la solicitud.',
+      );
+      return;
+    }
+    let pending: PendingCustomerReceipt;
+    try {
+      const [requestHash, legacyRequestHash] = await Promise.all([
+        customerReceiptRequestHash(payload),
+        legacyCustomerReceiptRequestHash(payload),
+      ]);
+      const reservation = await reservePendingCustomerReceipt(
+        receiptScope,
+        requestHash,
+        window.localStorage,
+        navigator.locks,
+        undefined,
+        pendingReceipt ?? undefined,
+        [legacyRequestHash],
+      );
+      pending = reservation.pending;
+      if (reservation.status === 'conflict') {
+        setPendingReceipt(pending);
+        receiptSubmissionInFlight.current = false;
+        setIsPreparingReceipt(false);
+        toast.error(
+          'Hay un recaudo anterior con resultado pendiente. Consulte el historial y reintente exactamente los mismos datos o descarte la clave después de verificarlo.',
+        );
+        return;
+      }
+      setPendingReceipt(pending);
+    } catch {
+      receiptSubmissionInFlight.current = false;
+      setIsPreparingReceipt(false);
+      toast.error(
+        'No se pudo guardar y coordinar la clave segura del recaudo entre pestañas. No se envió la solicitud.',
+      );
+      return;
     }
     try {
       await createReceipt.mutateAsync({
         ...payload,
-        idempotencyKey: requestKey.current.key,
+        idempotencyKey: pending.idempotencyKey,
       });
-      requestKey.current = null;
       setAplicaciones({});
       setReferencia('');
+      try {
+        window.localStorage.removeItem(receiptScope);
+        setPendingReceipt(null);
+      } catch {
+        // The request succeeded; retaining the same key remains safe for an idempotent retry.
+      }
       toast.success('Recaudo registrado y contabilizado en el Ledger.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'No se pudo registrar el recaudo.');
+    } finally {
+      receiptSubmissionInFlight.current = false;
+      setIsPreparingReceipt(false);
     }
   }
 
@@ -340,6 +433,83 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
                 onSubmit={submitReceipt}
                 className="mt-5 grid gap-3 border-t pt-4 sm:grid-cols-2"
               >
+                {pendingReceiptStatus === 'loading' && (
+                  <p role="status" className="sm:col-span-2 text-xs text-muted-foreground">
+                    Verificando si existe un intento de recaudo pendiente…
+                  </p>
+                )}
+                {pendingReceiptStatus === 'unavailable' && (
+                  <p
+                    role="alert"
+                    className="sm:col-span-2 rounded-md border border-destructive/50 p-3 text-sm"
+                  >
+                    No se pudo asegurar el almacenamiento de la clave del recaudo. No se enviarán
+                    solicitudes desde esta sesión.
+                  </p>
+                )}
+                {pendingReceipt && (
+                  <div className="sm:col-span-2 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
+                    <p>
+                      Hay un intento de recaudo pendiente. Consulte el historial. Si no aparece,
+                      vuelva a enviar exactamente los mismos datos para reutilizar su clave.
+                    </p>
+                    <button
+                      type="button"
+                      className="mt-2 underline"
+                      disabled={createReceipt.isPending || isPreparingReceipt}
+                      onClick={() => {
+                        if (!receiptScope) return;
+                        if (
+                          window.confirm(
+                            'Confirme que revisó el historial del cliente y que este recaudo no quedó registrado antes de descartar la clave pendiente.',
+                          )
+                        ) {
+                          try {
+                            window.localStorage.removeItem(receiptScope);
+                            setPendingReceipt(null);
+                          } catch {
+                            toast.error('No se pudo descartar la clave pendiente.');
+                          }
+                        }
+                      }}
+                    >
+                      Descartar clave después de revisar el historial
+                    </button>
+                  </div>
+                )}
+                {pendingReceiptStatus === 'corrupt' && (
+                  <div
+                    role="alert"
+                    className="sm:col-span-2 rounded-md border border-destructive/50 p-3 text-sm"
+                  >
+                    <p>
+                      La clave local de un recaudo pendiente no se puede validar. Consulte el
+                      historial antes de descartarla; no se enviará un recaudo nuevo.
+                    </p>
+                    <button
+                      type="button"
+                      className="mt-2 underline"
+                      disabled={createReceipt.isPending || isPreparingReceipt}
+                      onClick={() => {
+                        if (!receiptScope) return;
+                        if (
+                          window.confirm(
+                            '¿Revisó el historial y confirma que puede descartar esta clave dañada?',
+                          )
+                        ) {
+                          try {
+                            window.localStorage.removeItem(receiptScope);
+                            setPendingReceiptStatus('ready');
+                          } catch {
+                            toast.error('No se pudo descartar la clave dañada.');
+                          }
+                        }
+                      }}
+                    >
+                      Descartar clave dañada después de revisar el historial
+                    </button>
+                  </div>
+                )}
                 <div className="grid gap-2 sm:col-span-2">
                   <p className="text-xs text-muted-foreground">
                     Distribuya el valor recibido entre facturas emitidas de este cliente. El total
@@ -432,6 +602,8 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
                     type="submit"
                     disabled={
                       createReceipt.isPending ||
+                      isPreparingReceipt ||
+                      pendingReceiptStatus !== 'ready' ||
                       !fechaRecibo ||
                       invalidAllocation ||
                       totalReceiptCents === null ||
@@ -440,7 +612,11 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
                     }
                     className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
                   >
-                    {createReceipt.isPending ? 'Registrando…' : 'Registrar recaudo'}
+                    {createReceipt.isPending
+                      ? 'Registrando…'
+                      : isPreparingReceipt
+                        ? 'Preparando…'
+                        : 'Registrar recaudo'}
                   </button>
                 </div>
               </form>

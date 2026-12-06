@@ -1,5 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { UserRole } from '@prisma/client';
 import type { Server } from 'http';
@@ -20,17 +20,15 @@ describe('PeriodClosureController HTTP', () => {
   };
   const ensureActive = jest.fn();
   const secret = 'acc-04-http-secret';
-  const originalSecret = process.env.JWT_SECRET;
   let app: INestApplication;
   let server: Server;
   let jwt: JwtService;
 
   beforeAll(async () => {
-    process.env.JWT_SECRET = secret;
     const module = await Test.createTestingModule({
+      imports: [JwtModule.register({ secret })],
       controllers: [PeriodClosureController],
       providers: [
-        JwtService,
         JwtAuthGuard,
         ActiveTenantGuard,
         RolesGuard,
@@ -58,8 +56,6 @@ describe('PeriodClosureController HTTP', () => {
 
   afterAll(async () => {
     await app.close();
-    if (originalSecret === undefined) delete process.env.JWT_SECRET;
-    else process.env.JWT_SECRET = originalSecret;
   });
 
   it('expone validación y cierre permitido con el tenant autenticado', async () => {
@@ -139,7 +135,7 @@ describe('PeriodClosureController HTTP', () => {
   function tokenFor(tenantId: string, rol: UserRole) {
     return jwt.signAsync(
       { sub: 'user-a', tenantId, rol, email: 'admin@example.com' },
-      { secret, expiresIn: '15m' },
+      { expiresIn: '15m' },
     );
   }
 });
