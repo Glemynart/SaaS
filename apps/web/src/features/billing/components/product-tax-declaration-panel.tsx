@@ -10,6 +10,7 @@ import {
   useProductTaxDeclarations,
   type ProductTaxDeclarationIdentity,
 } from '../hooks/use-product-tax-declarations';
+import { ProductTaxDeclarationHistory } from './product-tax-declaration-history';
 import type {
   ProductTaxComponentKind,
   ProductTaxReferenceSystem,
@@ -176,31 +177,7 @@ export function ProductTaxDeclarationPanel({
               </Button>
             </div>
           ) : (
-            <ol className="space-y-2" aria-label="Historial de versiones">
-              {(declarations.data ?? []).map((declaration) => (
-                <li key={declaration.id} className="rounded-md bg-muted/40 px-3 py-2 text-sm">
-                  Versión {declaration.version} · Pendiente de revisión ·{' '}
-                  {new Date(declaration.createdAt).toLocaleDateString()}
-                  <ul className="mt-1 list-disc pl-5 text-xs text-muted-foreground">
-                    {declaration.components.map((component) => (
-                      <li key={`${declaration.id}-${component.position}`}>
-                        {component.componentKind}: {component.referenceSystem}{' '}
-                        {component.referenceCode}
-                        {' — '}
-                        {component.referenceLabelSnapshot}
-                        {component.declaredRate !== null &&
-                          ` · tarifa declarada ${component.declaredRate}%`}
-                      </li>
-                    ))}
-                  </ul>
-                </li>
-              ))}
-              {declarations.data?.length === 0 && (
-                <li className="text-sm text-muted-foreground">
-                  No hay propuestas registradas para este producto.
-                </li>
-              )}
-            </ol>
+            <ProductTaxDeclarationHistory declarations={declarations.data ?? []} />
           )}
 
           {savedVersion !== null && (
