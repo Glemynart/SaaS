@@ -3117,3 +3117,54 @@ permanece fuera del incremento: ADR-027 documenta cuentas reales y ejemplos,
 pero requiere decisión de Contabilidad/Producto/Nómina sobre cuenta de salida,
 tipo de comprobante, fecha/período cerrado, conceptos de liquidación y
 semántica/evidencia de reversos.
+
+### Recuperación de CI y staging Docker aislado — 2026-12-05
+
+**GOAL ACTIVO:** GOAL-02. **ARQUITECTURA DISPONIBLE:** el laboratorio local
+`deploy/local-staging/compose.yaml` integra Web, API, PostgreSQL 17.11 y Mail
+Sink con redes `internal: true`, volúmenes v3 separados, puertos host solo en
+loopback, storage local, SMTP sintético y sin MATIAS/DIAN. No incluye Redis:
+el código actual no usa un cliente Redis en runtime. El API y el navegador
+consumen la identidad `staging_runtime`; el verificador real volvió a pasar
+después de recuperar los contenedores. No se repitieron migraciones.
+
+La validación local aplicada al esquema desechable registra 123 migraciones y
+la suite PostgreSQL de AuditLog/RLS aprobada. Los 35 casos E2E pasaron en lotes
+individuales; no se acredita una sola invocación completa limpia. En esta
+continuación pasaron 75 pruebas en 7 suites, typecheck, ESLint, build de API,
+Prettier, sintaxis Node y configuración aislada de Compose. La CI del cambio
+local aún no se ejecutó en GitHub.
+
+Una invocación de Compose sin fijar los tres CIDR del proyecto v3 intentó
+reconciliar sus defaults con recursos históricos y detuvo el stack antes de
+ejecutar pruebas. Se recrearon únicamente las redes v3 originales
+`10.253.246.0/24`–`10.253.248.0/24` y se reconectaron los contenedores v3
+existentes; PostgreSQL, Mail Sink, API y Web están sanos. No se borraron
+volúmenes ni se modificaron los laboratorios v1/v2. El runbook ahora exige el
+prefijo y los tres CIDR v3 en cada comando y evita iniciar dependencias durante
+E2E. Mantener los recursos históricos; no ejecutar la receta de destrucción.
+
+**IMPLEMENTACIÓN BLOQUEADA:** no publicar la rama hasta desacoplar Git del
+proyecto Vercel `saa-s-web`. Se agregó localmente `git.deploymentEnabled: false`
+para todas las ramas y un chequeo CI estático de aislamiento, pero ninguno se
+ha publicado. Vercel continúa vinculado a `Glemynart/SaaS`; el Root Directory
+observado es `apps/web`. Functions Storage, Deployment Storage, costo del
+período y Deploy Hooks siguen sin verificación. Los checks requeridos del
+ruleset son `verify` y `browser`; los estados de Vercel no son requeridos. La
+desconexión del proyecto y el mantenimiento de aliases activos requieren una
+operación administrativa verificada; no se tocó el dashboard.
+
+La instantánea local mostró aproximadamente 237 MiB de RAM en los cuatro
+servicios sanos, volúmenes de PostgreSQL y uploads por aproximadamente 100 MB,
+imágenes existentes de API 2.16 GB, Web 442 MB y Playwright 6.04 GB, con 4.27
+GB libres en el disco local. No se reconstruyeron imágenes. El host local es
+x86_64; ARM64 nativo, digests ARM64 y publicación GHCR continúan sin validar.
+El costo/espacio actual del VPS no se comprobó en esta fase y no se aprovisionó
+staging remoto.
+
+La rama local `codex/goal02-release-control`, basada en `1e8c153a`, contiene
+los commits `d5215afb` (Compose, API file-backed, pruebas y guard CI) y
+`c417ffc4` (deshabilitar despliegues Git automáticos en Vercel). No se hizo
+push ni se generó Preview. PR #394 sigue abierto en borrador y apunta a la base
+antigua `686a4f60`; PR #399 sigue abierto en borrador sobre `1e8c153a`. Ambos
+mantienen sus checks remotos anteriores aprobados; no se modificaron.
