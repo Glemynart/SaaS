@@ -1,5 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { UserRole } from '@prisma/client';
 import type { Server } from 'http';
@@ -23,17 +23,15 @@ describe('LedgerReportController HTTP', () => {
   };
   const ensureActive = jest.fn();
   const secret = 'acc-05-http-secret';
-  const originalSecret = process.env.JWT_SECRET;
   let app: INestApplication;
   let server: Server;
   let jwt: JwtService;
 
   beforeAll(async () => {
-    process.env.JWT_SECRET = secret;
     const module = await Test.createTestingModule({
+      imports: [JwtModule.register({ secret })],
       controllers: [LedgerReportController],
       providers: [
-        JwtService,
         JwtAuthGuard,
         ActiveTenantGuard,
         RolesGuard,
@@ -61,8 +59,6 @@ describe('LedgerReportController HTTP', () => {
 
   afterAll(async () => {
     await app.close();
-    if (originalSecret === undefined) delete process.env.JWT_SECRET;
-    else process.env.JWT_SECRET = originalSecret;
   });
 
   it('expone Libro Diario con filtros, paginación y tenant autenticado', async () => {
@@ -199,7 +195,7 @@ describe('LedgerReportController HTTP', () => {
         rol: UserRole.OPERADOR,
         email: 'operator@example.com',
       },
-      { secret, expiresIn: '15m' },
+      { expiresIn: '15m' },
     );
   }
 });

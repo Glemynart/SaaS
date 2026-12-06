@@ -6,7 +6,7 @@ import {
   Module,
   UseGuards,
 } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { UserRole } from '@prisma/client';
 import type { Server } from 'http';
@@ -29,10 +29,17 @@ const protectedHandler = jest.fn((user: CurrentUserPayload) => ({
 const missingPolicyHandler = jest.fn(() => ({ executed: true }));
 const ensureActive = jest.fn();
 const pipelineTrace: string[] = [];
-const denyByDefaultCanActivate = DenyByDefaultGuard.prototype.canActivate;
-const jwtCanActivate = JwtAuthGuard.prototype.canActivate;
-const activeTenantCanActivate = ActiveTenantGuard.prototype.canActivate;
-const rolesCanActivate = RolesGuard.prototype.canActivate;
+const denyByDefaultCanActivate = Reflect.get(
+  DenyByDefaultGuard.prototype,
+  'canActivate',
+);
+const jwtCanActivate = Reflect.get(JwtAuthGuard.prototype, 'canActivate');
+const activeTenantCanActivate = Reflect.get(
+  ActiveTenantGuard.prototype,
+  'canActivate',
+);
+const rolesCanActivate = Reflect.get(RolesGuard.prototype, 'canActivate');
+const secret = 'sts-04-contract-secret';
 
 @Controller('http-security-contract')
 class HttpSecurityContractController {
@@ -56,9 +63,9 @@ class HttpSecurityContractController {
 }
 
 @Module({
+  imports: [JwtModule.register({ secret })],
   controllers: [HttpSecurityContractController],
   providers: [
-    JwtService,
     JwtAuthGuard,
     ActiveTenantGuard,
     RolesGuard,
@@ -71,34 +78,31 @@ describe('HTTP security composition contracts', () => {
   let app: INestApplication;
   let server: Server;
   let jwtService: JwtService;
-  const originalJwtSecret = process.env.JWT_SECRET;
-  const secret = 'sts-04-contract-secret';
 
   beforeAll(async () => {
-    process.env.JWT_SECRET = secret;
     jest
       .spyOn(DenyByDefaultGuard.prototype, 'canActivate')
       .mockImplementation(function (context) {
         pipelineTrace.push('deny-by-default');
-        return denyByDefaultCanActivate.call(this, context);
+        return Reflect.apply(denyByDefaultCanActivate, this, [context]);
       });
     jest
       .spyOn(JwtAuthGuard.prototype, 'canActivate')
       .mockImplementation(async function (context) {
         pipelineTrace.push('jwt');
-        return jwtCanActivate.call(this, context);
+        return Reflect.apply(jwtCanActivate, this, [context]);
       });
     jest
       .spyOn(ActiveTenantGuard.prototype, 'canActivate')
       .mockImplementation(async function (context) {
         pipelineTrace.push('active-tenant');
-        return activeTenantCanActivate.call(this, context);
+        return Reflect.apply(activeTenantCanActivate, this, [context]);
       });
     jest
       .spyOn(RolesGuard.prototype, 'canActivate')
       .mockImplementation(function (context) {
         pipelineTrace.push('rbac');
-        return rolesCanActivate.call(this, context);
+        return Reflect.apply(rolesCanActivate, this, [context]);
       });
     const moduleRef = await Test.createTestingModule({
       imports: [HttpSecurityContractModule],
@@ -120,11 +124,6 @@ describe('HTTP security composition contracts', () => {
   afterAll(async () => {
     await app.close();
     jest.restoreAllMocks();
-    if (originalJwtSecret === undefined) {
-      delete process.env.JWT_SECRET;
-    } else {
-      process.env.JWT_SECRET = originalJwtSecret;
-    }
   });
 
   it('keeps production security headers on public, 401, 403, and authorized responses', async () => {
@@ -214,7 +213,7 @@ describe('HTTP security composition contracts', () => {
         rol: role,
         email: 'admin@example.com',
       },
-      { secret, expiresIn: '15m' },
+      { expiresIn: '15m' },
     );
   }
 });
