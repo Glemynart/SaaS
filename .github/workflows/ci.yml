@@ -54,7 +54,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Validate staging Compose configuration
+      - name: Validate legacy staging overlay configuration (not isolation evidence)
         run: |
           docker compose --project-name dusema-staging-isolated \
             --env-file deploy/staging.env.example \
@@ -74,6 +74,53 @@ jobs:
                   and ($environment.R2_SECRET_ACCESS_KEY // "") != ""
                   and ($environment.R2_BUCKET // "") != ""
                   and ((.services.api.volumes // []) | length == 0)
+                )
+            '
+
+      - name: Validate isolated local staging Compose configuration
+        env:
+          DUSEMA_STAGING_RESOURCE_PREFIX: dusema-local-staging-ci
+          DUSEMA_STAGING_FRONTEND_SUBNET: 10.253.250.0/24
+          DUSEMA_STAGING_DATABASE_SUBNET: 10.253.251.0/24
+          DUSEMA_STAGING_MAIL_SUBNET: 10.253.252.0/24
+          DUSEMA_STAGING_SECRETS_DIR: ${{ runner.temp }}/dusema-local-staging-ci-secrets
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$DUSEMA_STAGING_SECRETS_DIR"
+          for name in db-bootstrap-password db-migrator-password db-runtime-password jwt-secret audit-signing-key smtp-user smtp-password; do
+            : > "$DUSEMA_STAGING_SECRETS_DIR/$name"
+          done
+
+          docker compose --project-name dusema-local-staging-ci \
+            -f deploy/local-staging/compose.yaml config --format json |
+            jq -e '
+              . as $compose
+              | ($compose.services.api.networks | keys | sort) as $apiNetworks
+              | (
+                  $compose.name == "dusema-local-staging-ci"
+                  and (($compose.networks | keys | sort) == ["database", "frontend", "mail"])
+                  and all($compose.networks[]; .internal == true)
+                  and ($apiNetworks == ["database", "frontend", "mail"])
+                  and (($compose.services.web.networks | keys) == ["frontend"])
+                  and (($compose.services.postgres.networks | keys) == ["database"])
+                  and (($compose.services["mail-sink"].networks | keys) == ["mail"])
+                  and (($compose.services.postgres.ports // []) | length == 0)
+                  and ($compose.services.api.ports[0].host_ip == "127.0.0.1")
+                  and ($compose.services.web.ports[0].host_ip == "127.0.0.1")
+                  and ($compose.services["mail-sink"].ports[0].host_ip == "127.0.0.1")
+                  and ($compose.services.api.environment.APP_ENVIRONMENT == "staging")
+                  and ($compose.services.api.environment.STORAGE_PROVIDER == "local")
+                  and ($compose.services.api.environment.EMAIL_FAKE_STAGING_SMTP == "true")
+                  and ($compose.services.api.environment.DATABASE_URL_FILE == "/run/secrets/database-url")
+                  and ($compose.services.api.environment.JWT_SECRET_FILE == "/run/secrets/jwt-secret")
+                  and ($compose.services.api.environment.AUDIT_LOG_SIGNING_KEY_FILE == "/run/secrets/audit-signing-key")
+                  and ($compose.services.api.environment.DATABASE_URL == null)
+                  and ($compose.services.api.environment.JWT_SECRET == null)
+                  and ($compose.services.api.environment.AUDIT_LOG_SIGNING_KEY == null)
+                  and ($compose.services.api.environment.MATIAS_API_URL == null)
+                  and ($compose.services.api.environment.MATIAS_API_KEY == null)
+                  and (($compose.services | keys) | index("redis") == null)
+                  and all($compose.volumes[]; (.name | startswith("dusema-local-staging-ci-")))
                 )
             '
 

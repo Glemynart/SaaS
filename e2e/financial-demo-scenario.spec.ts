@@ -57,7 +57,12 @@ test('muestra facturación, nómina y el detalle del Ledger en el mismo tenant',
   const invoiceNumber = `DEMO-FIN-${suffix}`;
   const fechaVencimiento = dateInDays(30);
   const { tenant, user } = await registerAndSignIn(page, suffix);
-  const billingFixture = await seedBillingLedgerFixture(tenant.id, customerNit, customerName);
+  const billingFixture = await seedBillingLedgerFixture(
+    tenant.id,
+    user.id,
+    customerNit,
+    customerName,
+  );
 
   await page.goto('/facturacion/clientes');
   await page.getByRole('button', { name: 'Nuevo' }).click();

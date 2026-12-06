@@ -18,8 +18,7 @@ import { AuditModule } from '../audit/audit.module';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
-        const secret =
-          config.get<string>('jwt.secret') ?? process.env.JWT_SECRET;
+        const secret = config.get<string>('jwt.secret');
         if (!secret) throw new Error('JWT_SECRET es obligatorio.');
         return {
           secret,

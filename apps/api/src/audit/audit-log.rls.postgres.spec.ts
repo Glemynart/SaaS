@@ -1,5 +1,6 @@
-import { Prisma, UserRole } from '@prisma/client';
+import { Prisma, PrismaClient, UserRole } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { resolveSecretEnvironment } from '../config/secret-files';
 import { AuditService } from './audit.service';
 import { SYSTEM_AUDIT_ACTORS } from './audit-actor';
 import { PrismaService } from '../prisma/prisma.service';
@@ -25,7 +26,10 @@ describe('AuditLog PostgreSQL RLS', () => {
   const auditB = randomUUID();
   let connected = false;
   const tenantContext = new TenantContextService();
-  const prisma = new PrismaService();
+  const databaseUrl = resolveSecretEnvironment('DATABASE_URL');
+  const prisma = (databaseUrl
+    ? new PrismaClient({ datasourceUrl: databaseUrl })
+    : new PrismaClient()) as unknown as PrismaService;
   const rolePrisma = {
     $transaction: <T>(
       work: (tx: Prisma.TransactionClient) => Promise<T>,
@@ -52,10 +56,19 @@ describe('AuditLog PostgreSQL RLS', () => {
 
   beforeAll(async () => {
     assertDisposableDatabase();
-    process.env.AUDIT_LOG_SIGNING_KEY = Buffer.from(
-      'goal02-disposable-audit-signing-key-for-tests-only',
-    ).toString('base64');
-    process.env.AUDIT_LOG_SIGNING_KEY_ID = 'ci-test-v1';
+    if (process.env.APP_ENVIRONMENT === 'staging') {
+      resolveSecretEnvironment('AUDIT_LOG_SIGNING_KEY', { required: true });
+      if (process.env.AUDIT_LOG_SIGNING_KEY_ID !== 'staging-local-v1') {
+        throw new Error(
+          'Disposable staging AuditLog key id is not configured.',
+        );
+      }
+    } else {
+      process.env.AUDIT_LOG_SIGNING_KEY = Buffer.from(
+        'goal02-disposable-audit-signing-key-for-tests-only',
+      ).toString('base64');
+      process.env.AUDIT_LOG_SIGNING_KEY_ID = 'ci-test-v1';
+    }
     await prisma.$connect();
     connected = true;
     await dropTestRole();
@@ -863,7 +876,7 @@ describe('AuditLog PostgreSQL RLS', () => {
   }
 
   function assertDisposableDatabase() {
-    const value = process.env.DATABASE_URL;
+    const value = resolveSecretEnvironment('DATABASE_URL');
     if (!value)
       throw new Error('DATABASE_URL is required for PostgreSQL tests.');
 
@@ -876,8 +889,14 @@ describe('AuditLog PostgreSQL RLS', () => {
 
     const loopbackHosts = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
     const databaseName = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
+    const localComposeDatabase =
+      process.env.APP_ENVIRONMENT === 'staging' &&
+      process.env.DATABASE_URL_FILE === '/run/secrets/database-url' &&
+      process.env.DUSEMA_LOCAL_STAGING_POSTGRES_TEST === 'true' &&
+      parsed.hostname === 'postgres' &&
+      parsed.username === 'staging_bootstrap';
     if (
-      !loopbackHosts.has(parsed.hostname) ||
+      (!loopbackHosts.has(parsed.hostname) && !localComposeDatabase) ||
       !/(test|ci|disposable)/i.test(databaseName)
     ) {
       throw new Error(

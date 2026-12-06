@@ -8,6 +8,7 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { Injectable } from '@nestjs/common';
+import { resolveSecretEnvironment } from '../config/secret-files';
 import {
   CloudflareR2StorageConfigurationError,
   CloudflareR2StorageUnavailableError,
@@ -31,22 +32,37 @@ const R2_REQUIRED_ENVIRONMENT_VARIABLES = [
 @Injectable()
 export class CloudflareR2StorageProvider implements StorageProvider {
   private readonly client: S3Client;
+  private readonly endpoint = process.env.R2_ENDPOINT?.trim();
+  private readonly accessKeyId = resolveSecretEnvironment('R2_ACCESS_KEY_ID');
+  private readonly secretAccessKey = resolveSecretEnvironment(
+    'R2_SECRET_ACCESS_KEY',
+  );
+  private readonly bucket = process.env.R2_BUCKET;
 
   constructor() {
     this.client = new S3Client({
       region: 'auto',
-      endpoint: process.env.R2_ENDPOINT?.trim(),
+      endpoint: this.endpoint,
       forcePathStyle: true,
       credentials: {
-        accessKeyId: process.env.R2_ACCESS_KEY_ID ?? '',
-        secretAccessKey: process.env.R2_SECRET_ACCESS_KEY ?? '',
+        accessKeyId: this.accessKeyId ?? '',
+        secretAccessKey: this.secretAccessKey ?? '',
       },
     });
   }
 
   validateConfiguration(): void {
     const missing = R2_REQUIRED_ENVIRONMENT_VARIABLES.filter(
-      (name) => !process.env[name]?.trim(),
+      (name) =>
+        !(
+          name === 'R2_ENDPOINT'
+            ? this.endpoint
+            : name === 'R2_ACCESS_KEY_ID'
+              ? this.accessKeyId
+              : name === 'R2_SECRET_ACCESS_KEY'
+                ? this.secretAccessKey
+                : this.bucket
+        )?.trim(),
     );
     if (missing.length > 0) {
       throw new CloudflareR2StorageConfigurationError(
@@ -56,7 +72,7 @@ export class CloudflareR2StorageProvider implements StorageProvider {
 
     let endpoint: URL;
     try {
-      endpoint = new URL(process.env.R2_ENDPOINT!.trim());
+      endpoint = new URL(this.endpoint!);
     } catch {
       throw new CloudflareR2StorageConfigurationError(
         'R2_ENDPOINT debe ser una URL válida',
@@ -86,7 +102,7 @@ export class CloudflareR2StorageProvider implements StorageProvider {
     try {
       await this.client.send(
         new PutObjectCommand({
-          Bucket: process.env.R2_BUCKET,
+          Bucket: this.bucket,
           Key: input.key,
           Body: input.body,
           ContentType: input.contentType,
@@ -116,7 +132,7 @@ export class CloudflareR2StorageProvider implements StorageProvider {
     try {
       await this.client.send(
         new PutObjectCommand({
-          Bucket: process.env.R2_BUCKET,
+          Bucket: this.bucket,
           Key: input.key,
           Body: input.body,
           ContentType: input.contentType,
@@ -141,7 +157,7 @@ export class CloudflareR2StorageProvider implements StorageProvider {
 
     try {
       const response = await this.client.send(
-        new GetObjectCommand({ Bucket: process.env.R2_BUCKET, Key: key }),
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
       );
       if (!response.Body) {
         throw new CloudflareR2StorageUnavailableError(
@@ -161,23 +177,23 @@ export class CloudflareR2StorageProvider implements StorageProvider {
     this.validateKey(key);
 
     const credentials = createR2TenantPrefixCredentials({
-      endpoint: process.env.R2_ENDPOINT!.trim(),
-      bucket: process.env.R2_BUCKET!,
-      parentAccessKeyId: process.env.R2_ACCESS_KEY_ID!,
-      parentSecretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
+      endpoint: this.endpoint!,
+      bucket: this.bucket!,
+      parentAccessKeyId: this.accessKeyId!,
+      parentSecretAccessKey: this.secretAccessKey!,
       prefix,
       action: 'GetObject',
     });
     const scopedClient = new S3Client({
       region: 'auto',
-      endpoint: process.env.R2_ENDPOINT!.trim(),
+      endpoint: this.endpoint!,
       forcePathStyle: true,
       credentials,
     });
 
     try {
       const response = await scopedClient.send(
-        new GetObjectCommand({ Bucket: process.env.R2_BUCKET, Key: key }),
+        new GetObjectCommand({ Bucket: this.bucket, Key: key }),
       );
       if (!response.Body) {
         throw new CloudflareR2StorageUnavailableError(
@@ -199,7 +215,7 @@ export class CloudflareR2StorageProvider implements StorageProvider {
 
     try {
       await this.client.send(
-        new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET, Key: key }),
+        new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
       );
     } catch (error) {
       if (this.isMissingObject(error)) return;
@@ -213,7 +229,7 @@ export class CloudflareR2StorageProvider implements StorageProvider {
 
     try {
       await this.client.send(
-        new HeadObjectCommand({ Bucket: process.env.R2_BUCKET, Key: key }),
+        new HeadObjectCommand({ Bucket: this.bucket, Key: key }),
       );
       return true;
     } catch (error) {
@@ -227,16 +243,16 @@ export class CloudflareR2StorageProvider implements StorageProvider {
     this.validateKey(prefix);
 
     const credentials = createR2TenantPrefixCredentials({
-      endpoint: process.env.R2_ENDPOINT!.trim(),
-      bucket: process.env.R2_BUCKET!,
-      parentAccessKeyId: process.env.R2_ACCESS_KEY_ID!,
-      parentSecretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
+      endpoint: this.endpoint!,
+      bucket: this.bucket!,
+      parentAccessKeyId: this.accessKeyId!,
+      parentSecretAccessKey: this.secretAccessKey!,
       prefix,
       action: 'ListObjectsV2',
     });
     const scopedClient = new S3Client({
       region: 'auto',
-      endpoint: process.env.R2_ENDPOINT!.trim(),
+      endpoint: this.endpoint!,
       forcePathStyle: true,
       credentials,
     });
@@ -250,7 +266,7 @@ export class CloudflareR2StorageProvider implements StorageProvider {
         try {
           page = await scopedClient.send(
             new ListObjectsV2Command({
-              Bucket: process.env.R2_BUCKET,
+              Bucket: this.bucket,
               Prefix: prefix,
               MaxKeys: 1000,
               ContinuationToken: continuationToken,

@@ -28,6 +28,7 @@ async function registerAndSignIn(page: Page) {
   expect(registrationResponse.status()).toBe(201);
   const registration = (await registrationResponse.json()) as {
     tenant: { id: string };
+    user: { id: string };
   };
 
   await expect(page).toHaveURL(/\/login\?registered=1$/);
@@ -37,15 +38,18 @@ async function registerAndSignIn(page: Page) {
   await page.getByRole('button', { name: 'Entrar' }).click();
   await expect(page).toHaveURL(/\/dashboard$/);
 
-  return registration.tenant.id;
+  return {
+    tenantId: registration.tenant.id,
+    actorId: registration.user.id,
+  };
 }
 
 test('liquida desde la UI el salario proporcional de un ingreso dentro del mes', async ({
   page,
 }) => {
   test.setTimeout(120_000);
-  const tenantId = await registerAndSignIn(page);
-  const fixture = await seedPayrollCalculationFixture(tenantId, {
+  const { tenantId, actorId } = await registerAndSignIn(page);
+  const fixture = await seedPayrollCalculationFixture(tenantId, actorId, {
     fechaIngreso: '2026-10-10',
     fechaInicioContrato: '2026-10-10',
   });
@@ -173,8 +177,8 @@ test('liquida desde la UI un retiro RET único y lo congela en PayrollSnapshot',
   page,
 }) => {
   test.setTimeout(120_000);
-  const tenantId = await registerAndSignIn(page);
-  const fixture = await seedPayrollCalculationFixture(tenantId, {
+  const { tenantId, actorId } = await registerAndSignIn(page);
+  const fixture = await seedPayrollCalculationFixture(tenantId, actorId, {
     fechaIngreso: '2025-01-01',
     fechaInicioContrato: '2025-01-01',
     fechaRetiro: '2026-10-20',
@@ -275,8 +279,8 @@ test('congela la ubicación laboral registrada desde la ficha para los campos PI
   page,
 }) => {
   test.setTimeout(120_000);
-  const tenantId = await registerAndSignIn(page);
-  const fixture = await seedPayrollCalculationFixture(tenantId, {
+  const { tenantId, actorId } = await registerAndSignIn(page);
+  const fixture = await seedPayrollCalculationFixture(tenantId, actorId, {
     fechaIngreso: '2025-01-01',
     fechaInicioContrato: '2025-01-01',
   });

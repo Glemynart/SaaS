@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { calculate } from '../../apps/api/src/payroll/calculator/payroll-calculator';
 import type { LegalParamsSnapshot } from '../../apps/api/src/payroll/calculator/payroll-types';
+import {
+  createE2ePrismaClient,
+  installE2eTenantContext,
+  requireActiveGlobalVoucherTypes,
+} from './e2e-prisma-client';
 
 type PayrollCorrectionFixture = {
   periodId: string;
@@ -32,7 +37,6 @@ type PayrollCorrectionFixture = {
       totalCredito: number;
       movementCount: number;
     }>;
-    auditActions: string[];
   }>;
   disconnect: () => Promise<void>;
 };
@@ -158,10 +162,7 @@ export async function seedPayrollCorrectionFixture(
   tenantId: string,
   actorId: string,
 ): Promise<PayrollCorrectionFixture> {
-  const { PrismaClient } = require('../../apps/api/node_modules/@prisma/client') as {
-    PrismaClient: new () => any;
-  };
-  const prisma = new PrismaClient();
+  const prisma = createE2ePrismaClient();
   const suffix = randomUUID();
   const employeeId = randomUUID();
   const periodId = randomUUID();
@@ -199,12 +200,8 @@ export async function seedPayrollCorrectionFixture(
   try {
     await prisma.$connect();
     await prisma.$transaction(async (tx: any) => {
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-      await tx.tipoComprobante.upsert({
-        where: { codigo: 'NOM' },
-        update: { activo: true },
-        create: { codigo: 'NOM', nombre: 'Nómina', prefijo: 'NOM' },
-      });
+      await installE2eTenantContext(tx, tenantId, actorId);
+      await requireActiveGlobalVoucherTypes(tx, ['NOM']);
       await tx.centroCosto.create({
         data: {
           id: centroCostoId,
@@ -244,9 +241,7 @@ export async function seedPayrollCorrectionFixture(
           nombre: 'Nómina marzo 2026',
           fechaInicio: fechaInicioNomina,
           fechaFin: fechaFinNomina,
-          status: 'APROBADA',
-          aprobadoPorId: actorId,
-          aprobadoEn: new Date('2026-03-31T18:00:00.000Z'),
+          status: 'CALCULADA',
         },
       });
       await tx.payrollRun.create({
@@ -337,6 +332,14 @@ export async function seedPayrollCorrectionFixture(
           data: { tenantId, rol: role, cuentaId: account.id },
         });
       }
+      await tx.payrollPeriod.updateMany({
+        where: { id: periodId, tenantId },
+        data: {
+          status: 'APROBADA',
+          aprobadoPorId: actorId,
+          aprobadoEn: new Date('2026-03-31T18:00:00.000Z'),
+        },
+      });
     });
 
     return {
@@ -352,8 +355,8 @@ export async function seedPayrollCorrectionFixture(
       },
       inspectPersistedState: async () =>
         prisma.$transaction(async (tx: any) => {
-          await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-          const [period, run, snapshot, correction, vouchers, auditLogs] = await Promise.all([
+          await installE2eTenantContext(tx, tenantId, actorId);
+          const [period, run, snapshot, correction, vouchers] = await Promise.all([
             tx.payrollPeriod.findFirst({ where: { id: periodId, tenantId } }),
             tx.payrollRun.findFirst({ where: { id: runId, tenantId } }),
             tx.payrollSnapshot.findFirst({ where: { id: snapshotId, tenantId } }),
@@ -368,7 +371,6 @@ export async function seedPayrollCorrectionFixture(
               },
               include: { movimientos: { select: { id: true } } },
             }),
-            tx.auditLog.findMany({ where: { tenantId } }),
           ]);
           return {
             periodStatus: period?.status,
@@ -391,7 +393,6 @@ export async function seedPayrollCorrectionFixture(
               totalCredito: Number(voucher.totalCredito),
               movementCount: voucher.movimientos.length,
             })),
-            auditActions: auditLogs.map((entry: any) => entry.action),
           };
         }),
       disconnect: () => prisma.$disconnect(),

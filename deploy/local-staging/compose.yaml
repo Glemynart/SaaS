@@ -1,0 +1,530 @@
+name: dusema-release-control-staging
+
+services:
+  secret-materializer:
+    image: dusema-goal02-release-control-api:local
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.api
+    user: '0:0'
+    network_mode: none
+    entrypoint: ['node', '/opt/materialize-secrets.cjs']
+    volumes:
+      - api_secrets:/out/api
+      - migrator_secrets:/out/migrator
+      - postgres_secrets:/out/postgres
+      - database_bootstrap_secrets:/out/database-bootstrap
+      - audit_provisioner_secrets:/out/audit-provisioner
+      - postgres_integration_secrets:/out/postgres-integration
+      - uploads:/out/uploads
+      - ./materialize-secrets.cjs:/opt/materialize-secrets.cjs:ro
+    secrets:
+      - db_bootstrap_password
+      - db_migrator_password
+      - db_runtime_password
+      - jwt_secret
+      - audit_signing_key
+      - smtp_user
+      - smtp_password
+    restart: 'no'
+    mem_limit: 64m
+    cpus: 0.10
+    logging: &bounded_logs
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+
+  postgres:
+    image: postgres:17.11-bookworm
+    environment:
+      POSTGRES_DB: dusema_release_control_disposable
+      POSTGRES_USER: staging_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/secrets/bootstrap-password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - postgres_secrets:/run/secrets:ro
+    networks:
+      - database
+    depends_on:
+      secret-materializer:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U staging_bootstrap -d dusema_release_control_disposable']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+    mem_limit: 1024m
+    cpus: 1.00
+    logging: *bounded_logs
+
+  database-role-bootstrap:
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1002'
+    environment:
+      APP_ENVIRONMENT: staging
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1002'
+      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/db-bootstrap-password
+      STAGING_DB_MIGRATOR_PASSWORD_FILE: /run/secrets/db-migrator-password
+      STAGING_DB_RUNTIME_PASSWORD_FILE: /run/secrets/db-runtime-password
+    entrypoint: ['node', '/opt/bootstrap-roles.cjs']
+    volumes:
+      - database_bootstrap_secrets:/run/secrets:ro
+      - ./bootstrap-roles.cjs:/opt/bootstrap-roles.cjs:ro
+    networks:
+      - database
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *bounded_logs
+
+  migrator:
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1001'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1001'
+      DATABASE_URL_FILE: /run/secrets/database-url
+    entrypoint: ['node', '/opt/run-migrations.cjs']
+    volumes:
+      - migrator_secrets:/run/secrets:ro
+      - ./run-migrations.cjs:/opt/run-migrations.cjs:ro
+    networks:
+      - database
+    depends_on:
+      postgres:
+        condition: service_healthy
+      database-role-bootstrap:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 1536m
+    cpus: 1.00
+    logging: *bounded_logs
+
+  catalog-seed:
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1004'
+    working_dir: /app/apps/api
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      DATABASE_URL_FILE: /run/secrets/database-url
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1004'
+    command:
+      [
+        'node',
+        'node_modules/ts-node/dist/bin.js',
+        '--project',
+        'tsconfig.json',
+        '-r',
+        'tsconfig-paths/register',
+        'prisma/seed.ts',
+      ]
+    volumes:
+      - postgres_integration_secrets:/run/secrets:ro
+      - ../../apps/api/prisma/seed.ts:/app/apps/api/prisma/seed.ts:ro
+      - ../../apps/api/src/config/secret-files.ts:/app/apps/api/src/config/secret-files.ts:ro
+    networks:
+      - database
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      postgres-rls-integration:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 768m
+    cpus: 0.50
+    logging: *bounded_logs
+
+  mail-sink:
+    image: node:22.16.0-bookworm-slim
+    user: '1000:1000'
+    environment:
+      MAIL_SINK_HOST: 0.0.0.0
+    command: ['node', '/opt/mail-sink.mjs']
+    volumes:
+      - ../../e2e/mail-sink.mjs:/opt/mail-sink.mjs:ro
+    networks:
+      - mail
+    ports:
+      - '127.0.0.1:8025:8025'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8025/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 3s
+    mem_limit: 64m
+    cpus: 0.10
+    logging: *bounded_logs
+
+  api:
+    image: dusema-goal02-release-control-api:local
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.api
+    user: '1000:1000'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: test
+      PORT: '4000'
+      DATABASE_URL_FILE: /run/secrets/database-url
+      JWT_SECRET_FILE: /run/secrets/jwt-secret
+      AUDIT_LOG_SIGNING_KEY_FILE: /run/secrets/audit-signing-key
+      AUDIT_LOG_SIGNING_KEY_ID: staging-local-v1
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1000'
+      FRONTEND_URL: https://web-tls:3443
+      BACKEND_URL: http://api:4000
+      ALLOWED_ORIGINS: https://web-tls:3443,http://127.0.0.1:3310,http://localhost:3310,http://web:3000
+      STORAGE_PROVIDER: local
+      STORAGE_LOCAL_ROOT: /app/uploads
+      REQUIRE_REAL_EMAIL: 'false'
+      EMAIL_FAKE_STAGING_SMTP: 'true'
+      EMAIL_FROM: no-reply@example.test
+      EMAIL_FROM_NAME: Dusema Staging Local
+      EMAIL_SMTP_HOST: mail-sink
+      EMAIL_SMTP_PORT: '1025'
+      EMAIL_SMTP_USER_FILE: /run/secrets/smtp-user
+      EMAIL_SMTP_PASSWORD_FILE: /run/secrets/smtp-password
+      EMAIL_SMTP_SECURE: 'false'
+      EMAIL_SMTP_REQUIRE_TLS: 'false'
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium
+    volumes:
+      - api_secrets:/run/secrets:ro
+      - uploads:/app/uploads
+      - ./verify-runtime-role.cjs:/opt/verify-runtime-role.cjs:ro
+    networks:
+      - frontend
+      - database
+      - mail
+    ports:
+      - '127.0.0.1:4000:4000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      database-role-bootstrap:
+        condition: service_completed_successfully
+      migrator:
+        condition: service_completed_successfully
+      catalog-seed:
+        condition: service_completed_successfully
+      audit-key-provisioner:
+        condition: service_completed_successfully
+      finalize-database-bootstrap:
+        condition: service_completed_successfully
+      mail-sink:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4000/readiness').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 45s
+    restart: unless-stopped
+    mem_limit: 1536m
+    cpus: 1.00
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    logging: *bounded_logs
+
+  web:
+    image: dusema-goal02-release-control-web:local
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: http://127.0.0.1:4000
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      HOSTNAME: 0.0.0.0
+      API_URL: http://api:4000
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:4000
+    networks:
+      - frontend
+    ports:
+      - '127.0.0.1:3310:3000'
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 0.75
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    logging: *bounded_logs
+
+  e2e:
+    profiles: [e2e]
+    image: dusema-goal02-release-control-e2e:local
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.e2e
+    user: '1000:1000'
+    network_mode: service:api
+    environment:
+      APP_ENVIRONMENT: staging
+      DATABASE_URL_FILE: /run/secrets/database-url
+      AUDIT_LOG_SIGNING_KEY_FILE: /run/secrets/audit-signing-key
+      AUDIT_LOG_SIGNING_KEY_ID: staging-local-v1
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1000'
+      PLAYWRIGHT_EXTERNAL_SERVERS: 'true'
+      PLAYWRIGHT_IGNORE_HTTPS_ERRORS: 'true'
+      PLAYWRIGHT_OUTPUT_DIR: /tmp/dusema-playwright/test-results
+      PLAYWRIGHT_HTML_OUTPUT_DIR: /tmp/dusema-playwright/report
+      PLAYWRIGHT_WEB_URL: https://web-tls:3443
+      PLAYWRIGHT_API_URL: http://127.0.0.1:4000
+      PLAYWRIGHT_MAIL_SINK_URL: http://mail-sink:8025
+    volumes:
+      - api_secrets:/run/secrets:ro
+      - ../../e2e:/workspace/e2e:ro
+      - ../../packages/types/dist:/workspace/packages/types/dist:ro
+      - ../../apps/api/prisma/seed-financial-demo.ts:/workspace/apps/api/prisma/seed-financial-demo.ts:ro
+      - ../../apps/api/src/config/secret-files.ts:/workspace/apps/api/src/config/secret-files.ts:ro
+      - ../../apps/api/src/tenant-context/signed-database-context.ts:/workspace/apps/api/src/tenant-context/signed-database-context.ts:ro
+      - ../../apps/api/src/audit/audit-actor.ts:/workspace/apps/api/src/audit/audit-actor.ts:ro
+      - ./run-e2e.cjs:/workspace/deploy/local-staging/run-e2e.cjs:ro
+      - ../../playwright.config.ts:/workspace/playwright.config.ts:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+      web-tls:
+        condition: service_healthy
+      mail-sink:
+        condition: service_healthy
+    shm_size: 1gb
+    mem_limit: 2048m
+    cpus: 1.50
+    logging: *bounded_logs
+
+  web-tls:
+    profiles: [e2e]
+    image: dusema-goal02-release-control-e2e:local
+    user: '1000:1000'
+    command:
+      [
+        'sh',
+        '-lc',
+        'umask 077 && openssl req -x509 -newkey rsa:2048 -nodes -sha256 -subj /CN=web-tls -addext subjectAltName=DNS:web-tls -days 1 -keyout /tmp/web-tls.key -out /tmp/web-tls.crt >/dev/null 2>&1 && node /opt/web-tls-proxy.cjs',
+      ]
+    volumes:
+      - ./web-tls-proxy.cjs:/opt/web-tls-proxy.cjs:ro
+    networks:
+      - frontend
+    depends_on:
+      web:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'echo | openssl s_client -connect 127.0.0.1:3443 -servername web-tls >/dev/null 2>&1',
+        ]
+      interval: 3s
+      timeout: 2s
+      retries: 12
+      start_period: 5s
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *bounded_logs
+
+  audit-key-provisioner:
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1003'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      DATABASE_URL_FILE: /run/secrets/database-url
+      AUDIT_LOG_SIGNING_KEY_FILE: /run/secrets/audit-signing-key
+      AUDIT_LOG_SIGNING_KEY_ID: staging-local-v1
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1003'
+    entrypoint: ['node', '/opt/provision-audit-signing-key.cjs']
+    volumes:
+      - audit_provisioner_secrets:/run/secrets:ro
+      - ./provision-audit-signing-key.cjs:/opt/provision-audit-signing-key.cjs:ro
+    networks:
+      - database
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *bounded_logs
+
+  finalize-database-bootstrap:
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1002'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/db-bootstrap-password
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1002'
+    entrypoint: ['node', '/opt/finalize-bootstrap-role.cjs']
+    volumes:
+      - database_bootstrap_secrets:/run/secrets:ro
+      - ./finalize-bootstrap-role.cjs:/opt/finalize-bootstrap-role.cjs:ro
+    networks:
+      - database
+    depends_on:
+      postgres-rls-integration:
+        condition: service_completed_successfully
+      catalog-seed:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *bounded_logs
+
+  postgres-rls-integration:
+    image: dusema-goal02-release-control-e2e:local
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.e2e
+    user: '1000:1004'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: test
+      DATABASE_URL_FILE: /run/secrets/database-url
+      AUDIT_LOG_SIGNING_KEY_FILE: /run/secrets/audit-signing-key
+      AUDIT_LOG_SIGNING_KEY_ID: staging-local-v1
+      DUSEMA_LOCAL_STAGING_POSTGRES_TEST: 'true'
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1004'
+    command:
+      [
+        'pnpm',
+        '--filter',
+        '@saas/api',
+        'test',
+        '--',
+        '--runInBand',
+        'src/audit/audit-log.rls.postgres.spec.ts',
+      ]
+    volumes:
+      - postgres_integration_secrets:/run/secrets:ro
+    networks:
+      - database
+    depends_on:
+      revoke-migrator-function-owner:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 1536m
+    cpus: 1.00
+    logging: *bounded_logs
+
+  revoke-migrator-function-owner:
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1002'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/db-bootstrap-password
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1002'
+    entrypoint: ['node', '/opt/revoke-migrator-function-owner.cjs']
+    volumes:
+      - database_bootstrap_secrets:/run/secrets:ro
+      - ./revoke-migrator-function-owner.cjs:/opt/revoke-migrator-function-owner.cjs:ro
+    networks:
+      - database
+    depends_on:
+      audit-key-provisioner:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *bounded_logs
+
+networks:
+  frontend:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-frontend
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DUSEMA_STAGING_FRONTEND_SUBNET:-10.253.240.0/24}
+  database:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-database
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DUSEMA_STAGING_DATABASE_SUBNET:-10.253.241.0/24}
+  mail:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-mail
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${DUSEMA_STAGING_MAIL_SUBNET:-10.253.242.0/24}
+
+volumes:
+  postgres_data:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-postgres-data
+  api_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-api-secrets
+  migrator_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-migrator-secrets
+  postgres_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-postgres-secrets
+  database_bootstrap_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-db-bootstrap-secrets
+  audit_provisioner_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-audit-provisioner-secrets
+  postgres_integration_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-postgres-integration-secrets
+  uploads:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-uploads
+
+secrets:
+  db_bootstrap_password:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/db-bootstrap-password
+  db_migrator_password:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/db-migrator-password
+  db_runtime_password:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/db-runtime-password
+  jwt_secret:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/jwt-secret
+  audit_signing_key:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/audit-signing-key
+  smtp_user:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/smtp-user
+  smtp_password:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/smtp-password

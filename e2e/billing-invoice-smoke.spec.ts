@@ -58,6 +58,7 @@ test('crea y emite una factura desde la interfaz y conserva sus valores', async 
   const registration = await registerAndSignIn(page, suffix);
   const accountingFixture = await seedBillingLedgerFixture(
     registration.tenant.id,
+    registration.user.id,
     customerNit,
     customerName,
   );
@@ -298,17 +299,8 @@ test('crea y emite una factura desde la interfaz y conserva sus valores', async 
     });
     expect(Number(persistedCancellation.voucher?.totalDebito)).toBe(142_800);
     expect(Number(persistedCancellation.voucher?.totalCredito)).toBe(142_800);
-    expect(persistedCancellation.audit).toMatchObject({
-      action: 'BILLING_INVOICE_CANCELLED',
-      entityType: 'Invoice',
-      entityId: invoice.id,
-    });
-    expect(persistedCancellation.audit?.metadata).toMatchObject({
-      motivo: 'Cancelación de prueba E2E',
-      comprobanteOriginalId: cancelledInvoice.comprobanteContable.id,
-      reversoId: cancelledInvoice.reversoContable?.id,
-      facturaEmitidaSinComprobante: false,
-    });
+    // Runtime intentionally has no SELECT grant on audit_logs. The event write
+    // is covered by billing.service.spec.ts and the PostgreSQL audit/RLS suite.
 
     const cancelledRow = page.getByRole('link', { name: invoiceNumber }).locator('xpath=..');
     await expect(cancelledRow.getByText('Anulada', { exact: true })).toBeVisible();

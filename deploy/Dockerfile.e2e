@@ -1,0 +1,25 @@
+FROM mcr.microsoft.com/playwright:v1.55.1-noble
+
+ENV PNPM_HOME=/pnpm
+ENV PATH=$PNPM_HOME:$PATH
+ENV COREPACK_HOME=/opt/corepack
+ENV PUPPETEER_SKIP_DOWNLOAD=true
+
+RUN mkdir -p "$COREPACK_HOME" \
+  && corepack enable \
+  && corepack prepare pnpm@11.6.0 --activate
+
+WORKDIR /workspace
+
+COPY . .
+
+RUN pnpm install --frozen-lockfile \
+  && pnpm --filter @saas/api exec prisma generate \
+  && chmod -R a+rX "$COREPACK_HOME"
+
+RUN mkdir -p /workspace/test-results /workspace/playwright-report \
+  && chown -R 1000:1000 /workspace/test-results /workspace/playwright-report
+
+USER 1000:1000
+
+CMD ["node", "deploy/local-staging/run-e2e.cjs"]

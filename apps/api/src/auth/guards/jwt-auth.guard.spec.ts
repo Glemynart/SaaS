@@ -8,22 +8,9 @@ interface TestRequest {
 }
 
 describe('JwtAuthGuard authentication security contracts', () => {
-  const jwtService = new JwtService();
-  const guard = new JwtAuthGuard(jwtService);
-  const originalJwtSecret = process.env.JWT_SECRET;
   const secret = 'sts-01-contract-secret';
-
-  beforeEach(() => {
-    process.env.JWT_SECRET = secret;
-  });
-
-  afterAll(() => {
-    if (originalJwtSecret === undefined) {
-      delete process.env.JWT_SECRET;
-    } else {
-      process.env.JWT_SECRET = originalJwtSecret;
-    }
-  });
+  const jwtService = new JwtService({ secret });
+  const guard = new JwtAuthGuard(jwtService);
 
   it('never creates an authenticated context when the token is absent', async () => {
     const request: TestRequest = { headers: {} };
@@ -81,13 +68,13 @@ describe('JwtAuthGuard authentication security contracts', () => {
   });
 
   it('fails safely when JWT configuration is absent', async () => {
-    delete process.env.JWT_SECRET;
     const token = await jwtService.signAsync(validPayload(), { secret });
     const request = requestWithToken(token);
+    const guardWithoutSecret = new JwtAuthGuard(new JwtService({}));
 
-    await expect(guard.canActivate(contextFor(request))).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
+    await expect(
+      guardWithoutSecret.canActivate(contextFor(request)),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
     expect(request.user).toBeUndefined();
   });
 
