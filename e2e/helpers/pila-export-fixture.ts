@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { completeApprovedSnapshot } from '../../apps/api/test/fixtures/pila-at2-v30-approved-snapshot';
+import { createE2ePrismaClient, installE2eTenantContext } from './e2e-prisma-client';
 
 type PilaExportFixture = {
   periodId: string;
@@ -279,10 +280,7 @@ export async function seedPilaExportFixture(
     throw new Error('El fixture de evento requiere exactamente un empleado.');
   }
 
-  const { PrismaClient } = require('../../apps/api/node_modules/@prisma/client') as {
-    PrismaClient: new () => any;
-  };
-  const prisma = new PrismaClient();
+  const prisma = createE2ePrismaClient();
   const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
   const periodId = randomUUID();
   const monthlySalary = singleIngressRetirement
@@ -350,7 +348,7 @@ export async function seedPilaExportFixture(
   try {
     await prisma.$connect();
     await prisma.$transaction(async (tx: any) => {
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+      await installE2eTenantContext(tx, tenantId, actorId);
       await tx.empleado.createMany({
         data: employees.map(({ employeeId, cedula }) => ({
           id: employeeId,
@@ -387,9 +385,7 @@ export async function seedPilaExportFixture(
           fechaInicio: new Date('2026-10-01T00:00:00.000Z'),
           fechaFin: new Date('2026-10-31T00:00:00.000Z'),
           fechaPrevistaPagoPila: new Date('2026-11-06T00:00:00.000Z'),
-          status: 'APROBADA',
-          aprobadoPorId: actorId,
-          aprobadoEn: new Date('2026-10-31T00:00:00.000Z'),
+          status: 'CALCULADA',
         },
       });
       await tx.payrollRun.createMany({
@@ -447,6 +443,14 @@ export async function seedPilaExportFixture(
           pilaPayload: approved.payload,
         })),
       });
+      await tx.payrollPeriod.updateMany({
+        where: { id: periodId, tenantId },
+        data: {
+          status: 'APROBADA',
+          aprobadoPorId: actorId,
+          aprobadoEn: new Date('2026-10-31T00:00:00.000Z'),
+        },
+      });
     });
 
     return {
@@ -454,7 +458,7 @@ export async function seedPilaExportFixture(
       employeeCount,
       inspectPersistedState: async () =>
         prisma.$transaction(async (tx: any) => {
-          await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+          await installE2eTenantContext(tx, tenantId, actorId);
           const [period, snapshots, exports] = await Promise.all([
             tx.payrollPeriod.findFirst({
               where: { id: periodId, tenantId },

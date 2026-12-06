@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
 
+const apiUrl = process.env.PLAYWRIGHT_API_URL ?? 'http://127.0.0.1:4000';
+const mailSinkUrl = process.env.PLAYWRIGHT_MAIL_SINK_URL ?? 'http://127.0.0.1:8025';
+
 test('validates reset tokens through the BFF without caching the response', async ({ page }) => {
   const response = await page.request.post('/api/auth/validate-reset-token', {
     data: { token: 'malformed' },
@@ -11,7 +14,7 @@ test('validates reset tokens through the BFF without caching the response', asyn
 });
 
 test('registers an organization and reaches the authenticated dashboard', async ({ page }) => {
-  const health = await page.request.get('http://127.0.0.1:4000/health');
+  const health = await page.request.get(`${apiUrl}/health`);
   expect(health.ok()).toBe(true);
   expect(health.headers()['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
 
@@ -205,7 +208,7 @@ test('completes password recovery through the isolated SMTP sink and authenticat
   const replacementPassword = 'Replacement-password-123!';
 
   async function capturedResetMessages() {
-    const response = await fetch(`http://127.0.0.1:8025/messages?to=${encodeURIComponent(email)}`);
+    const response = await fetch(`${mailSinkUrl}/messages?to=${encodeURIComponent(email)}`);
     expect(response.ok).toBeTruthy();
     const body = (await response.json()) as {
       messages: Array<{ raw: string }>;

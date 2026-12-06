@@ -3,6 +3,11 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { randomInt, randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import {
+  createE2ePrismaClient,
+  installE2eTenantContext,
+  requireActiveGlobalVoucherTypes,
+} from './helpers/e2e-prisma-client';
 
 function colombiaCalendarDate(value: Date | string): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -75,16 +80,32 @@ async function seedAsExplicitTarget(tenantId: string, actorId: string) {
       });
   `;
   let stdout: string;
+  const ciRuntimeDatabaseUrl = process.env.FINANCIAL_DEMO_SEED_DATABASE_URL;
   try {
     stdout = execFileSync(
       process.execPath,
       [tsNodeCli, '--project', 'tsconfig.json', '-r', 'tsconfig-paths/register', '-e', runner],
       {
         cwd: apiDirectory,
-        env: {
-          ...process.env,
-          FINANCIAL_DEMO_SEED_TENANT_ID: tenantId,
-        },
+        env: ciRuntimeDatabaseUrl
+          ? {
+              APP_ENVIRONMENT: 'development',
+              NODE_ENV: 'test',
+              DATABASE_URL: ciRuntimeDatabaseUrl,
+              AUDIT_LOG_SIGNING_KEY: process.env.AUDIT_LOG_SIGNING_KEY,
+              AUDIT_LOG_SIGNING_KEY_ID: process.env.AUDIT_LOG_SIGNING_KEY_ID ?? 'ci-test-v1',
+              FINANCIAL_DEMO_SEED_TENANT_ID: tenantId,
+            }
+          : {
+              APP_ENVIRONMENT: 'staging',
+              NODE_ENV: 'test',
+              DATABASE_URL_FILE: '/run/secrets/database-url',
+              AUDIT_LOG_SIGNING_KEY_FILE: '/run/secrets/audit-signing-key',
+              AUDIT_LOG_SIGNING_KEY_ID: 'staging-local-v1',
+              STAGING_SECRET_FILE_OWNER_UID: '0',
+              STAGING_SECRET_FILE_GROUP_GID: '1000',
+              FINANCIAL_DEMO_SEED_TENANT_ID: tenantId,
+            },
         encoding: 'utf8',
       },
     );
@@ -113,10 +134,7 @@ async function seedAsExplicitTarget(tenantId: string, actorId: string) {
 test('carga datos financieros de demo de forma tenant-scoped e idempotente', async ({ page }) => {
   test.setTimeout(90_000);
   const { tenant, user } = await registerAndSignIn(page);
-  const { PrismaClient } = require('../apps/api/node_modules/@prisma/client') as {
-    PrismaClient: new () => any;
-  };
-  const prisma = new PrismaClient();
+  const prisma = createE2ePrismaClient();
   const otherTenantId = randomUUID();
   const otherTenantActorId = randomUUID();
   const existingEmployeeCollisionId = randomUUID();
@@ -124,36 +142,26 @@ test('carga datos financieros de demo de forma tenant-scoped e idempotente', asy
 
   try {
     await prisma.$connect();
-    for (const voucherType of [
-      { codigo: 'NOM', nombre: 'Comprobante de nómina', prefijo: 'NOM' },
-      { codigo: 'FV', nombre: 'Factura de venta', prefijo: 'FV' },
-      { codigo: 'CI', nombre: 'Comprobante de ingreso', prefijo: 'CI' },
-    ]) {
-      const existingVoucherType = await prisma.tipoComprobante.findUnique({
-        where: { codigo: voucherType.codigo },
+    await requireActiveGlobalVoucherTypes(prisma, ['NOM', 'FV', 'CI']);
+    await prisma.$transaction(async (tx: any) => {
+      await installE2eTenantContext(tx, tenant.id, user.id);
+      await tx.empleado.create({
+        data: {
+          id: existingEmployeeCollisionId,
+          tenantId: tenant.id,
+          cedula: 'DEMO-EMP-001',
+          tipoDocumento: 'CC',
+          primerNombre: 'Empleado',
+          segundoNombre: 'Previo',
+          primerApellido: 'Demo',
+          email: 'financial-demo-existing-employee-' + isolationSuffix + '@example.test',
+          cargo: 'Empleado sintético preexistente',
+          salario: 900_000,
+          tipoContrato: 'TERMINO_FIJO',
+          fechaIngreso: new Date('2025-01-01T00:00:00.000Z'),
+          estado: 'ACTIVO',
+        },
       });
-      if (!existingVoucherType) {
-        await prisma.tipoComprobante.create({ data: voucherType });
-      } else {
-        expect(existingVoucherType.activo).toBe(true);
-      }
-    }
-    await prisma.empleado.create({
-      data: {
-        id: existingEmployeeCollisionId,
-        tenantId: tenant.id,
-        cedula: 'DEMO-EMP-001',
-        tipoDocumento: 'CC',
-        primerNombre: 'Empleado',
-        segundoNombre: 'Previo',
-        primerApellido: 'Demo',
-        email: 'financial-demo-existing-employee-' + isolationSuffix + '@example.test',
-        cargo: 'Empleado sintético preexistente',
-        salario: 900_000,
-        tipoContrato: 'TERMINO_FIJO',
-        fechaIngreso: new Date('2025-01-01T00:00:00.000Z'),
-        estado: 'ACTIVO',
-      },
     });
     await prisma.tenant.create({
       data: {
@@ -203,7 +211,7 @@ test('carga datos financieros de demo de forma tenant-scoped e idempotente', asy
     expect(Object.values(second.created).every((count) => count === 0)).toBe(true);
 
     const targetData = await prisma.$transaction(async (tx: any) => {
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenant.id}, true)`;
+      await installE2eTenantContext(tx, tenant.id, user.id);
       const [
         customers,
         products,
@@ -471,16 +479,20 @@ test('carga datos financieros de demo de forma tenant-scoped e idempotente', asy
       ).toBe(true);
     }
 
-    await prisma.empleado.delete({
-      where: { id: existingEmployeeCollisionId },
-    });
-    await prisma.empleado.update({
-      where: { id: payrollDemoEmployee.id },
-      data: { cedula: 'DEMO-EMP-001' },
-    });
-    await prisma.tercero.update({
-      where: { id: payrollThirdParty.id },
-      data: { numeroDocumento: 'DEMO-EMP-001' },
+    await prisma.$transaction(async (tx: any) => {
+      await installE2eTenantContext(tx, tenant.id, user.id);
+      await tx.empleado.update({
+        where: { id: existingEmployeeCollisionId },
+        data: { cedula: `E2E-RELEASE-${isolationSuffix}` },
+      });
+      await tx.empleado.update({
+        where: { id: payrollDemoEmployee.id },
+        data: { cedula: 'DEMO-EMP-001' },
+      });
+      await tx.tercero.update({
+        where: { id: payrollThirdParty.id },
+        data: { numeroDocumento: 'DEMO-EMP-001' },
+      });
     });
     const legacySeedRetry = await seedAsExplicitTarget(tenant.id, user.id);
     expect(legacySeedRetry.status).toBe('YA_CAUSADA');
@@ -488,7 +500,7 @@ test('carga datos financieros de demo de forma tenant-scoped e idempotente', asy
     expect(Object.values(legacySeedRetry.created).every((count) => count === 0)).toBe(true);
 
     const foreignTenantCounts = await prisma.$transaction(async (tx: any) => {
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${otherTenantId}, true)`;
+      await installE2eTenantContext(tx, otherTenantId, otherTenantActorId);
       const [
         customers,
         products,

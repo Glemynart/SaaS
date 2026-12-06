@@ -9,11 +9,38 @@ import {
   R2PreflightCommand,
   SmtpPreflightTransport,
   SmtpPreflightTransportOptions,
+  createR2PreflightSender,
   verifyR2WriteAccess,
   verifySmtpAccess,
 } from './delivery-preflight';
 
 describe('delivery preflight', () => {
+  it('requires file-backed R2 credentials in staging', () => {
+    const names = [
+      'APP_ENVIRONMENT',
+      'R2_ACCESS_KEY_ID',
+      'R2_ACCESS_KEY_ID_FILE',
+      'R2_SECRET_ACCESS_KEY',
+      'R2_SECRET_ACCESS_KEY_FILE',
+    ];
+    const previous = new Map(names.map((name) => [name, process.env[name]]));
+
+    process.env.APP_ENVIRONMENT = 'staging';
+    process.env.R2_ACCESS_KEY_ID = 'synthetic-plaintext-canary';
+    delete process.env.R2_ACCESS_KEY_ID_FILE;
+    delete process.env.R2_SECRET_ACCESS_KEY;
+    delete process.env.R2_SECRET_ACCESS_KEY_FILE;
+
+    try {
+      expect(() => createR2PreflightSender()).toThrow(/_FILE/u);
+    } finally {
+      for (const [name, value] of previous) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   describe('verifyR2WriteAccess', () => {
     it('requires exact bucket confirmation before making any request', async () => {
       const send = jest.fn<Promise<unknown>, [R2PreflightCommand]>();

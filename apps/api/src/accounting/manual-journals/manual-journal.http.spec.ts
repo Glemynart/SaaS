@@ -1,5 +1,5 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JwtModule, JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import type { Server } from 'http';
 import { UserRole } from '@prisma/client';
@@ -15,17 +15,15 @@ describe('ManualJournalController HTTP', () => {
   const manualJournals = { registrar: jest.fn(), anular: jest.fn() };
   const ensureActive = jest.fn();
   const secret = 'acc-03-http-secret';
-  const originalSecret = process.env.JWT_SECRET;
   let app: INestApplication;
   let server: Server;
   let jwt: JwtService;
 
   beforeAll(async () => {
-    process.env.JWT_SECRET = secret;
     const module = await Test.createTestingModule({
+      imports: [JwtModule.register({ secret })],
       controllers: [ManualJournalController],
       providers: [
-        JwtService,
         JwtAuthGuard,
         ActiveTenantGuard,
         RolesGuard,
@@ -53,8 +51,6 @@ describe('ManualJournalController HTTP', () => {
 
   afterAll(async () => {
     await app.close();
-    if (originalSecret === undefined) delete process.env.JWT_SECRET;
-    else process.env.JWT_SECRET = originalSecret;
   });
 
   it('registra con el tenant autenticado y rechaza un tenant enviado en el body', async () => {
@@ -110,7 +106,7 @@ describe('ManualJournalController HTTP', () => {
   function tokenFor(tenantId: string, rol: UserRole) {
     return jwt.signAsync(
       { sub: 'user-a', tenantId, rol, email: 'admin@example.com' },
-      { secret, expiresIn: '15m' },
+      { expiresIn: '15m' },
     );
   }
 });

@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import {
+  createE2ePrismaClient,
+  installE2eTenantContext,
+  requireActiveGlobalVoucherTypes,
+} from './e2e-prisma-client';
 
 type PayrollAccrualFixture = {
   employeeId: string;
@@ -70,10 +75,7 @@ export async function seedPayrollAccrualFixture(
   tenantId: string,
   actorId: string,
 ): Promise<PayrollAccrualFixture> {
-  const { PrismaClient } = require('../../apps/api/node_modules/@prisma/client') as {
-    PrismaClient: new () => any;
-  };
-  const prisma = new PrismaClient();
+  const prisma = createE2ePrismaClient();
   const suffix = randomUUID();
   const employeeId = randomUUID();
   const periodId = randomUUID();
@@ -161,12 +163,8 @@ export async function seedPayrollAccrualFixture(
   try {
     await prisma.$connect();
     await prisma.$transaction(async (tx: any) => {
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
-      await tx.tipoComprobante.upsert({
-        where: { codigo: 'NOM' },
-        update: { activo: true },
-        create: { codigo: 'NOM', nombre: 'Nómina', prefijo: 'NOM' },
-      });
+      await installE2eTenantContext(tx, tenantId, actorId);
+      await requireActiveGlobalVoucherTypes(tx, ['NOM']);
 
       await tx.empleado.create({
         data: {
@@ -199,9 +197,7 @@ export async function seedPayrollAccrualFixture(
           nombre: 'Nómina marzo 2026',
           fechaInicio: new Date('2026-03-01T00:00:00.000Z'),
           fechaFin,
-          status: 'APROBADA',
-          aprobadoPorId: actorId,
-          aprobadoEn: fechaFin,
+          status: 'CALCULADA',
         },
       });
       await tx.payrollRun.create({
@@ -288,6 +284,14 @@ export async function seedPayrollAccrualFixture(
           data: { tenantId, rol: role, cuentaId: account.id },
         });
       }
+      await tx.payrollPeriod.updateMany({
+        where: { id: periodId, tenantId },
+        data: {
+          status: 'APROBADA',
+          aprobadoPorId: actorId,
+          aprobadoEn: fechaFin,
+        },
+      });
     });
 
     return {
@@ -298,7 +302,7 @@ export async function seedPayrollAccrualFixture(
       pilaSnapshotPayload,
       inspectPersistedState: async () =>
         prisma.$transaction(async (tx: any) => {
-          await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+          await installE2eTenantContext(tx, tenantId, actorId);
           const [period, vouchers, snapshot] = await Promise.all([
             tx.payrollPeriod.findFirst({ where: { id: periodId, tenantId } }),
             tx.comprobanteContable.findMany({

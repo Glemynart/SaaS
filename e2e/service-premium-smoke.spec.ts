@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { createE2ePrismaClient, installE2eTenantContext } from './helpers/e2e-prisma-client';
 
 async function extractPdfText(pdfBytes: Buffer): Promise<string> {
   const pdf = await getDocument({
@@ -62,10 +63,7 @@ async function registerAndSignIn(page: Page) {
 }
 
 async function seedServicePremiumFixture(tenantId: string, actorId: string) {
-  const { PrismaClient } = require('../apps/api/node_modules/@prisma/client') as {
-    PrismaClient: new () => any;
-  };
-  const prisma = new PrismaClient();
+  const prisma = createE2ePrismaClient();
   const suffix = randomUUID();
   const employeeCount = 100;
   const employees = Array.from({ length: employeeCount }, (_, index) => ({
@@ -83,7 +81,7 @@ async function seedServicePremiumFixture(tenantId: string, actorId: string) {
   try {
     await prisma.$connect();
     await prisma.$transaction(async (tx: any) => {
-      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+      await installE2eTenantContext(tx, tenantId, actorId);
 
       await tx.empleado.createMany({
         data: employees.map((employee) => ({
@@ -129,9 +127,7 @@ async function seedServicePremiumFixture(tenantId: string, actorId: string) {
             nombre: `Prima E2E ${monthString} 2026`,
             fechaInicio: start,
             fechaFin: end,
-            status: 'APROBADA',
-            aprobadoPorId: actorId,
-            aprobadoEn: end,
+            status: 'CALCULADA',
           },
         });
         const runs = employees.map((employee, index) => {
@@ -194,6 +190,14 @@ async function seedServicePremiumFixture(tenantId: string, actorId: string) {
             ...snapshot,
           })),
         });
+        await tx.payrollPeriod.updateMany({
+          where: { id: periodId, tenantId },
+          data: {
+            status: 'APROBADA',
+            aprobadoPorId: actorId,
+            aprobadoEn: end,
+          },
+        });
       }
 
       if (!correctionPeriodId) throw new Error('Falta el período corregido.');
@@ -202,7 +206,7 @@ async function seedServicePremiumFixture(tenantId: string, actorId: string) {
           id: correctionId,
           tenantId,
           payrollPeriodId: correctionPeriodId,
-          status: 'APROBADA',
+          status: 'BORRADOR',
           descripcion: 'Ajuste aprobado de horas extra para prueba de prima.',
           intentVersion: 1,
           intent: {
@@ -236,6 +240,10 @@ async function seedServicePremiumFixture(tenantId: string, actorId: string) {
           materializedAt: new Date('2026-07-01T00:00:00.000Z'),
         },
       });
+      await tx.payrollCorrection.updateMany({
+        where: { id: correctionId, tenantId },
+        data: { status: 'APROBADA' },
+      });
     });
 
     return {
@@ -248,7 +256,7 @@ async function seedServicePremiumFixture(tenantId: string, actorId: string) {
       correctionId,
       inspectPersistedState: async () =>
         prisma.$transaction(async (tx: any) => {
-          await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+          await installE2eTenantContext(tx, tenantId, actorId);
           const batch = await tx.servicePremiumBatch.findFirst({
             where: { tenantId, anio: 2026, semestre: 1 },
             include: { lines: true },
