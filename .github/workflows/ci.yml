@@ -149,6 +149,9 @@ jobs:
             exit 1
           fi
 
+      - name: Test guarded staging network membership
+        run: pwsh -NoProfile -File deploy/local-staging/test-network-membership-guard.ps1
+
       - name: Test PostgreSQL runtime role isolation bootstrap
         env:
           POSTGRES_SERVICE_CONTAINER_ID: ${{ job.services.postgres17_bootstrap.id }}

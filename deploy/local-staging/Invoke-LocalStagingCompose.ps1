@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'network-membership-guard.ps1')
 
 $project = 'dusema-release-control-staging-v3'
 $composeFile = Join-Path $PSScriptRoot 'compose.yaml'
@@ -376,15 +377,14 @@ function Assert-ExistingResourceIdentity {
     }
 
     $status = $container.State.Status
-    if ($status -eq 'running') {
-      $actualNetworks = @($container.NetworkSettings.Networks.PSObject.Properties.Name | Sort-Object)
-      $expectedNetworks = @($serviceNetworks[$service] | ForEach-Object { "$project-$_" } | Sort-Object)
-      $difference = Compare-Object -ReferenceObject $expectedNetworks -DifferenceObject $actualNetworks
-      $unexpected = @($actualNetworks | Where-Object { $_ -notin $expectedNetworks })
-      if ($unexpected.Count -gt 0 -or ($difference -and -not $AllowDetachedRuntime)) {
-        throw "Running v3 service $service is not attached exclusively to its approved networks."
-      }
-    }
+    $actualNetworks = @($container.NetworkSettings.Networks.PSObject.Properties.Name | Sort-Object)
+    $expectedNetworks = @($serviceNetworks[$service] | ForEach-Object { "$project-$_" } | Sort-Object)
+    $requireCompleteNetworks = $status -eq 'running' -and -not $AllowDetachedRuntime
+    Assert-LocalStagingNetworkMembership `
+      -Service $service `
+      -ActualNetworkNames $actualNetworks `
+      -ExpectedNetworkNames $expectedNetworks `
+      -RequireAllExpected:$requireCompleteNetworks
   }
 
   return $true
