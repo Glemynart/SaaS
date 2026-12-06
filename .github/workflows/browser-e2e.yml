@@ -73,7 +73,7 @@ jobs:
           pnpm --filter @saas/api exec prisma generate
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
-            -c 'CREATE ROLE saas_ci_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS'
+            -c "CREATE ROLE saas_ci_runtime LOGIN PASSWORD 'ci-only-e2e-runtime-password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
             -c "COMMENT ON ROLE saas_ci_runtime IS 'dusema:goal01-staging-runtime'"
@@ -110,6 +110,8 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run browser smoke
+        env:
+          FINANCIAL_DEMO_SEED_DATABASE_URL: postgresql://saas_ci_runtime:ci-only-e2e-runtime-password@127.0.0.1:5432/saas_e2e
         run: pnpm test:e2e
 
       - name: Resolve browser evidence policy

@@ -80,22 +80,32 @@ async function seedAsExplicitTarget(tenantId: string, actorId: string) {
       });
   `;
   let stdout: string;
+  const ciRuntimeDatabaseUrl = process.env.FINANCIAL_DEMO_SEED_DATABASE_URL;
   try {
     stdout = execFileSync(
       process.execPath,
       [tsNodeCli, '--project', 'tsconfig.json', '-r', 'tsconfig-paths/register', '-e', runner],
       {
         cwd: apiDirectory,
-        env: {
-          APP_ENVIRONMENT: 'staging',
-          NODE_ENV: 'test',
-          DATABASE_URL_FILE: '/run/secrets/database-url',
-          AUDIT_LOG_SIGNING_KEY_FILE: '/run/secrets/audit-signing-key',
-          AUDIT_LOG_SIGNING_KEY_ID: 'staging-local-v1',
-          STAGING_SECRET_FILE_OWNER_UID: '0',
-          STAGING_SECRET_FILE_GROUP_GID: '1000',
-          FINANCIAL_DEMO_SEED_TENANT_ID: tenantId,
-        },
+        env: ciRuntimeDatabaseUrl
+          ? {
+              APP_ENVIRONMENT: 'development',
+              NODE_ENV: 'test',
+              DATABASE_URL: ciRuntimeDatabaseUrl,
+              AUDIT_LOG_SIGNING_KEY: process.env.AUDIT_LOG_SIGNING_KEY,
+              AUDIT_LOG_SIGNING_KEY_ID: process.env.AUDIT_LOG_SIGNING_KEY_ID ?? 'ci-test-v1',
+              FINANCIAL_DEMO_SEED_TENANT_ID: tenantId,
+            }
+          : {
+              APP_ENVIRONMENT: 'staging',
+              NODE_ENV: 'test',
+              DATABASE_URL_FILE: '/run/secrets/database-url',
+              AUDIT_LOG_SIGNING_KEY_FILE: '/run/secrets/audit-signing-key',
+              AUDIT_LOG_SIGNING_KEY_ID: 'staging-local-v1',
+              STAGING_SECRET_FILE_OWNER_UID: '0',
+              STAGING_SECRET_FILE_GROUP_GID: '1000',
+              FINANCIAL_DEMO_SEED_TENANT_ID: tenantId,
+            },
         encoding: 'utf8',
       },
     );
