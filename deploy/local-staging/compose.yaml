@@ -1,4 +1,4 @@
-name: dusema-release-control-staging
+name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}
 
 services:
   secret-materializer:
@@ -474,44 +474,44 @@ services:
 
 networks:
   frontend:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-frontend
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-frontend
     driver: bridge
     internal: true
     ipam:
       config:
-        - subnet: ${DUSEMA_STAGING_FRONTEND_SUBNET:-10.253.240.0/24}
+        - subnet: ${DUSEMA_STAGING_FRONTEND_SUBNET:?Set DUSEMA_STAGING_FRONTEND_SUBNET}
   database:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-database
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-database
     driver: bridge
     internal: true
     ipam:
       config:
-        - subnet: ${DUSEMA_STAGING_DATABASE_SUBNET:-10.253.241.0/24}
+        - subnet: ${DUSEMA_STAGING_DATABASE_SUBNET:?Set DUSEMA_STAGING_DATABASE_SUBNET}
   mail:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-mail
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-mail
     driver: bridge
     internal: true
     ipam:
       config:
-        - subnet: ${DUSEMA_STAGING_MAIL_SUBNET:-10.253.242.0/24}
+        - subnet: ${DUSEMA_STAGING_MAIL_SUBNET:?Set DUSEMA_STAGING_MAIL_SUBNET}
 
 volumes:
   postgres_data:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-postgres-data
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-postgres-data
   api_secrets:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-api-secrets
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-api-secrets
   migrator_secrets:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-migrator-secrets
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-migrator-secrets
   postgres_secrets:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-postgres-secrets
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-postgres-secrets
   database_bootstrap_secrets:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-db-bootstrap-secrets
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-db-bootstrap-secrets
   audit_provisioner_secrets:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-audit-provisioner-secrets
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-audit-provisioner-secrets
   postgres_integration_secrets:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-postgres-integration-secrets
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-postgres-integration-secrets
   uploads:
-    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:-dusema-release-control-staging}-uploads
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-uploads
 
 secrets:
   db_bootstrap_password:

@@ -30,16 +30,22 @@ file-backed aprobado. El Caddy existente no debe reemplazarse ni abrirse otro
 puerto 80/443; la futura conexión debe limitarse al servicio HTTP de staging y
 ser aprobada como intervención operativa separada.
 
-## Separación entre merge y release de Vercel
+## Integración Git de Vercel en etapa precomercial
 
-La configuración propuesta en `apps/web/vercel.json` deshabilita los
-despliegues Git de la rama `main`; las ramas no especificadas, incluidas las de
-PR, conservan los Previews. Aún requiere un PR y validación del comportamiento
-de Vercel antes de depender de ella. Si se integra, separa el merge del rollout
-Production, pero no publica la API ni cambia los aliases existentes. Cualquier
-rollout a Production debe ser una operación independiente, después de validar
-compatibilidad API/esquema, backup y rollback. Este repositorio no añade un
-workflow de despliegue Production ni ejecuta rollouts.
+Por decisión del propietario del 2026-12-06, Dusema aún no tiene clientes
+activos en producción: se conserva la integración GitHub/Vercel y la política
+de despliegue automático actual. Los merges a `main` pueden publicar el
+frontend por la integración existente; las ramas de PR pueden generar Previews.
+El repositorio no deshabilita esos despliegues ni incorpora un despliegue
+manual. El frontend Docker sigue usando salida `standalone` exclusivamente
+cuando `DUSEMA_STANDALONE_OUTPUT=1` está fijada en su Dockerfile; el build
+normal de Vercel conserva la salida predeterminada de Next.js.
+
+Esta política no convierte un Preview o un deployment Ready en evidencia de
+compatibilidad de API/esquema. Cada cambio debe pasar sus checks y validaciones
+de contrato antes del merge; cualquier incompatibilidad temporal se evalúa en
+el contexto precomercial, preservando datos, servicios compartidos y el límite
+de gasto vigente.
 
 ## Configuración del frontend Docker
 

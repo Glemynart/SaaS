@@ -41,13 +41,16 @@ scheduler.
 - Per-service CPU/memory limits and bounded JSON log rotation are defined in
   `compose.yaml`.
 
-Compose accepts a resource prefix and independent frontend/database/mail
-CIDRs through `DUSEMA_STAGING_RESOURCE_PREFIX`,
-`DUSEMA_STAGING_FRONTEND_SUBNET`, `DUSEMA_STAGING_DATABASE_SUBNET`, and
-`DUSEMA_STAGING_MAIL_SUBNET`. Its defaults are reserved for the original v1
-lab. Always set the v3 prefix and all three CIDRs below before invoking Compose;
-omitting any of them can make Compose target the wrong existing lab. Do not
-remove existing networks or volumes to resolve Docker IPAM conflicts.
+The Compose file has no fallback project name, resource prefix, or subnet. If
+any is missing, Compose must fail before targeting a network or volume. Do not
+invoke `docker compose` directly for this lab. Use
+`Invoke-LocalStagingCompose.ps1`, which pins the v3 project and three CIDRs,
+checks the expanded configuration, confirms Docker Compose ownership labels on
+all three internal networks and eight named volumes, and verifies running
+service attachments before it allows an operation. It refuses project/file
+overrides, partial resource sets, and destructive operations such as `down` or
+`rm`. `initialize` is accepted only when no resources with the v3 identity
+exist; it never reinitializes or removes an existing data volume.
 
 - The local API uses `NODE_ENV=test` so its documented E2E limits allow the
   suite to create multiple synthetic tenants from one browser/IP. Production
@@ -66,31 +69,31 @@ Run from the repository root. The initializer creates a new directory under
 the directory path and returns that path to PowerShell:
 
 ```powershell
-$env:DUSEMA_STAGING_RESOURCE_PREFIX = 'dusema-release-control-staging-v3'
-$env:DUSEMA_STAGING_FRONTEND_SUBNET = '10.253.246.0/24'
-$env:DUSEMA_STAGING_DATABASE_SUBNET = '10.253.247.0/24'
-$env:DUSEMA_STAGING_MAIL_SUBNET = '10.253.248.0/24'
 $env:DUSEMA_STAGING_SECRETS_DIR = & .\deploy\local-staging\initialize-local-secrets.ps1
-$project = 'dusema-release-control-staging-v3'
-$compose = 'deploy/local-staging/compose.yaml'
-$composeArgs = @('--project-name', $project, '-f', $compose)
-docker compose @composeArgs config --quiet
-docker compose @composeArgs up --build --detach
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 initialize
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 verify
 ```
 
-The default `up` sequence materializes separate secret volumes, starts the
-disposable database, provisions roles, applies migrations, seeds the signing
-key, runs the real PostgreSQL AuditLog RLS suite, seeds the canonical global
-legal/accounting catalogs with the disposable bootstrap identity, then disables
-bootstrap login and starts the API and web application. Bootstrap is limited to
-these one-shot initialization/test processes; API and Browser E2E use only the
-runtime role. Confirm readiness and the runtime role without showing secret
-values:
+The launcher pins the v3 project identity and all three subnets. For operations
+that need Compose configuration, it resolves the existing secret source
+directory only from the verified v3 materializer's mount metadata. It checks
+the initializer path, exact file names, regular-file status, owner, and ACLs
+from metadata; it never reads secret file contents. Initialization requires
+the directory returned by the initializer.
+
+The guarded `initialize` operation delegates to the Compose `up` sequence. It
+materializes separate secret volumes, starts the disposable database,
+provisions roles, applies migrations, seeds the signing key, runs the real
+PostgreSQL AuditLog RLS suite, seeds the canonical global legal/accounting
+catalogs with the disposable bootstrap identity, then disables bootstrap login
+and starts the API and web application. Bootstrap is limited to these one-shot
+initialization/test processes; API and Browser E2E use only the runtime role.
+Confirm readiness and the runtime role without showing secret values:
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing http://127.0.0.1:4000/readiness
 Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3310/login
-docker compose @composeArgs exec -T api node /opt/verify-runtime-role.cjs
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 verify-runtime-role
 ```
 
 The web image's public API URL is built as `http://127.0.0.1:4000`, and the
@@ -112,44 +115,43 @@ explicit environment allowlist. It does not start another API/web server and
 does not upload evidence:
 
 ```powershell
-docker compose @composeArgs --profile e2e run --no-deps --rm e2e
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 run-e2e
 ```
 
 The E2E runner image must already exist. If it does not, check available disk
 space before building it; do not force a rebuild of the multi-gigabyte browser
-image for a routine test run. Keep the four v3 variables set in the same shell
-for every Compose command.
+image for a routine test run. The E2E runner uses only the internal service
+routes; a passing run does not prove that Windows host-published ports are
+active or that a browser on the host can reach the UI.
 
-The full suite may take several minutes. For restart/persistence validation:
+The full suite may take several minutes. To restore a stopped lab, use the
+guarded resume operation. It verifies the resource owner and identity, starts
+only the four existing runtime containers in dependency order, and does not run
+Compose `up`, bootstrap, or migrations:
 
 ```powershell
-docker restart dusema-release-control-staging-v3-api-1
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 resume
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 verify
+```
+
+`verify` also checks that Docker reports the expected effective loopback port
+bindings. If `HostConfig.PortBindings` is configured but the effective
+`NetworkSettings.Ports` mapping is absent, host readiness/login checks cannot
+pass; preserve the internal network boundary and investigate the Docker Engine
+or Desktop port-forwarding state instead of attaching the lab to another
+network or weakening `internal: true`.
+
+Only after `verify` succeeds, check readiness and the login page from the host:
+
+```powershell
 Invoke-WebRequest -UseBasicParsing http://127.0.0.1:4000/readiness
+Invoke-WebRequest -UseBasicParsing http://127.0.0.1:3310/login
 ```
 
-After one-shot provisioning has completed, resume only the existing runtime
-containers with their exact names. Do not run `docker compose up` or
-`docker compose start` against the initialized database: Compose may rerun
-stopped prerequisites, while the bootstrap login has deliberately been
-disabled. The existing containers are named
-`dusema-release-control-staging-v3-postgres-1`,
-`dusema-release-control-staging-v3-mail-sink-1`,
-`dusema-release-control-staging-v3-api-1`, and
-`dusema-release-control-staging-v3-web-1`. Start them in that order with
-`docker start`. `docker compose down` without `--volumes` retains data but is
-not a supported reinitialization path.
-To destroy this disposable lab and its
-synthetic database/secrets, first confirm the project name and listed resource
-names are the `dusema-goal02-release-control-staging-*` resources created for
-this run, then use:
-
-```powershell
-docker compose @composeArgs down --volumes --remove-orphans
-Remove-Item -LiteralPath $env:DUSEMA_STAGING_SECRETS_DIR -Recurse -Force
-Remove-Item Env:DUSEMA_STAGING_SECRETS_DIR
-```
-
-Do not use global Docker prune commands. Do not attach this project to another
-network or supply production data or credentials. An ARM64 image, remote
-staging, VPS capacity, backups, and production rollback are outside this local
-validation and require separate evidence/authorization.
+There is intentionally no destruction command in this runbook. Removing the
+v3 database, volumes, containers, or local secrets directory requires a
+separate review that records exact resource ownership and retention needs. Do
+not use global Docker prune commands, attach this project to another network,
+or supply production data or credentials. An ARM64 image, remote staging, VPS
+capacity, backups, and production rollback are outside this local validation
+and require separate evidence/authorization.
