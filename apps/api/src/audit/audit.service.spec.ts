@@ -126,6 +126,31 @@ describe('AuditService', () => {
     });
   });
 
+  it('reuses a deterministic signed event ID for an idempotency key and scopes it to the actor', async () => {
+    const input = {
+      tenantId: 'tenant-a',
+      userId: 'human-user-a',
+      action: 'SUPPORT_RECONCILED',
+      entityType: 'SupportReconciliation',
+      entityId: 'fingerprint-a',
+      idempotencyKey: 'fingerprint-a',
+    };
+    await service.log(input);
+    await service.log(input);
+    await service.log({ ...input, userId: 'human-user-b' });
+
+    const eventIds = queryRaw.mock.calls
+      .filter(([strings]) => strings.join('').includes('append_audit_event'))
+      .map(([, payload]) => parseEventPayload(payload).id);
+    expect(eventIds[0]).toBe(eventIds[1]);
+    expect(eventIds[2]).not.toBe(eventIds[0]);
+    expect(
+      eventIds.every(
+        (id) => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id),
+      ),
+    ).toBe(true);
+  });
+
   it('reuses a matching signed transaction scope without resetting it', async () => {
     queryRaw.mockResolvedValueOnce([
       {

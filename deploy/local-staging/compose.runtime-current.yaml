@@ -1,0 +1,7 @@
+services:
+  api:
+    image: dusema-release-control-staging-v3-api:52c53bd-local-e2e
+  web:
+    image: dusema-release-control-staging-v3-web:52c53bd-local-e2e
+  migrator:
+    image: dusema-release-control-staging-v3-api:52c53bd-local-e2e

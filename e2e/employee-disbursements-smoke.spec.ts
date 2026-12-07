@@ -1,30 +1,9 @@
 import { randomInt } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { resolveDisposableE2eDatabaseUrl } from '../apps/api/src/config/disposable-e2e-database';
 import { seedPayrollAccrualFixture } from './helpers/payroll-accounting-fixture';
 
-function assertDisposableDatabase() {
-  const value = process.env.DATABASE_URL;
-  if (!value) throw new Error('DATABASE_URL is required for this Browser E2E.');
-
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    throw new Error('Browser E2E requires a valid DATABASE_URL.');
-  }
-
-  const loopbackHosts = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
-  const databaseName = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
-  const namedAsDisposable = /(?:test|ci|disposable)/i.test(databaseName);
-  // The Browser E2E workflow provisions this exact database in its disposable
-  // PostgreSQL service; do not broadly allow arbitrary names containing "e2e".
-  const isWorkflowE2eDatabase = databaseName === 'saas_e2e';
-  if (!loopbackHosts.has(parsed.hostname) || (!namedAsDisposable && !isWorkflowE2eDatabase)) {
-    throw new Error(
-      'Employee disbursement Browser E2E requires a loopback database named for tests or the disposable saas_e2e workflow service.',
-    );
-  }
-}
+resolveDisposableE2eDatabaseUrl();
 
 async function registerAndSignIn(page: Page, suffix: string) {
   const nit = `6${suffix}`;
@@ -65,8 +44,6 @@ async function registerAndSignIn(page: Page, suffix: string) {
 }
 
 test('registra, respalda, verifica y reversa un desembolso desde la interfaz', async ({ page }) => {
-  assertDisposableDatabase();
-
   const suffix = randomInt(10_000_000, 100_000_000).toString();
   const { tenant, user } = await registerAndSignIn(page, suffix);
   const payroll = await seedPayrollAccrualFixture(tenant.id, user.id);
@@ -87,7 +64,7 @@ test('registra, respalda, verifica y reversa un desembolso desde la interfaz', a
     expect(obligationsResponse.headers()['cache-control']).toBe('private, no-store');
     expect(pendingResponse.headers()['cache-control']).toBe('private, no-store');
     await expect(page.getByRole('heading', { name: 'Desembolsos a empleados' })).toBeVisible();
-    await expect(page.getByText('Ana Pérez', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Ana Pérez' })).toBeVisible();
     await expect(page.getByText('Saldo pendiente', { exact: true })).toBeVisible();
 
     await page.getByLabel('Importe del desembolso (COP)').fill('920000');
@@ -122,11 +99,37 @@ test('registra, respalda, verifica y reversa un desembolso desde la interfaz', a
     await page.getByRole('button', { name: 'Ver soporte' }).click();
     expect((await downloadPromise).suggestedFilename()).toMatch(/\.pdf$/);
 
+    const reconciliationResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/payroll/disbursements/reconciliation/supports' &&
+        response.request().method() === 'POST',
+    );
     await page.getByRole('button', { name: 'Diagnosticar soportes' }).click();
+    const reconciliationResponse = await reconciliationResponsePromise;
+    expect(reconciliationResponse.status()).toBe(200);
+    const reconciliationReport = (await reconciliationResponse.json()) as {
+      fingerprint: string;
+      auditRecorded: boolean;
+    };
     await expect(
       page.getByRole('heading', { name: 'Diagnóstico de soportes privados' }),
     ).toBeVisible();
     await expect(page.getByText('No se encontraron diferencias.')).toBeVisible();
+
+    const repeatedReconciliationResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/payroll/disbursements/reconciliation/supports' &&
+        response.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Diagnosticar soportes' }).click();
+    const repeatedReconciliationResponse = await repeatedReconciliationResponsePromise;
+    expect(repeatedReconciliationResponse.status()).toBe(200);
+    const repeatedReconciliationReport = (await repeatedReconciliationResponse.json()) as {
+      fingerprint: string;
+      auditRecorded: boolean;
+    };
+    expect(repeatedReconciliationReport.fingerprint).toBe(reconciliationReport.fingerprint);
+    expect(repeatedReconciliationReport.auditRecorded).toBe(true);
 
     await page.getByRole('button', { name: 'Ver obligación' }).click();
     const verifyResponsePromise = page.waitForResponse(

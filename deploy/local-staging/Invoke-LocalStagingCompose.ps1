@@ -1,7 +1,11 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('verify', 'verify-runtime-role', 'config', 'ps', 'initialize', 'resume', 'start', 'restart', 'stop', 'run-e2e')]
+  [ValidateSet(
+    'verify', 'verify-runtime-role', 'config', 'ps', 'initialize', 'resume',
+    'rebuild-current-runtime', 'refresh-current-api', 'recreate-published-runtime',
+    'refresh-e2e-proxy', 'migrate-current-schema', 'start', 'restart', 'stop', 'run-e2e'
+  )]
   [string]$Operation,
 
   [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
@@ -13,6 +17,8 @@ $ErrorActionPreference = 'Stop'
 
 $project = 'dusema-release-control-staging-v3'
 $composeFile = Join-Path $PSScriptRoot 'compose.yaml'
+$currentRuntimeComposeFile = Join-Path $PSScriptRoot 'compose.runtime-current.yaml'
+$composeFileArguments = @('-f', $composeFile, '-f', $currentRuntimeComposeFile)
 $syntheticSecretsRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Dusema\Goal02ReleaseControl\secrets'
 $expectedSecretFiles = @(
   'db-bootstrap-password', 'db-migrator-password', 'db-runtime-password',
@@ -52,10 +58,17 @@ $expectedNetworkMode = @{
   'mail-sink' = "$project-mail"
   api = "$project-database"
   web = "$project-frontend"
+  'web-tls' = "$project-frontend"
 }
 $expectedImages = @{
   postgres = 'postgres:17.11-bookworm'
   'mail-sink' = 'node:22.16.0-bookworm-slim'
+  api = 'dusema-release-control-staging-v3-api:52c53bd-local-e2e'
+  web = 'dusema-release-control-staging-v3-web:52c53bd-local-e2e'
+  migrator = 'dusema-release-control-staging-v3-api:52c53bd-local-e2e'
+  'web-tls' = 'dusema-goal02-release-control-e2e:local'
+}
+$previousRuntimeImages = @{
   api = 'dusema-goal02-release-control-api:local'
   web = 'dusema-goal02-release-control-web:local'
 }
@@ -86,7 +99,7 @@ function Get-OptionalDockerJson {
 }
 
 function Assert-ComposeConfig {
-  $configLines = & docker compose --project-name $project -f $composeFile config --format json 2>$null
+  $configLines = & docker compose --project-name $project @composeFileArguments config --format json 2>$null
   if ($LASTEXITCODE -ne 0) {
     throw 'Compose configuration is incomplete. Set the staging secret directory; subnet and resource-prefix values are fixed by this script.'
   }
@@ -125,6 +138,11 @@ function Assert-ComposeConfig {
         [string]$ports[0].published -ne $expectedPort.hostPort -or
         $ports[0].host_ip -ne '127.0.0.1' -or $ports[0].protocol -ne 'tcp') {
       throw "The $service host binding must match the single approved loopback TCP port."
+    }
+  }
+  foreach ($service in @('api', 'web', 'migrator')) {
+    if ($config.services.PSObject.Properties[$service].Value.image -ne $expectedImages[$service]) {
+      throw "The v3 $service image tag must be the SHA-scoped current-release image."
     }
   }
 }
@@ -246,7 +264,8 @@ function Resolve-ExistingSecretsDirectory {
 function Assert-ExistingResourceIdentity {
   param(
     [switch]$AllowDetachedRuntime,
-    [switch]$AllowMissingPublishedPorts
+    [switch]$AllowMissingPublishedPorts,
+    [switch]$AllowPreviousRuntimeImages
   )
 
   $foundNetworks = @{}
@@ -339,7 +358,12 @@ function Assert-ExistingResourceIdentity {
       throw "Expected v3 runtime container for $service is missing; Compose is blocked."
     }
     $container = Get-DockerContainerByName -Name "$project-$service-1"
-    if ($container.Config.Image -ne $expectedImages[$service] -or
+    $imageMatches = $container.Config.Image -eq $expectedImages[$service]
+    if (-not $imageMatches -and $AllowPreviousRuntimeImages -and
+        $previousRuntimeImages.ContainsKey($service)) {
+      $imageMatches = $container.Config.Image -eq $previousRuntimeImages[$service]
+    }
+    if (-not $imageMatches -or
         $container.HostConfig.NetworkMode -ne $expectedNetworkMode[$service]) {
       throw "The image or primary network of v3 service $service differs from the approved configuration."
     }
@@ -484,6 +508,88 @@ function Wait-ForHealthyContainer {
   throw "Verified v3 service $Service did not become healthy within 120 seconds."
 }
 
+function Get-PostgresPersistenceSnapshot {
+  $postgres = Get-DockerContainerByName -Name "$project-postgres-1"
+  $dataMounts = @($postgres.Mounts | Where-Object {
+      $_.Type -eq 'volume' -and $_.Destination -eq '/var/lib/postgresql/data'
+    })
+  if ($postgres.Config.Labels.'com.docker.compose.project' -ne $project -or
+      $postgres.Config.Labels.'com.docker.compose.service' -ne 'postgres' -or
+      $postgres.Config.Image -ne $expectedImages.postgres -or
+      $postgres.State.Status -ne 'running' -or
+      -not $postgres.State.Health -or $postgres.State.Health.Status -ne 'healthy' -or
+      $dataMounts.Count -ne 1 -or
+      $dataMounts[0].Name -ne "$project-postgres-data" -or
+      -not $dataMounts[0].RW) {
+    throw 'The verified v3 PostgreSQL identity, health, or persistent data mount is not ready; no container was recreated.'
+  }
+  return [pscustomobject]@{
+    Id = $postgres.Id
+    DataVolume = $dataMounts[0].Name
+  }
+}
+
+function Assert-PostgresPersistenceUnchanged {
+  param([Parameter(Mandatory = $true)][pscustomobject]$Before)
+
+  $after = Get-PostgresPersistenceSnapshot
+  if ($after.Id -ne $Before.Id -or $after.DataVolume -ne $Before.DataVolume) {
+    throw 'PostgreSQL container or persistent data volume changed unexpectedly; inspect the lab before further operations.'
+  }
+}
+
+function Restore-PreviousRuntimeImages {
+  param([Parameter(Mandatory = $true)][pscustomobject]$PostgresBefore)
+
+  $rollbackArguments = @(
+    '--project-name', $project, '-f', $composeFile,
+    'up', '--detach', '--no-deps', '--force-recreate', '--no-build',
+    '--pull', 'never', 'api', 'web'
+  )
+  & docker compose @rollbackArguments
+  if ($LASTEXITCODE -ne 0) {
+    throw 'The current-release v3 runtime failed and rollback to the pre-existing images also failed.'
+  }
+
+  foreach ($service in @('api', 'web')) {
+    Wait-ForHealthyContainer -Service $service
+    $container = Get-DockerContainerByName -Name "$project-$service-1"
+    $image = @(Invoke-DockerJson -DockerArguments @('image', 'inspect', $previousRuntimeImages[$service]))[0]
+    if ($container.Config.Image -ne $previousRuntimeImages[$service] -or
+        $container.Image -ne $image.Id) {
+      throw "Automatic rollback did not restore the previous v3 $service image."
+    }
+  }
+  [void](Assert-ExistingResourceIdentity -AllowMissingPublishedPorts -AllowPreviousRuntimeImages)
+  Assert-PostgresPersistenceUnchanged -Before $PostgresBefore
+}
+
+function Restore-ApiImageSnapshot {
+  param(
+    [Parameter(Mandatory = $true)][string]$ImageId,
+    [Parameter(Mandatory = $true)][pscustomobject]$PostgresBefore
+  )
+
+  & docker image tag $ImageId $expectedImages.api
+  if ($LASTEXITCODE -ne 0) {
+    throw 'The prior current-release API image could not be restored to its local validation tag.'
+  }
+  $rollbackArguments = @('--project-name', $project) + $composeFileArguments + @(
+    'up', '--detach', '--no-deps', '--force-recreate', '--no-build', '--pull', 'never', 'api'
+  )
+  & docker compose @rollbackArguments
+  if ($LASTEXITCODE -ne 0) {
+    throw 'The current-release API refresh failed and its prior local image could not be restarted.'
+  }
+  Wait-ForHealthyContainer -Service 'api'
+  $api = Get-DockerContainerByName -Name "$project-api-1"
+  if ($api.Image -ne $ImageId -or $api.Config.Image -ne $expectedImages.api) {
+    throw 'The API rollback did not restore the exact pre-refresh image ID.'
+  }
+  [void](Assert-ExistingResourceIdentity -AllowMissingPublishedPorts)
+  Assert-PostgresPersistenceUnchanged -Before $PostgresBefore
+}
+
 function Start-ExactContainer {
   param([Parameter(Mandatory = $true)][string]$Service)
 
@@ -595,8 +701,12 @@ $env:DUSEMA_STAGING_DATABASE_SUBNET = $networks.database
 $env:DUSEMA_STAGING_MAIL_SUBNET = $networks.mail
 
 Assert-ComposeConfig
-$hasResources = if ($Operation -in @('run-e2e', 'config', 'ps')) {
-  Assert-ExistingResourceIdentity -AllowMissingPublishedPorts
+$hasResources = if ($Operation -in @('run-e2e', 'config', 'ps', 'migrate-current-schema', 'rebuild-current-runtime', 'refresh-current-api', 'recreate-published-runtime', 'refresh-e2e-proxy')) {
+  if ($Operation -eq 'rebuild-current-runtime') {
+    Assert-ExistingResourceIdentity -AllowMissingPublishedPorts -AllowPreviousRuntimeImages
+  } else {
+    Assert-ExistingResourceIdentity -AllowMissingPublishedPorts
+  }
 } else {
   Assert-ExistingResourceIdentity
 }
@@ -607,9 +717,45 @@ if ($Operation -eq 'initialize') {
   }
   $composeOperation = @('up', '--build', '--detach')
 }
-elseif ($Operation -eq 'run-e2e') {
+elseif ($Operation -eq 'rebuild-current-runtime') {
   if (-not $hasResources -or $Arguments.Count -ne 0) {
-    throw 'E2E requires the verified existing v3 lab and uses the fixed --no-deps --rm invocation.'
+    throw 'rebuild-current-runtime requires the complete verified v3 project and accepts no extra arguments.'
+  }
+  $postgresBefore = Get-PostgresPersistenceSnapshot
+  foreach ($service in @('api', 'web')) {
+    $container = Get-DockerContainerByName -Name "$project-$service-1"
+    $oldImage = @(Invoke-DockerJson -DockerArguments @('image', 'inspect', $previousRuntimeImages[$service]))[0]
+    if ($container.Config.Image -ne $previousRuntimeImages[$service] -or
+        $container.Image -ne $oldImage.Id -or
+        $container.State.Status -ne 'running' -or
+        -not $container.State.Health -or $container.State.Health.Status -ne 'healthy') {
+      throw "The current v3 $service container is not healthy on its pre-existing image; rebuild is blocked."
+    }
+  }
+
+  $buildArguments = @('--project-name', $project) + $composeFileArguments + @('build', '--pull=false', 'api', 'web')
+  & docker compose @buildArguments
+  if ($LASTEXITCODE -ne 0) {
+    throw 'The isolated v3 API/web build failed before any runtime container was replaced.'
+  }
+  $approvedImageIds = @{}
+  foreach ($service in @('api', 'web')) {
+    $image = @(Invoke-DockerJson -DockerArguments @('image', 'inspect', $expectedImages[$service]))[0]
+    $approvedImageIds[$service] = $image.Id
+  }
+  $composeOperation = @(
+    'up', '--detach', '--no-deps', '--force-recreate', '--no-build',
+    '--pull', 'never', 'api', 'web'
+  )
+}
+elseif ($Operation -eq 'run-e2e') {
+  $allowedFocusedSpecs = @(
+    'e2e/employee-disbursements-smoke.spec.ts',
+    'e2e/product-tax-declaration-proposals-smoke.spec.ts'
+  )
+  if (-not $hasResources -or $Arguments.Count -gt 1 -or
+      ($Arguments.Count -eq 1 -and $Arguments[0] -notin $allowedFocusedSpecs)) {
+    throw 'E2E requires the verified existing v3 lab; it accepts no arguments or one approved focused spec.'
   }
   foreach ($service in $runtimeServices) {
     $container = Get-DockerContainerByName -Name "$project-$service-1"
@@ -652,6 +798,127 @@ elseif ($Operation -eq 'run-e2e') {
     throw 'The resumed v3 web-tls service is not attached exclusively to the approved internal frontend network.'
   }
   $composeOperation = @('--profile', 'e2e', 'run', '--no-deps', '--rm', 'e2e')
+  if ($Arguments.Count -eq 1) {
+    $composeOperation += @('node', 'deploy/local-staging/run-e2e.cjs', $Arguments[0])
+  }
+}
+elseif ($Operation -eq 'refresh-current-api') {
+  if (-not $hasResources -or $Arguments.Count -ne 0) {
+    throw 'refresh-current-api requires the complete verified v3 lab and accepts no extra arguments.'
+  }
+  $postgresBefore = Get-PostgresPersistenceSnapshot
+  $api = Get-DockerContainerByName -Name "$project-api-1"
+  $apiImage = @(Invoke-DockerJson -DockerArguments @('image', 'inspect', $expectedImages.api))[0]
+  if ($api.State.Status -ne 'running' -or
+      -not $api.State.Health -or $api.State.Health.Status -ne 'healthy' -or
+      $api.Config.Image -ne $expectedImages.api -or $api.Image -ne $apiImage.Id) {
+    throw 'The current-release API must be healthy on its verified local image before refresh.'
+  }
+  $previousApiImageId = $api.Image
+  $buildArguments = @('--project-name', $project) + $composeFileArguments + @('build', '--pull=false', 'api')
+  & docker compose @buildArguments
+  if ($LASTEXITCODE -ne 0) {
+    & docker image tag $previousApiImageId $expectedImages.api
+    if ($LASTEXITCODE -ne 0) {
+      throw 'The API build failed and the prior local image tag could not be restored.'
+    }
+    Assert-PostgresPersistenceUnchanged -Before $postgresBefore
+    throw 'The isolated current-release API build failed before any runtime container was replaced.'
+  }
+  $approvedApiImageId = @(Invoke-DockerJson -DockerArguments @('image', 'inspect', $expectedImages.api))[0].Id
+  $composeOperation = @('up', '--detach', '--no-deps', '--force-recreate', '--no-build', '--pull', 'never', 'api')
+}
+elseif ($Operation -eq 'migrate-current-schema') {
+  if (-not $hasResources -or $Arguments.Count -ne 0) {
+    throw 'migrate-current-schema requires the complete verified v3 lab and accepts no extra arguments.'
+  }
+  $postgresBefore = Get-PostgresPersistenceSnapshot
+  $api = Get-DockerContainerByName -Name "$project-api-1"
+  $apiImage = @(Invoke-DockerJson -DockerArguments @('image', 'inspect', $expectedImages.api))[0]
+  if ($api.State.Status -ne 'running' -or
+      -not $api.State.Health -or $api.State.Health.Status -ne 'healthy' -or
+      $api.Config.Image -ne $expectedImages.api -or $api.Image -ne $apiImage.Id) {
+    throw 'The current-release API must be healthy on the verified local image before staging migrations can run.'
+  }
+  $composeOperation = @('run', '--no-deps', '--rm', '--pull', 'never', 'migrator')
+}
+elseif ($Operation -eq 'recreate-published-runtime') {
+  if ($Arguments.Count -ne 0) {
+    throw 'recreate-published-runtime does not accept additional arguments.'
+  }
+  if (-not $hasResources) {
+    throw 'The complete verified v3 project is required; published runtime recreation is blocked.'
+  }
+
+  $postgresBefore = Get-PostgresPersistenceSnapshot
+
+  $approvedImageIds = @{}
+  foreach ($service in @('api', 'web', 'mail-sink')) {
+    $container = Get-DockerContainerByName -Name "$project-$service-1"
+    if ($container.State.Status -ne 'running' -or
+        -not $container.State.Health -or $container.State.Health.Status -ne 'healthy') {
+      throw "The v3 $service service must be running and healthy before its published runtime container is recreated."
+    }
+    $image = @(Invoke-DockerJson -DockerArguments @('image', 'inspect', $expectedImages[$service]))[0]
+    if ($container.Config.Image -ne $expectedImages[$service] -or
+        $container.Image -ne $image.Id) {
+      throw "The local v3 $service image tag no longer identifies the image used by its healthy container; no runtime container was recreated."
+    }
+    $approvedImageIds[$service] = $image.Id
+  }
+  if (-not (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue)) {
+    throw 'Cannot verify Windows listener conflicts for the approved staging host ports; no runtime container was recreated.'
+  }
+  foreach ($binding in $expectedHostBindings.Values) {
+    $port = [int]$binding.hostPort
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+    if ($listeners.Count -gt 0) {
+      throw "Host port $port is already listening; no runtime container was recreated."
+    }
+  }
+
+  $composeOperation = @(
+    'up', '--detach', '--no-deps', '--force-recreate', '--no-build',
+    '--pull', 'never', 'api', 'web', 'mail-sink'
+  )
+}
+elseif ($Operation -eq 'refresh-e2e-proxy') {
+  if ($Arguments.Count -ne 0) {
+    throw 'refresh-e2e-proxy does not accept additional arguments.'
+  }
+  if (-not $hasResources) {
+    throw 'The complete verified v3 project is required; E2E proxy refresh is blocked.'
+  }
+
+  $webTls = Get-DockerContainerByName -Name "$project-web-tls-1"
+  $proxyMounts = @($webTls.Mounts | Where-Object {
+      $_.Type -eq 'bind' -and $_.Destination -eq '/opt/web-tls-proxy.cjs' -and -not $_.RW
+    })
+  $hostPortProperties = @()
+  if ($null -ne $webTls.HostConfig.PortBindings) {
+    $hostPortProperties = @($webTls.HostConfig.PortBindings.PSObject.Properties)
+  }
+  $networkNames = @($webTls.NetworkSettings.Networks.PSObject.Properties.Name | Sort-Object)
+  if ($webTls.Config.Labels.'com.docker.compose.project' -ne $project -or
+      $webTls.Config.Labels.'com.docker.compose.service' -ne 'web-tls' -or
+      $webTls.Config.Image -ne $expectedImages.'web-tls' -or
+      $webTls.HostConfig.NetworkMode -ne $expectedNetworkMode.'web-tls' -or
+      $webTls.State.Status -ne 'running' -or
+      -not $webTls.State.Health -or $webTls.State.Health.Status -ne 'healthy' -or
+      $proxyMounts.Count -ne 1 -or $webTls.Mounts.Count -ne 1 -or
+      $hostPortProperties.Count -gt 0 -or
+      (Compare-Object -ReferenceObject @("$project-frontend") -DifferenceObject $networkNames)) {
+    throw 'The existing web-tls container is not the exact healthy, unprivileged v3 E2E proxy; it was not recreated.'
+  }
+  $proxyImage = @(Invoke-DockerJson -DockerArguments @('image', 'inspect', $expectedImages.'web-tls'))[0]
+  if ($webTls.Image -ne $proxyImage.Id) {
+    throw 'The local E2E proxy image tag differs from the image used by the existing v3 container; it was not recreated.'
+  }
+  $postgresBefore = Get-PostgresPersistenceSnapshot
+  $composeOperation = @(
+    '--profile', 'e2e', 'up', '--detach', '--no-deps', '--force-recreate',
+    '--no-build', '--pull', 'never', 'web-tls'
+  )
 }
 else {
   if (-not $hasResources) {
@@ -677,16 +944,135 @@ if ($Operation -in @('start', 'restart', 'stop')) {
   }
 }
 
-$composeArguments = @('--project-name', $project, '-f', $composeFile) + $composeOperation
+$composeArguments = @('--project-name', $project) + $composeFileArguments + $composeOperation
 & docker compose @composeArguments
 if ($LASTEXITCODE -ne 0) {
+  if ($Operation -eq 'rebuild-current-runtime') {
+    Restore-PreviousRuntimeImages -PostgresBefore $postgresBefore
+    throw 'The current-release API/web recreation failed; the pre-existing healthy images were restored and PostgreSQL was unchanged.'
+  }
+  if ($Operation -eq 'migrate-current-schema') {
+    Assert-PostgresPersistenceUnchanged -Before $postgresBefore
+    throw 'The isolated v3 migration command failed; PostgreSQL identity and data volume are unchanged, but migration state must be inspected before retrying.'
+  }
+  if ($Operation -eq 'refresh-current-api') {
+    Restore-ApiImageSnapshot -ImageId $previousApiImageId -PostgresBefore $postgresBefore
+    throw 'The isolated current-release API recreation failed; its exact prior image was restored and PostgreSQL was unchanged.'
+  }
   throw "Guarded Compose operation failed with exit code $LASTEXITCODE."
+}
+
+if ($Operation -eq 'migrate-current-schema') {
+  Assert-PostgresPersistenceUnchanged -Before $postgresBefore
+  & docker exec "$project-api-1" node /opt/verify-runtime-role.cjs
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Current schema migration succeeded and PostgreSQL identity/data volume are unchanged, but runtime privilege verification failed.'
+  }
+  Write-Output 'PASS: only a disposable v3 one-off migrator ran the current schema migrations; PostgreSQL container and data volume are unchanged and runtime privilege checks passed.'
+  return
+}
+
+if ($Operation -eq 'refresh-current-api') {
+  try {
+    Wait-ForHealthyContainer -Service 'api'
+    $api = Get-DockerContainerByName -Name "$project-api-1"
+    if ($api.Image -ne $approvedApiImageId -or $api.Config.Image -ne $expectedImages.api) {
+      throw 'The current-release API is not running the newly verified local image ID.'
+    }
+    [void](Assert-ExistingResourceIdentity -AllowMissingPublishedPorts)
+    Assert-PostgresPersistenceUnchanged -Before $postgresBefore
+  } catch {
+    Restore-ApiImageSnapshot -ImageId $previousApiImageId -PostgresBefore $postgresBefore
+    throw 'The refreshed API failed health or identity verification; its prior image was restored and PostgreSQL was unchanged.'
+  }
+  Write-Output 'PASS: only the isolated v3 API was rebuilt and recreated from the current worktree; its health and image ID are verified and PostgreSQL identity/data volume are unchanged.'
+  return
+}
+
+if ($Operation -eq 'rebuild-current-runtime') {
+  try {
+    foreach ($service in @('api', 'web')) {
+      Wait-ForHealthyContainer -Service $service
+      $container = Get-DockerContainerByName -Name "$project-$service-1"
+      if ($container.Image -ne $approvedImageIds[$service]) {
+        throw "The current-release v3 $service container does not use its preverified local image ID."
+      }
+    }
+    if (-not (Assert-ExistingResourceIdentity -AllowMissingPublishedPorts)) {
+      throw 'The v3 project identity failed after current-release API/web recreation.'
+    }
+    Assert-PostgresPersistenceUnchanged -Before $postgresBefore
+  } catch {
+    Restore-PreviousRuntimeImages -PostgresBefore $postgresBefore
+    throw 'The current-release API/web health or identity check failed; the pre-existing healthy images were restored and PostgreSQL was unchanged.'
+  }
+  if (Test-EffectiveHostPortBindings) {
+    Write-Output 'PASS: v3 API/web were built with SHA-scoped local tags, are healthy, and use no shared v1/v2 image tags; PostgreSQL identity/data volume are unchanged; loopback ports are active.'
+  } else {
+    Write-Warning 'v3 API/web were built with SHA-scoped local tags and are healthy; PostgreSQL identity/data volume are unchanged; Docker still does not provide effective host loopback mappings on the internal networks.'
+  }
+  return
+}
+
+if ($Operation -in @('recreate-published-runtime', 'refresh-e2e-proxy')) {
+  $servicesToWait = if ($Operation -eq 'recreate-published-runtime') {
+    @('api', 'web', 'mail-sink')
+  } else {
+    @('web-tls')
+  }
+  foreach ($service in $servicesToWait) {
+    Wait-ForHealthyContainer -Service $service
+    if ($Operation -eq 'recreate-published-runtime') {
+      $container = Get-DockerContainerByName -Name "$project-$service-1"
+      if ($container.Image -ne $approvedImageIds[$service]) {
+        throw "The recreated v3 $service container does not use the preverified local image ID."
+      }
+    }
+  }
+  if (-not (Assert-ExistingResourceIdentity -AllowMissingPublishedPorts)) {
+    throw 'The v3 project identity failed after the guarded container recreation.'
+  }
+
+  Assert-PostgresPersistenceUnchanged -Before $postgresBefore
+
+  if ($Operation -eq 'refresh-e2e-proxy') {
+    $webTls = Get-DockerContainerByName -Name "$project-web-tls-1"
+    $proxyPath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'web-tls-proxy.cjs'))
+    $proxyMounts = @($webTls.Mounts | Where-Object {
+        $_.Type -eq 'bind' -and $_.Destination -eq '/opt/web-tls-proxy.cjs' -and
+        [System.IO.Path]::GetFullPath($_.Source) -eq $proxyPath -and -not $_.RW
+      })
+    $networkNames = @($webTls.NetworkSettings.Networks.PSObject.Properties.Name | Sort-Object)
+    $webTlsPortProperties = @()
+    if ($null -ne $webTls.HostConfig.PortBindings) {
+      $webTlsPortProperties = @($webTls.HostConfig.PortBindings.PSObject.Properties)
+    }
+    if ($webTls.Config.Labels.'com.docker.compose.project' -ne $project -or
+        $webTls.Config.Labels.'com.docker.compose.service' -ne 'web-tls' -or
+        $webTls.Image -ne $proxyImage.Id -or
+        $webTls.HostConfig.NetworkMode -ne $expectedNetworkMode.'web-tls' -or
+        $webTls.Mounts.Count -ne 1 -or $proxyMounts.Count -ne 1 -or
+        $webTlsPortProperties.Count -gt 0 -or
+        (Compare-Object -ReferenceObject @("$project-frontend") -DifferenceObject $networkNames)) {
+      throw 'The recreated E2E proxy does not have the expected image, read-only worktree mount, and isolated frontend network.'
+    }
+    Write-Output 'PASS: only the verified v3 E2E proxy was recreated from this worktree; it has no host port or named volume, and PostgreSQL identity/data volume are unchanged.'
+    return
+  }
+
+  if (Test-EffectiveHostPortBindings) {
+    Write-Output 'PASS: only the verified v3 API, web, and mail-sink containers were recreated; PostgreSQL identity and data volume are unchanged; all loopback host ports are active.'
+  } else {
+    Write-Warning 'The verified v3 API, web, and mail-sink containers are healthy and PostgreSQL identity/data volume are unchanged, but Docker still reports missing effective loopback host mappings. No Docker daemon or Desktop restart was attempted.'
+  }
+  return
 }
 
 if ($Operation -notin @('config', 'ps', 'stop')) {
   if ($Operation -eq 'run-e2e') {
     [void](Assert-ExistingResourceIdentity -AllowMissingPublishedPorts)
-    Write-Output 'PASS: the complete E2E command completed inside the verified internal v3 lab; no artifact upload is configured.'
+    $e2eScope = if ($Arguments.Count -eq 0) { 'complete E2E suite' } else { "focused E2E spec $($Arguments[0])" }
+    Write-Output "PASS: the $e2eScope completed inside the verified internal v3 lab; no artifact upload is configured."
   } elseif ($Operation -eq 'initialize') {
     [void](Assert-ExistingResourceIdentity -AllowMissingPublishedPorts)
     if (Test-EffectiveHostPortBindings) {

@@ -17,7 +17,12 @@ scheduler.
   pools.
 - PostgreSQL 17.11 has its own named data volume and no host port. Redis is not
   present. The stack never joins `la-oficina-nitida_laoficina`.
-- Web, API, and Mail Sink ports are bound only to `127.0.0.1` on the host.
+- Compose declares Web, API, and Mail Sink bindings to `127.0.0.1`; this is not
+  an effective host-access guarantee while those services use only the
+  `internal: true` networks. On the verified Docker Desktop 29.9.3 host,
+  `HostConfig.PortBindings` retained the declarations but
+  `NetworkSettings.Ports` remained empty after the guarded recreation. Windows
+  cannot reach these ports; use the internal E2E routes for validation.
 - The one-shot bootstrap process starts with the disposable Postgres
   initialization identity, preinstalls migration extensions, creates the
   `saas_audit_log_function_owner` role, creates distinct migrator/runtime roles,
@@ -58,9 +63,17 @@ exist; it never reinitializes or removes an existing data volume.
   checks those production values. This lab is test infrastructure, not a
   production runtime candidate.
 
-`internal: true` prevents default external routing from these Docker networks;
-it does not replace host firewall policy or prove properties of a future VPS.
-The only host-published ports are the three loopback bindings above.
+`internal: true` creates networks without a connection to the host network
+interfaces and without an external gateway, as described in the [official
+Compose networking documentation](https://docs.docker.com/compose/how-tos/networking/#internal-networks).
+The current Compose port declarations do not provide usable host endpoints on
+the verified Docker Desktop host. This is not evidence of a general Docker
+Desktop port-forwarding failure: the temporary probe reproduced it on the same
+internal network, while another network mode was not tested. Do not weaken
+`internal: true`, attach the lab to another existing network, or restart Docker
+Desktop to work around it. If Windows-host access is required, first design and
+review a dedicated ingress path that leaves PostgreSQL unreachable from that
+network. E2E inside the isolated networks remains available.
 
 ## Windows PowerShell 5.1 lifecycle
 
@@ -118,6 +131,17 @@ does not upload evidence:
 .\deploy\local-staging\Invoke-LocalStagingCompose.ps1 run-e2e
 ```
 
+For a focused diagnostic run, the guarded launcher accepts only the two local
+specs whose database identity was updated for this disposable staging lab:
+
+```powershell
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 run-e2e e2e/product-tax-declaration-proposals-smoke.spec.ts
+```
+
+The no-argument form above remains the complete suite. The launcher rejects
+other arguments and runs either form with the same isolated runner, internal
+network, read-only secret mount, and no artifact upload.
+
 The E2E runner image must already exist. If it does not, check available disk
 space before building it; do not force a rebuild of the multi-gigabyte browser
 image for a routine test run. The E2E runner uses only the internal service
@@ -135,11 +159,81 @@ Compose `up`, bootstrap, or migrations:
 ```
 
 `verify` also checks that Docker reports the expected effective loopback port
-bindings. If `HostConfig.PortBindings` is configured but the effective
-`NetworkSettings.Ports` mapping is absent, host readiness/login checks cannot
-pass; preserve the internal network boundary and investigate the Docker Engine
-or Desktop port-forwarding state instead of attaching the lab to another
-network or weakening `internal: true`.
+bindings. On the current host this check fails because `NetworkSettings.Ports`
+is empty. The guarded `recreate-published-runtime` attempt below did not
+restore host mappings. Do not repeat it until the network topology changes; the
+current internal-only design does not support the intended Windows-host path.
+
+When a future reviewed topology supports host access and the complete v3
+resource set is verified, the guarded launcher can recreate only the API, web,
+and mail-sink containers to reapply their declared loopback ports:
+
+```powershell
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 recreate-published-runtime
+```
+
+This operation accepts no service arguments and runs Compose `up` only for
+those three services with `--no-deps --force-recreate --no-build --pull never`.
+It does not recreate or restart PostgreSQL, run bootstrap or migrations, touch
+any named volume, or restart Docker Desktop. It verifies the PostgreSQL
+container ID and data-volume name before and after. All v3 named volumes,
+internal networks, ownership labels, mounts, and existing bindings are checked
+before Compose runs. After recreation, the launcher waits for the three
+services to become healthy and checks effective loopback bindings again. In
+the current internal-only topology, it has already returned a warning without
+restoring mappings; it stops without restarting Docker or changing network
+isolation.
+
+The current v3 API and web images use local validation tags scoped to the source
+SHA and the working-tree E2E changes in `compose.runtime-current.yaml`; this
+avoids retagging shared images used by older v1/v2 labs and does not claim that
+these images are release artifacts. After confirming the source worktree is the
+intended validation candidate, build and replace only API and web with:
+
+```powershell
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 rebuild-current-runtime
+```
+
+The operation verifies the existing v3 identities, healthy old API/web image
+IDs, PostgreSQL identity, and its data volume. It builds locally without
+pulling base images or publishing, then force-recreates only API and web. It
+checks both health states and image IDs and confirms PostgreSQL stayed
+unchanged. If either service fails its health or identity checks, it restores
+the previous API/web images using the base Compose file and verifies the same
+PostgreSQL container and volume. The validation image names must be changed
+when the source revision or local E2E changes differ.
+
+When the v3 database was last migrated by an older local API image, apply the
+current repository migrations only after verifying the current API image and
+the existing PostgreSQL container plus volume:
+
+```powershell
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 migrate-current-schema
+```
+
+This uses the SHA-scoped local image as a one-off migrator, runs with
+`--no-deps --rm --pull never`, mounts only the existing migrator secret volume,
+and never recreates the PostgreSQL or runtime containers. It verifies the
+PostgreSQL container ID and persistent volume before and after, then runs the
+runtime-role privilege checks. It does not roll back migrations automatically;
+on a migration error, inspect the isolated disposable database migration state
+before any retry.
+
+If `run-e2e` reports that the existing `web-tls` proxy is mounted from a
+worktree path that no longer exists, refresh only that E2E helper from the
+current checkout before retrying the suite:
+
+```powershell
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 refresh-e2e-proxy
+.\deploy\local-staging\Invoke-LocalStagingCompose.ps1 run-e2e
+```
+
+The refresh requires the exact healthy v3 proxy identity, its local image tag
+to match the running image, its single read-only proxy bind mount, and its
+exclusive internal frontend network. It force-recreates only `web-tls` with
+`--no-deps --no-build --pull never`, verifies the mount now points into this
+checkout, and confirms the PostgreSQL container and data volume are unchanged.
+The proxy has no host-published port or named volume.
 
 Only after `verify` succeeds, check readiness and the login page from the host:
 

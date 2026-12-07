@@ -279,17 +279,6 @@ export class EmployeeDisbursementReconciliationService {
       await tx.$executeRaw`
         SELECT pg_advisory_xact_lock(hashtext(${tenantId}), hashtext(${fingerprint}))
       `;
-      const existing = await tx.auditLog.findFirst({
-        where: {
-          tenantId,
-          action: 'employee.disbursement.support.reconciled',
-          entityType: 'EmployeeDisbursementSupportReconciliation',
-          entityId: fingerprint,
-        },
-        select: { id: true },
-      });
-      if (existing) return false;
-
       await this.audit.log(
         {
           tenantId,
@@ -297,6 +286,7 @@ export class EmployeeDisbursementReconciliationService {
           action: 'employee.disbursement.support.reconciled',
           entityType: 'EmployeeDisbursementSupportReconciliation',
           entityId: fingerprint,
+          idempotencyKey: fingerprint,
           metadata: {
             fingerprint,
             scannedDisbursements: disbursements.length,
@@ -306,6 +296,8 @@ export class EmployeeDisbursementReconciliationService {
         },
         tx,
       );
+      // The audit append function resolves a repeated deterministic event ID
+      // without granting the runtime role direct SELECT access to audit_logs.
       return true;
     });
 
