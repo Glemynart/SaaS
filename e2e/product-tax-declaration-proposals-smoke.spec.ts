@@ -476,7 +476,17 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             idempotencyKey: 'b8c1a299-52bf-4460-a836-c208bc134aa1',
-            components: [],
+            // Keep the request DTO valid so the assertion exercises the
+            // tenant-scoped authority check instead of failing validation.
+            components: [
+              {
+                componentKind: 'TAX_REFERENCE',
+                referenceSystem: 'OTHER',
+                referenceCode: 'SYNTHETIC-UNAUTHORIZED',
+                referenceLabelSnapshot: 'Synthetic unauthorized proposal',
+                sourceLabel: 'E2E synthetic fixture',
+              },
+            ],
           }),
         },
       );
