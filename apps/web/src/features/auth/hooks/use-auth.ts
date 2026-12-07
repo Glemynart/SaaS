@@ -65,6 +65,7 @@ export function useLogin() {
   return useMutation({
     mutationFn: (payload: LoginPayload) => authClient.login(payload),
     onSuccess: async (data) => {
+      queryClient.clear();
       queryClient.setQueryData(['auth', 'me'], data);
       router.replace('/dashboard');
       router.refresh();
