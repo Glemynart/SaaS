@@ -3188,6 +3188,7 @@ semántica/evidencia de reversos.
   siguen siendo requisito verificar el destino, backup/restauración, migraciones
   en PostgreSQL desechable, digest ARM64, rollback y costo. MATIAS, aprobación
   fiscal y transmisión permanecen fuera de este incremento.
+
 ### Recuperación de CI y staging Docker aislado — actualización 2026-12-06
 
 **GOAL ACTIVO:** GOAL-02. **ARQUITECTURA DISPONIBLE:** el laboratorio local
@@ -3264,3 +3265,38 @@ separación de salida Docker standalone, validación de URL pública para esa
 imagen, API file-backed, staging local aislado y guard de identidad Compose.
 Los PR #394 y #399 deben revisarse y retargetearse a `main` vigente antes de
 actualizar sus ramas; checks viejos no cuentan como validación de nuevos HEAD.
+
+### Recuperación de staging y continuidad tras PR #406 — 2026-12-06
+
+PR #406 quedó fusionado en `main` mediante `52c53bd7155b4bd382d2583c6241cd5d9f5dd9d8`.
+En la rama local de continuación, el laboratorio v3 se verificó con PostgreSQL
+17.11 y 126 migraciones; la conexión real del runtime conservó privilegios
+mínimos y rechazó DDL y acceso a `_prisma_migrations`. La suite Browser E2E
+completa pasó 37/37 en una sola ejecución dentro de la red aislada, sin carga
+de evidencias. Después, el escenario focalizado de desembolsos pasó 1/1 y
+confirmó que repetir la reconciliación conserva la misma huella y un único
+evento firmado idempotente. Esto valida el runtime local desechable, no un
+release operativo ni la certificación de producción.
+
+El host Windows todavía no puede alcanzar Web/API/Mail Sink: Docker conserva
+las declaraciones loopback, pero no publica mappings efectivos. La recreación
+guardada de solo esos tres contenedores y una sonda temporal en la red interna
+no cambiaron ese resultado; la sonda se retiró y no se alteró la topología ni
+los volúmenes. La interfaz desde el host queda bloqueada hasta revisar una
+entrada dedicada que mantenga PostgreSQL fuera de esa frontera. La
+documentación oficial de Compose explica que `internal: true` crea redes sin
+conexión a interfaces del host; no se probó otro modo de red ni se concluye que
+Docker Desktop tenga un fallo general.
+
+El preflight autenticado de MATIAS Sandbox sigue bloqueado: PowerShell 7.6.9
+falló al descifrar el archivo DPAPI con `CurrentUser` antes de enviar cualquier
+solicitud; no se emitió ningún GET. El informe histórico del PR #406 menciona
+27/27 validaciones sintéticas, pero el `main` actual contiene el script de
+preflight y no el harness que permita reproducirlas; no se presentan como
+reproducidas en esta continuación.
+
+No se publicaron imágenes GHCR ni artefactos de evidencia, no se modificó
+Vercel ni se creó Preview. El propietario reportó el 2026-12-06 Functions
+Storage 1.84/10 GB y Deployment Storage 959.96 MB/10 GB; el costo del período
+continúa sin verificarse. Los cambios locales de recuperación y su CI todavía
+requieren revisión antes de publicarse.
