@@ -1177,30 +1177,33 @@ describeWithIsolatedRuntime(
         },
         select: { id: true },
       });
-      const altered = await admin.productTaxDeclaration.create({
-        data: {
-          tenantId: tenantA,
-          productServiceId: tamperedHashProduct,
-          version: 1,
-          actorId: adminA,
-          idempotencyKey: randomUUID(),
-          declaredEffectiveFrom: new Date('2026-12-01T00:00:00.000Z'),
-          contentHash: '0'.repeat(64),
-        },
-        select: { id: true },
-      });
-      await admin.productTaxDeclarationComponent.create({
-        data: {
-          tenantId: tenantA,
-          declarationId: altered.id,
-          position: 0,
-          componentKind: ProductTaxDeclarationComponentKind.TAX_REFERENCE,
-          referenceSystem: ProductTaxReferenceSystem.DIAN,
-          referenceCode: '01',
-          referenceLabelSnapshot: 'Synthetic altered declaration',
-          sourceLabel: 'Synthetic hash integrity fixture',
-          declaredRate: new Prisma.Decimal('19.0000'),
-        },
+      const altered = await admin.$transaction(async (tx) => {
+        const declaration = await tx.productTaxDeclaration.create({
+          data: {
+            tenantId: tenantA,
+            productServiceId: tamperedHashProduct,
+            version: 1,
+            actorId: adminA,
+            idempotencyKey: randomUUID(),
+            declaredEffectiveFrom: new Date('2026-12-01T00:00:00.000Z'),
+            contentHash: '0'.repeat(64),
+          },
+          select: { id: true },
+        });
+        await tx.productTaxDeclarationComponent.create({
+          data: {
+            tenantId: tenantA,
+            declarationId: declaration.id,
+            position: 0,
+            componentKind: ProductTaxDeclarationComponentKind.TAX_REFERENCE,
+            referenceSystem: ProductTaxReferenceSystem.DIAN,
+            referenceCode: '01',
+            referenceLabelSnapshot: 'Synthetic altered declaration',
+            sourceLabel: 'Synthetic hash integrity fixture',
+            declaredRate: new Prisma.Decimal('19.0000'),
+          },
+        });
+        return declaration;
       });
 
       const approve = (productServiceId: string, declarationId: string) =>
