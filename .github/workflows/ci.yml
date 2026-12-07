@@ -192,6 +192,12 @@ jobs:
         env:
           POSTGRES_SERVICE_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: |
+          # ACL-only principal: migrations still run as postgres in this job.
+          # This NOLOGIN role lets the integration test assert that the
+          # application migrator does not receive snapshot-function access.
+          docker exec "$POSTGRES_SERVICE_CONTAINER_ID" \
+            psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_ci \
+            -c "CREATE ROLE saas_ci_migrator NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
           docker exec "$POSTGRES_SERVICE_CONTAINER_ID" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_ci \
             -c "CREATE ROLE saas_ci_runtime LOGIN PASSWORD 'ci-only-tax-authority-runtime-password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
