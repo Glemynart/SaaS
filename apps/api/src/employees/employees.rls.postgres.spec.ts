@@ -231,6 +231,7 @@ describe('empleados PostgreSQL RLS', () => {
       { tableName: 'customer_receipts' },
       { tableName: 'customers' },
       { tableName: 'document_templates' },
+      { tableName: 'electronic_invoice_issuer_locations' },
       { tableName: 'empleados' },
       { tableName: 'employee_disbursement_reversals' },
       { tableName: 'employee_disbursements' },

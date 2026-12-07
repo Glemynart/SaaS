@@ -402,6 +402,7 @@ model Tenant {
   customerReceiptReversals CustomerReceiptReversal[]
   perfilesEmisorElectronico PerfilEmisorElectronico[]
   rangosNumeracionElectronica RangoNumeracionElectronica[]
+  electronicInvoiceIssuerLocation ElectronicInvoiceIssuerLocation?
   productServices    ProductService[]
   taxAuthorityEvidence TaxAuthorityEvidence[]
   taxAuthorityDesignations TaxAuthorityDesignation[]
@@ -2310,6 +2311,25 @@ model FacturaElectronica {
   @@map("facturas_electronicas")
 }
 
+model ElectronicInvoiceIssuerLocation {
+  tenantId String @id
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  direccion       String @db.VarChar(500)
+  municipioId     String
+  municipio       MunicipioDane @relation(fields: [municipioId], references: [id], onDelete: Restrict)
+  municipioCodigo String @db.Char(5)
+  municipioNombre String
+  departamento    String
+  catalogId       String @db.VarChar(80)
+  catalogVersion  String @db.VarChar(40)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([municipioId])
+  @@map("electronic_invoice_issuer_locations")
+}
+
 model LineaFacturaElectronica {
   id        String   @id @default(uuid())
   createdAt DateTime @default(now())
@@ -2600,6 +2620,7 @@ model MunicipioDane {
 
   // Relaciones
   tenants             Tenant[]
+  electronicIssuerLocations ElectronicInvoiceIssuerLocation[]
   sedes               Sede[]
   empleadosExpedicion Empleado[]
   terceros            Tercero[]

@@ -3330,3 +3330,47 @@ esa afirmación no se pudo reconciliar con el registro de PR #406. El intento
 actual autorizado con PowerShell 7.6.9 volvió a fallar en DPAPI `CurrentUser`
 antes de emitir solicitudes HTTP; por ello no se consultaron cuotas ni clientes
 y no se modificó la credencial.
+
+### DPAPI textual, preflight autenticado y ubicación fiscal del emisor — 2026-12-07
+
+La lectura de la credencial se corrigió para el formato textual protegido que
+produce `ConvertFrom-SecureString | Set-Content`. El harness sintético de
+roundtrip y casos negativos pasó 37/37 en Windows PowerShell 5.1 y 37/37 en
+PowerShell 7.6.9, con `RemoteSigned`; no se leyó ni registró el valor del
+archivo autorizado.
+
+El preflight autenticado se ejecutó con consultas GET únicamente al host
+Sandbox autorizado. Las cinco rutas allowlisted respondieron HTTP 200:
+perfil, tokens, resumen de membresías y listas de clientes activos/inactivos.
+La salida conservada contiene solo el resumen sanitizado: perfil activo de
+desarrollador, dos tokens vigentes, paquete de 5.000 operaciones con 0
+consumidas, sin cuotas asignadas y cero clientes activos/inactivos. No se
+identificó qué token listado corresponde al archivo DPAPI. No se hicieron
+POST, escrituras remotas, cambios de cuota ni transmisiones.
+
+En `codex/h2-invoice-preparation-draft`, basada en `main@6933b4f`, se prepara
+la ubicación fiscal del emisor por tenant como dato separado de la dirección
+general: API ADMIN-only, referencia local versionada DANE DIVIPOLA MGN 2025,
+auditoría transaccional, BFF autenticado, formulario ADMIN y RLS forzado sin
+DELETE/TRUNCATE. El endpoint devuelve solo ubicación y referencia, no la
+identidad fiscal innecesaria de la empresa. No prueba datos del RUT ni habilita
+transmisión. La validación local pasó Prisma schema validate, typecheck de API
+y Web, ESLint de archivos afectados, 18 pruebas API en cuatro suites y 3
+pruebas web focalizadas. El cliente generado para estas pruebas fue `engine=none`;
+esto no certifica runtime Prisma. Docker Desktop no inició, por lo que siguen
+pendientes la migración y las pruebas PostgreSQL/RLS en una base desechable
+aislada. Los builds API/Web y la integración real no se declaran aprobados.
+
+Se añadió una prueba PostgreSQL/RLS para aislamiento de lecturas y escrituras,
+rechazo de reasignación de tenant, rol sin LOGIN/SUPERUSER/BYPASSRLS y
+privilegios efectivos de `saas_ci_runtime` cuando el job lo provisiona. La
+prueba usa `SET LOCAL ROLE`; no demuestra autenticación independiente por
+contraseña. Pasa typecheck, ESLint y Prettier, pero no se ejecutó localmente
+porque Docker Desktop sigue sin iniciar. El CI de la PR la incluirá en la suite
+serializada de API y aplicará las migraciones en PostgreSQL 17 antes de correr
+los tests. Las 10 pruebas focalizadas de servicio/HTTP volvieron a pasar.
+
+La rama no se publicó ni abrió PR y el diff local fue revisado; aún falta la
+validación integrada PostgreSQL/RLS. No se generó Preview ni deployment. El
+estado de Vercel sigue siendo el reportado por el propietario el 2026-12-06;
+el costo observado del período no está verificado.
