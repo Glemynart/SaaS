@@ -28,3 +28,30 @@ function Assert-LocalStagingNetworkMembership {
     }
   }
 }
+
+function Assert-LocalStagingNetworkOwners {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$NetworkName,
+
+    [Parameter(Mandatory = $true)]
+    [string]$ExpectedProject,
+
+    [Parameter(Mandatory = $true)]
+    [string[]]$ExpectedServiceNames,
+
+    [Parameter(Mandatory = $true)]
+    [AllowEmptyCollection()]
+    [object[]]$Members
+  )
+
+  foreach ($member in $Members) {
+    $expectedContainerName = "$ExpectedProject-$($member.Service)-1"
+    if ($member.Project -ne $ExpectedProject -or
+        $member.Service -notin $ExpectedServiceNames -or
+        $member.Name.TrimStart('/') -ne $expectedContainerName) {
+      throw "Docker network $NetworkName has a member outside the approved staging project and service set."
+    }
+  }
+}

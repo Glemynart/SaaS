@@ -263,8 +263,35 @@ function Assert-ExistingResourceIdentity {
         $network.Labels.'com.docker.compose.network' -ne $logicalName -or
         $network.Driver -ne 'bridge' -or $network.Internal -ne $true -or
         $subnet -ne $networks[$logicalName]) {
-      throw "Existing Docker network $name does not have the approved owner, identity, and subnet."
+      throw "Existing Docker network $name does not have the approved project labels, identity, isolation, and subnet."
     }
+
+    $expectedServices = @(
+      foreach ($service in $serviceNetworks.Keys) {
+        if ($serviceNetworks[$service] -contains $logicalName) { $service }
+      }
+    )
+    $attachedMembers = @(
+      if ($null -ne $network.Containers) {
+        foreach ($memberProperty in $network.Containers.PSObject.Properties) {
+          $container = @(Invoke-DockerJson -DockerArguments @('container', 'inspect', $memberProperty.Name))[0]
+          if ($container.Id -ne $memberProperty.Name) {
+            throw "Docker network $name returned a container identity mismatch."
+          }
+          [pscustomobject]@{
+            Name = $memberProperty.Value.Name
+            Project = $container.Config.Labels.'com.docker.compose.project'
+            Service = $container.Config.Labels.'com.docker.compose.service'
+          }
+        }
+      }
+    )
+    Assert-LocalStagingNetworkOwners `
+      -NetworkName $name `
+      -ExpectedProject $project `
+      -ExpectedServiceNames $expectedServices `
+      -Members $attachedMembers
+
     $foundNetworks[$logicalName] = $true
   }
 
@@ -279,7 +306,7 @@ function Assert-ExistingResourceIdentity {
     if ($volume.Name -ne $name -or
         $volume.Labels.'com.docker.compose.project' -ne $project -or
         $volume.Labels.'com.docker.compose.volume' -ne $logicalName) {
-      throw "Existing Docker volume $name does not have the approved owner and identity."
+      throw "Existing Docker volume $name does not have the approved project labels and identity."
     }
     $foundVolumes[$logicalName] = $true
   }
