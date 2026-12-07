@@ -985,7 +985,10 @@ docker exec -i \
 
 El bootstrap anterior deja el rol `NOLOGIN`. No pases contraseñas al bootstrap;
 habilita `LOGIN` únicamente con el procedimiento interactivo descrito después
-del commit transaccional del script.
+del commit transaccional del script. En la base de staging dedicada también
+revoca `TEMP` de `PUBLIC` y todo acceso del runtime a `_prisma_migrations`; otros
+consumidores autorizados que requieran tablas temporales deben recibir una
+concesión explícita, separada del runtime de la API.
 
 Usa identidades de staging separadas del rol runtime. La operación inicial de
 `bootstrap-runtime-role.sql` requiere una identidad autorizada para administrar
@@ -1406,7 +1409,8 @@ URL de `staging_runtime`; la URL de migración nunca se pone en el Compose de AP
 7. **Después de migrar, provisionar la clave y revocar la membresía temporal**,
    ejecuta `deploy/postgres/verify-audit-runtime-readonly.sql` directamente como
    el runtime, sin `SET ROLE`. El script comprueba atributos, membresías,
-   propiedad, RLS `FORCE`, políticas firmadas, ACLs de tabla y columna,
+   ausencia de privilegio `TEMP`, propiedad, RLS `FORCE`, políticas firmadas,
+   ACLs de tabla y columna,
    funciones y `_prisma_migrations`, dentro de `READ ONLY`. Para los snapshots
    fiscales comprueba que runtime no tiene `SELECT` de tabla ni columna y solo
    puede insertar; la recuperación de `id/hash` ocurre por la función

@@ -83,6 +83,14 @@ SELECT format(
   current_database()
 ) \gexec
 
+-- Do not let PUBLIC silently grant temporary-table creation to the application
+-- runtime. The database owner and migration identity retain owner privileges.
+SELECT format(
+  'REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC, %I',
+  current_database(),
+  :'runtime_role'
+) \gexec
+
 SELECT format(
   'GRANT CONNECT ON DATABASE %I TO %I',
   current_database(),
@@ -115,6 +123,16 @@ REVOKE CREATE ON SCHEMA public FROM :"runtime_role";
 GRANT USAGE ON SCHEMA public TO :"runtime_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"runtime_role";
 GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO :"runtime_role";
+
+-- Prisma's migration ledger belongs to the migration identity, never to the
+-- API runtime. Revoke existing/default PUBLIC access as well as the grant
+-- above when the ledger has already been created by migrate deploy.
+SELECT format(
+  'REVOKE ALL ON TABLE public."_prisma_migrations" FROM PUBLIC, %I',
+  :'runtime_role'
+)
+WHERE pg_catalog.to_regclass('public._prisma_migrations') IS NOT NULL
+\gexec
 
 -- Migrations must run with the same owner that is used here. These defaults
 -- keep future tables and sequences usable without granting schema ownership

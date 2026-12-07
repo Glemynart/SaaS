@@ -88,7 +88,18 @@ fi
 
 psql_as_admin -d postgres -c 'REVOKE CONNECT ON DATABASE oficina_nitida FROM PUBLIC' >/dev/null
 psql_as_admin -d postgres -c 'CREATE ROLE saas_api_runtime NOLOGIN' >/dev/null
+psql_as_admin -d "$staging_database" -c "SET ROLE $migration_role; CREATE TABLE public._prisma_migrations (id text PRIMARY KEY)" >/dev/null
 run_bootstrap_as_migration_role "$staging_database" >/dev/null
+
+psql_as_admin -d postgres -c "GRANT TEMP ON DATABASE $staging_database TO $runtime_role" >/dev/null
+psql_as_admin -d "$staging_database" -c "GRANT SELECT ON TABLE public._prisma_migrations TO $runtime_role" >/dev/null
+run_bootstrap_as_migration_role "$staging_database" >/dev/null
+
+restricted_runtime_privileges="$(psql_as_admin -d "$staging_database" -Atqc "SELECT has_database_privilege('$runtime_role', '$staging_database', 'TEMP')::text || '|' || has_table_privilege('$runtime_role', 'public._prisma_migrations', 'SELECT')::text || '|' || has_table_privilege('$runtime_role', 'public._prisma_migrations', 'INSERT')::text || '|' || has_table_privilege('$runtime_role', 'public._prisma_migrations', 'UPDATE')::text || '|' || has_table_privilege('$runtime_role', 'public._prisma_migrations', 'DELETE')::text")"
+if [[ "$restricted_runtime_privileges" != 'false|false|false|false|false' ]]; then
+  echo "Bootstrap left temporary-table or Prisma migration-ledger privileges on the runtime role: $restricted_runtime_privileges" >&2
+  exit 1
+fi
 
 psql_as_admin -d "$staging_database" -c "SET ROLE $migration_role; CREATE TABLE goal01_bootstrap_privilege_probe (id serial PRIMARY KEY, value text)" >/dev/null
 default_object_privileges="$(psql_as_admin -d "$staging_database" -Atqc "SELECT has_table_privilege('$runtime_role', 'public.goal01_bootstrap_privilege_probe', 'SELECT')::text || '|' || has_table_privilege('$runtime_role', 'public.goal01_bootstrap_privilege_probe', 'INSERT')::text || '|' || has_sequence_privilege('$runtime_role', 'public.goal01_bootstrap_privilege_probe_id_seq', 'USAGE')::text")"

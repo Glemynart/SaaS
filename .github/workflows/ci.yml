@@ -225,6 +225,17 @@ jobs:
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_ci \
             < deploy/postgres/provision-audit-log-signing-key.sql
 
+      - name: Restrict disposable authority-test runtime privileges
+        env:
+          POSTGRES_SERVICE_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_SERVICE_CONTAINER_ID" \
+            psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_ci \
+            -c 'REVOKE TEMPORARY ON DATABASE saas_ci FROM PUBLIC'
+          docker exec "$POSTGRES_SERVICE_CONTAINER_ID" \
+            psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_ci \
+            -c 'REVOKE ALL ON TABLE public."_prisma_migrations" FROM saas_ci_runtime'
+
       - name: Test tenant-scoped tax authority with authenticated runtime role
         env:
           DATABASE_URL: postgresql://saas_ci_runtime:ci-only-tax-authority-runtime-password@127.0.0.1:5432/saas_ci

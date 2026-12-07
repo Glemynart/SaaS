@@ -160,6 +160,9 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'Runtime role belongs to or can assume another role';
   END IF;
+  IF pg_catalog.has_database_privilege(runtime_role.oid, current_database(), 'TEMP') THEN
+    RAISE EXCEPTION 'Runtime role can create temporary tables in the application database';
+  END IF;
 
   SELECT * INTO audit_table
   FROM pg_catalog.pg_class
