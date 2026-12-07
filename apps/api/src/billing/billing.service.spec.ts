@@ -4,6 +4,7 @@ import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { LedgerService } from '../accounting/ledger/ledger.service';
 import type { RegistrarComprobanteInput } from '../accounting/ledger/ledger.types';
 import { AuditService } from '../audit/audit.service';
+import { resolveFiscalUnitCandidate } from '../electronic-invoicing/domain/fiscal-unit-candidates';
 import { BillingService } from './billing.service';
 
 describe('BillingService', () => {
@@ -93,7 +94,13 @@ describe('BillingService', () => {
     txMock.customer.update.mockResolvedValue({ id: 'customer-1' });
     txMock.customer.delete.mockResolvedValue({ id: 'customer-1' });
     txMock.productService.findMany.mockResolvedValue([
-      { id: 'product-1', impuesto: new Prisma.Decimal(19) },
+      {
+        id: 'product-1',
+        impuesto: new Prisma.Decimal(19),
+        unidadComercial: null,
+        fiscalUnitCode: null,
+        fiscalUnitCandidateSnapshot: null,
+      },
     ]);
     txMock.productService.findFirst.mockResolvedValue({
       id: 'product-1',
@@ -258,6 +265,10 @@ describe('BillingService', () => {
         nombre: 'Servicio',
         precio: 100,
         impuesto: 19,
+        unidadComercial: null,
+        fiscalUnitCode: null,
+        fiscalUnitCandidateSnapshot: Prisma.DbNull,
+        fiscalUnitSelectedAt: null,
         tenantId: 'tenant-1',
       },
     });
@@ -274,7 +285,7 @@ describe('BillingService', () => {
     });
     expect(txMock.productService.findFirst).toHaveBeenNthCalledWith(2, {
       where: { id: 'product-1', tenantId: 'tenant-1' },
-      select: { id: true },
+      select: { id: true, fiscalUnitCode: true },
     });
     expect(txMock.productService.update).toHaveBeenCalledWith({
       where: { id: 'product-1' },
@@ -306,7 +317,13 @@ describe('BillingService', () => {
         id: { in: ['product-1'] },
         activo: true,
       },
-      select: { id: true, impuesto: true },
+      select: {
+        id: true,
+        impuesto: true,
+        unidadComercial: true,
+        fiscalUnitCode: true,
+        fiscalUnitCandidateSnapshot: true,
+      },
     });
     expect(txMock.invoice.create).toHaveBeenCalledTimes(1);
   });
@@ -344,7 +361,13 @@ describe('BillingService', () => {
 
   it('congela el impuesto configurado del producto y redondea cada línea a dos decimales', async () => {
     txMock.productService.findMany.mockResolvedValue([
-      { id: 'product-1', impuesto: new Prisma.Decimal(5) },
+      {
+        id: 'product-1',
+        impuesto: new Prisma.Decimal(5),
+        unidadComercial: null,
+        fiscalUnitCode: null,
+        fiscalUnitCandidateSnapshot: null,
+      },
     ]);
     await service.createInvoice('tenant-1', {
       ...invoiceDto,
@@ -408,8 +431,94 @@ describe('BillingService', () => {
         id: { in: ['product-1'] },
         activo: true,
       },
-      select: { id: true, impuesto: true },
+      select: {
+        id: true,
+        impuesto: true,
+        unidadComercial: true,
+        fiscalUnitCode: true,
+        fiscalUnitCandidateSnapshot: true,
+      },
     });
+  });
+
+  it('freezes per-line commercial and fiscal unit snapshots without changing amounts', async () => {
+    const resolution = resolveFiscalUnitCandidate('HUR');
+    expect(resolution.status).toBe('UNIQUE');
+    if (resolution.status !== 'UNIQUE') return;
+    txMock.productService.findMany.mockResolvedValue([
+      {
+        id: 'product-1',
+        impuesto: new Prisma.Decimal(19),
+        unidadComercial: 'Caja de 6',
+        fiscalUnitCode: 'HUR',
+        fiscalUnitCandidateSnapshot: resolution.candidate,
+      },
+    ]);
+
+    await service.createInvoice('tenant-1', {
+      ...invoiceDto,
+      items: [
+        invoiceDto.items[0],
+        {
+          ...invoiceDto.items[0],
+          unidadComercial: 'Unidad individual',
+          fiscalUnitCode: null,
+        },
+      ],
+    });
+
+    const create = createdInvoiceInputs[0] as {
+      data: {
+        items: { create: Array<Record<string, unknown>> };
+        subtotal: string;
+        impuestos: string;
+        total: string;
+      };
+    };
+    expect(create.data.items.create[0]).toMatchObject({
+      unidadComercialSnapshot: 'Caja de 6',
+      unidadComercialSource: 'PRODUCT_DEFAULT',
+      fiscalUnitCandidateSnapshot: resolution.candidate,
+      fiscalUnitSelectionSource: 'PRODUCT_DEFAULT',
+    });
+    expect(create.data.items.create[1]).toMatchObject({
+      unidadComercialSnapshot: 'Unidad individual',
+      unidadComercialSource: 'INVOICE_LINE_OVERRIDE',
+      fiscalUnitCandidateSnapshot: Prisma.DbNull,
+      fiscalUnitSelectionSource: 'NOT_SELECTED',
+    });
+    expect(create.data.subtotal).toBe('200000.00');
+    expect(create.data.impuestos).toBe('38000.00');
+    expect(create.data.total).toBe('238000.00');
+  });
+
+  it('rejects unknown and ambiguous unit codes before writing product or invoice data', async () => {
+    await expect(
+      service.createProduct('tenant-1', {
+        nombre: 'Servicio',
+        precio: 100,
+        impuesto: 19,
+        fiscalUnitCode: 'NOT-A-DIAN-CODE',
+      }),
+    ).rejects.toThrow('El código de unidad no existe en la fuente candidata.');
+    await expect(
+      service.createProduct('tenant-1', {
+        nombre: 'Servicio',
+        precio: 100,
+        impuesto: 19,
+        fiscalUnitCode: 'ONZ',
+      }),
+    ).rejects.toThrow('varias filas fuente');
+    await expect(
+      service.createInvoice('tenant-1', {
+        ...invoiceDto,
+        items: [{ ...invoiceDto.items[0], fiscalUnitCode: 'INVALID' }],
+      }),
+    ).rejects.toThrow('El código de unidad no existe en la fuente candidata.');
+
+    expect(tenantPrismaMock.execute).toHaveBeenCalledTimes(1);
+    expect(txMock.productService.create).not.toHaveBeenCalled();
+    expect(txMock.invoice.create).not.toHaveBeenCalled();
   });
 
   const preparedInvoice = (

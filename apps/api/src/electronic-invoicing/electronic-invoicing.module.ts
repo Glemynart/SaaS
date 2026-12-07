@@ -7,12 +7,14 @@ import { ElectronicInvoiceTransmissionService } from './electronic-invoice-trans
 import { FiscalTaxTreatmentController } from './fiscal-tax-treatment.controller';
 import { FiscalTaxTreatmentService } from './fiscal-tax-treatment.service';
 import { TaxAuthorityCapabilityService } from '../billing/tax-authority-capability.service';
+import { ElectronicInvoiceUnitCatalogController } from './electronic-invoice-unit-catalog.controller';
 
 @Module({
   imports: [AuditModule, TenantsModule],
   controllers: [
     ElectronicInvoiceConfigurationController,
     FiscalTaxTreatmentController,
+    ElectronicInvoiceUnitCatalogController,
   ],
   providers: [
     ElectronicInvoiceConfigurationService,

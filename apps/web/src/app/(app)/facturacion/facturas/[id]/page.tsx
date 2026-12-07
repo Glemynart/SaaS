@@ -690,7 +690,18 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
           <tbody className="divide-y">
             {(inv.items ?? []).map((item) => (
               <tr key={item.id}>
-                <td className="px-4 py-3">{item.descripcion}</td>
+                <td className="px-4 py-3">
+                  {item.descripcion}
+                  {(item.unidadComercialSnapshot || item.fiscalUnitCandidateSnapshot) && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {item.unidadComercialSnapshot &&
+                        `Unidad comercial: ${item.unidadComercialSnapshot}`}
+                      {item.unidadComercialSnapshot && item.fiscalUnitCandidateSnapshot && ' · '}
+                      {item.fiscalUnitCandidateSnapshot &&
+                        `Referencia fiscal candidata: ${item.fiscalUnitCandidateSnapshot.code} — ${item.fiscalUnitCandidateSnapshot.label} (vigencia no verificada)`}
+                    </p>
+                  )}
+                </td>
                 <td className="px-4 py-3 text-right">{item.cantidad}</td>
                 <td className="px-4 py-3 text-right">{cop(item.valorUnitario)}</td>
                 <td className="px-4 py-3 text-right">{cop(item.subtotal)}</td>

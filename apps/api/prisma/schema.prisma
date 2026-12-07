@@ -1916,6 +1916,10 @@ model ProductService {
 
   nombre      String
   descripcion String?
+  unidadComercial             String? @db.VarChar(120)
+  fiscalUnitCode              String? @db.VarChar(32)
+  fiscalUnitCandidateSnapshot Json?
+  fiscalUnitSelectedAt        DateTime?
   precio      Decimal @db.Decimal(12, 2)
   impuesto    Decimal @default(19) @db.Decimal(5, 2)
   activo      Boolean @default(true)
@@ -2250,6 +2254,12 @@ model InvoiceItem {
 
   productServiceId String?
   descripcion      String
+  unidadComercialSnapshot     String?   @db.VarChar(120)
+  unidadComercialSource       String?   @db.VarChar(32)
+  unidadComercialCapturedAt   DateTime?
+  fiscalUnitCandidateSnapshot Json?
+  fiscalUnitSelectionSource   String?   @db.VarChar(32)
+  fiscalUnitCapturedAt        DateTime?
   cantidad         Decimal @db.Decimal(10, 3)
   valorUnitario    Decimal @db.Decimal(12, 2)
   subtotal         Decimal @db.Decimal(12, 2)
