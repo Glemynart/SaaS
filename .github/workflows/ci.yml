@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -194,7 +194,7 @@ jobs:
         run: |
           docker exec "$POSTGRES_SERVICE_CONTAINER_ID" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_ci \
-            -c 'CREATE ROLE saas_ci_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS'
+            -c "CREATE ROLE saas_ci_runtime LOGIN PASSWORD 'ci-only-tax-authority-runtime-password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
           docker exec "$POSTGRES_SERVICE_CONTAINER_ID" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_ci \
             -c "COMMENT ON ROLE saas_ci_runtime IS 'dusema:goal01-staging-runtime'"
@@ -224,6 +224,13 @@ jobs:
             "$POSTGRES_SERVICE_CONTAINER_ID" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_ci \
             < deploy/postgres/provision-audit-log-signing-key.sql
+
+      - name: Test tenant-scoped tax authority with authenticated runtime role
+        env:
+          DATABASE_URL: postgresql://saas_ci_runtime:ci-only-tax-authority-runtime-password@127.0.0.1:5432/saas_ci
+          H2_ADMIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/saas_ci
+          H2_RUNTIME_ROLE: saas_ci_runtime
+        run: pnpm --filter @saas/api exec jest --runInBand src/billing/product-tax-declarations.postgres.spec.ts
 
       - name: Build shared types
         run: pnpm --filter @saas/types build

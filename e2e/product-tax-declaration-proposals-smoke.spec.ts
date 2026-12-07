@@ -1,7 +1,8 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
+import { assertDisposableDatabaseUrl } from '../apps/api/src/config/disposable-database-url';
 import { resolveDisposableE2eDatabaseUrl } from '../apps/api/src/config/disposable-e2e-database';
 
 const apiRequire = createRequire(resolve(process.cwd(), 'apps/api/package.json'));
@@ -13,13 +14,172 @@ const { PrismaClient } = apiRequire('@prisma/client') as {
     rangoNumeracionElectronica: { count(args: { where: { tenantId: string } }): Promise<number> };
     facturaElectronica: { count(args: { where: { tenantId: string } }): Promise<number> };
     user: {
+      create(args: {
+        data: {
+          id: string;
+          tenantId: string;
+          email: string;
+          passwordHash: string;
+          nombre: string;
+          apellido: string;
+          rol: 'OPERADOR';
+        };
+      }): Promise<unknown>;
       update(args: { where: { id: string }; data: { rol: 'OPERADOR' } }): Promise<unknown>;
+    };
+    taxAuthorityEvidence: {
+      create(args: {
+        data: {
+          tenantId: string;
+          kind: 'AUTHORITY_DESIGNATION';
+          objectKey: string;
+          sha256: string;
+          sourceLabel: string;
+          sourceReference: string;
+          recordedByUserId: string;
+        };
+      }): Promise<{ id: string }>;
+    };
+    taxAuthorityDesignation: {
+      create(args: {
+        data: {
+          tenantId: string;
+          subjectUserId: string;
+          verifiedByUserId: string;
+          evidenceId: string;
+          scope: { capabilities: string[] };
+          validFrom: Date;
+          validUntil: Date;
+        };
+      }): Promise<{ id: string }>;
+    };
+    taxCapabilityGrant: {
+      create(args: {
+        data: {
+          tenantId: string;
+          granteeUserId: string;
+          createdByUserId: string;
+          sourceDesignationId: string;
+          parentGrantId: null;
+          authorityEvidenceId: null;
+          reason: string;
+          idempotencyKey: string;
+          validFrom: Date;
+          validUntil: Date;
+        };
+        select: { id: true };
+      }): Promise<{ id: string }>;
+    };
+    taxCapabilityGrantCapability: {
+      createMany(args: {
+        data: Array<{
+          tenantId: string;
+          grantId: string;
+          capability:
+            | 'CONSULT_PROPOSALS'
+            | 'CREATE_PROPOSALS'
+            | 'REVIEW_PROPOSALS'
+            | 'APPROVE_PROPOSALS'
+            | 'REJECT_PROPOSALS';
+        }>;
+      }): Promise<{ count: number }>;
     };
     $disconnect(): Promise<void>;
   };
 };
 
 const databaseUrl = resolveDisposableE2eDatabaseUrl();
+const adminDatabaseUrl = (() => {
+  const value = process.env.H2_ADMIN_DATABASE_URL;
+  assertDisposableDatabaseUrl(value, 'H2_ADMIN_DATABASE_URL');
+  return value;
+})();
+
+async function seedSyntheticTaxAuthority(
+  tenantId: string,
+  subjectUserId: string,
+  suffix: string,
+): Promise<void> {
+  const prisma = new PrismaClient({ datasourceUrl: adminDatabaseUrl });
+  const verifierUserId = `tax-authority-verifier-${suffix}`;
+  const validFrom = new Date('2020-01-01T00:00:00.000Z');
+  const validUntil = new Date('2099-12-31T00:00:00.000Z');
+
+  try {
+    await prisma.user.create({
+      data: {
+        id: verifierUserId,
+        tenantId,
+        email: `tax-authority-verifier-${suffix}@example.test`,
+        passwordHash: 'e2e-synthetic-user-cannot-authenticate',
+        nombre: 'Synthetic E2E',
+        apellido: 'Authority Verifier',
+        rol: 'OPERADOR',
+      },
+    });
+    const evidence = await prisma.taxAuthorityEvidence.create({
+      data: {
+        tenantId,
+        kind: 'AUTHORITY_DESIGNATION',
+        objectKey: `tenants/${tenantId}/tax-authority/synthetic/e2e-${suffix}.pdf`,
+        sha256: 'c'.repeat(64),
+        sourceLabel: 'Synthetic E2E fixture; not real fiscal evidence',
+        sourceReference: `fixture:tax-authority:${suffix}`,
+        recordedByUserId: verifierUserId,
+      },
+    });
+    const designation = await prisma.taxAuthorityDesignation.create({
+      data: {
+        tenantId,
+        subjectUserId,
+        verifiedByUserId: verifierUserId,
+        evidenceId: evidence.id,
+        scope: {
+          capabilities: [
+            'CONSULT_PROPOSALS',
+            'CREATE_PROPOSALS',
+            'REVIEW_PROPOSALS',
+            'APPROVE_PROPOSALS',
+            'REJECT_PROPOSALS',
+          ],
+        },
+        validFrom,
+        validUntil,
+      },
+    });
+    const grant = await prisma.taxCapabilityGrant.create({
+      data: {
+        tenantId,
+        granteeUserId: subjectUserId,
+        createdByUserId: verifierUserId,
+        sourceDesignationId: designation.id,
+        parentGrantId: null,
+        authorityEvidenceId: null,
+        reason: 'Synthetic E2E-only capability fixture',
+        idempotencyKey: randomUUID(),
+        validFrom,
+        validUntil,
+      },
+      select: { id: true },
+    });
+    const capabilities = [
+      'CONSULT_PROPOSALS',
+      'CREATE_PROPOSALS',
+      'REVIEW_PROPOSALS',
+      'APPROVE_PROPOSALS',
+      'REJECT_PROPOSALS',
+    ] as const;
+    await prisma.taxCapabilityGrantCapability.createMany({
+      data: capabilities.map((capability) => ({
+        tenantId,
+        grantId: grant.id,
+        capability,
+      })),
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+}
 
 async function registerAndSignIn(page: Page, suffix: string) {
   const nit = `8${suffix}`;
@@ -79,8 +239,9 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
   };
   page.on('request', observeRequest);
 
-  const { tenant } = await registerAndSignIn(page, suffix);
-  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
+  const { tenant, user } = await registerAndSignIn(page, suffix);
+  await seedSyntheticTaxAuthority(tenant.id, user.id, suffix);
+  const prisma = new PrismaClient({ datasourceUrl: adminDatabaseUrl });
   let financialStateBefore: number[] = [];
   try {
     financialStateBefore = await Promise.all([
@@ -205,6 +366,9 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
   await expect(panel.getByText(/Versión 2 · Pendiente de revisión/)).toBeVisible();
   await expect(panel.getByText(/Versión 1 · Pendiente de revisión/)).toBeVisible();
   await expect(panel.getByText(/tarifa declarada 0\.0000%/)).toBeVisible();
+  const reviewForm = panel.getByText('Revisión de esta versión').locator('..');
+  await expect(reviewForm.getByRole('option', { name: 'Rechazar' })).toBeAttached();
+  await expect(reviewForm.getByRole('option', { name: 'Aprobar internamente' })).toHaveCount(0);
 
   const invalidProposalResponse = await page.evaluate(async (productId) => {
     const response = await fetch(
@@ -240,7 +404,7 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
   expect(productResponse.status).toBe(200);
   expect(Number(productResponse.product?.impuesto)).toBe(19);
 
-  const prismaAfter = new PrismaClient({ datasourceUrl: databaseUrl });
+  const prismaAfter = new PrismaClient({ datasourceUrl: adminDatabaseUrl });
   let financialStateAfter: number[] = [];
   try {
     financialStateAfter = await Promise.all([
@@ -267,9 +431,9 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
       );
       return { status: response.status };
     }, product.id);
-    expect(foreignResponse.status).toBe(404);
+    expect(foreignResponse.status).toBe(403);
 
-    const fixturePrisma = new PrismaClient({ datasourceUrl: databaseUrl });
+    const fixturePrisma = new PrismaClient({ datasourceUrl: adminDatabaseUrl });
     try {
       await fixturePrisma.user.update({
         where: { id: foreignUser.id },

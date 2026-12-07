@@ -6,6 +6,9 @@ const apiPort = process.env.PLAYWRIGHT_API_PORT ?? '4000';
 const webUrl = process.env.PLAYWRIGHT_WEB_URL ?? `http://127.0.0.1:${webPort}`;
 const apiUrl = process.env.PLAYWRIGHT_API_URL ?? `http://127.0.0.1:${apiPort}`;
 const mailSinkUrl = process.env.PLAYWRIGHT_MAIL_SINK_URL ?? 'http://127.0.0.1:8025';
+// The Playwright process may receive H2_ADMIN_DATABASE_URL for isolated test
+// fixtures. Never pass that setup credential to app or mail-sink processes.
+const webServerEnv = { H2_ADMIN_DATABASE_URL: '' };
 // Reuse a local API only when explicitly requested; E2E requires isolated SMTP config.
 const reuseExistingServer = !isCI && process.env.PLAYWRIGHT_REUSE_EXISTING_SERVER === 'true';
 const useExternalServers = process.env.PLAYWRIGHT_EXTERNAL_SERVERS === 'true';
@@ -13,6 +16,7 @@ const webServers = [
   {
     command: 'node e2e/mail-sink.mjs',
     url: `${mailSinkUrl}/health`,
+    env: webServerEnv,
     timeout: 30_000,
     reuseExistingServer,
   },
@@ -20,6 +24,7 @@ const webServers = [
     command: 'pnpm --filter @saas/api start:prod',
     url: `${apiUrl}/health`,
     env: {
+      ...webServerEnv,
       APP_ENVIRONMENT: 'test',
       NODE_ENV: 'test',
       PORT: apiPort,
@@ -42,6 +47,7 @@ const webServers = [
     command: `pnpm --filter @saas/web exec next start -H 127.0.0.1 -p ${webPort}`,
     url: `${webUrl}/login`,
     env: {
+      ...webServerEnv,
       PORT: webPort,
       HOSTNAME: '127.0.0.1',
       API_URL: apiUrl,
