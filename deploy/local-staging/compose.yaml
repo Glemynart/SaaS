@@ -479,6 +479,8 @@ networks:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-frontend
     driver: bridge
     internal: true
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
     ipam:
       config:
         - subnet: ${DUSEMA_STAGING_FRONTEND_SUBNET:?Set DUSEMA_STAGING_FRONTEND_SUBNET}
@@ -486,6 +488,8 @@ networks:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-database
     driver: bridge
     internal: true
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
     ipam:
       config:
         - subnet: ${DUSEMA_STAGING_DATABASE_SUBNET:?Set DUSEMA_STAGING_DATABASE_SUBNET}
@@ -493,6 +497,8 @@ networks:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-mail
     driver: bridge
     internal: true
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
     ipam:
       config:
         - subnet: ${DUSEMA_STAGING_MAIL_SUBNET:?Set DUSEMA_STAGING_MAIL_SUBNET}
@@ -500,20 +506,36 @@ networks:
 volumes:
   postgres_data:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-postgres-data
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
   api_secrets:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-api-secrets
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
   migrator_secrets:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-migrator-secrets
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
   postgres_secrets:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-postgres-secrets
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
   database_bootstrap_secrets:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-db-bootstrap-secrets
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
   audit_provisioner_secrets:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-audit-provisioner-secrets
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
   postgres_integration_secrets:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-postgres-integration-secrets
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
   uploads:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-uploads
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
 
 secrets:
   db_bootstrap_password:

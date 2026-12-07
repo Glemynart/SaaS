@@ -103,4 +103,81 @@ Assert-LocalStagingNetworkOwners `
   -ExpectedServiceNames $expectedDatabaseServices `
   -Members @()
 
-Write-Output 'PASS: staging network membership and ownership accept only approved project services and reject foreign attachments.'
+$expectedWorkingDirectory = 'C:\synthetic\staging'
+$expectedConfigFiles = @(
+  'C:\synthetic\staging\compose.yaml',
+  'C:\synthetic\staging\compose.runtime-current.yaml'
+)
+$configLabel = $expectedConfigFiles -join ','
+Assert-LocalStagingComposeOwner `
+  -Service 'api' `
+  -ExpectedWorkingDirectory $expectedWorkingDirectory `
+  -ActualWorkingDirectory $expectedWorkingDirectory `
+  -ExpectedConfigFiles $expectedConfigFiles `
+  -ActualConfigFiles $configLabel
+
+$rejectedForeignCheckout = $false
+try {
+  Assert-LocalStagingComposeOwner `
+    -Service 'api' `
+    -ExpectedWorkingDirectory $expectedWorkingDirectory `
+    -ActualWorkingDirectory 'C:\synthetic\other-worktree' `
+    -ExpectedConfigFiles $expectedConfigFiles `
+    -ActualConfigFiles $configLabel
+}
+catch {
+  if ($_.Exception.Message -notlike '*different local staging checkout*') { throw }
+  $rejectedForeignCheckout = $true
+}
+if (-not $rejectedForeignCheckout) {
+  throw 'A container from a different checkout was accepted.'
+}
+
+$rejectedForeignComposeFiles = $false
+try {
+  Assert-LocalStagingComposeOwner `
+    -Service 'api' `
+    -ExpectedWorkingDirectory $expectedWorkingDirectory `
+    -ActualWorkingDirectory $expectedWorkingDirectory `
+    -ExpectedConfigFiles $expectedConfigFiles `
+    -ActualConfigFiles 'C:\synthetic\other-worktree\compose.yaml,C:\synthetic\other-worktree\compose.runtime-current.yaml'
+}
+catch {
+  if ($_.Exception.Message -notlike '*different local staging checkout*') { throw }
+  $rejectedForeignComposeFiles = $true
+}
+if (-not $rejectedForeignComposeFiles) {
+  throw 'A container configured by Compose files from another checkout was accepted.'
+}
+
+Assert-LocalStagingResourceOwner `
+  -ResourceName 'synthetic-network' `
+  -ExpectedOwnerPath $expectedWorkingDirectory `
+  -ActualOwnerPath $expectedWorkingDirectory
+
+$rejectedUnownedResource = $false
+try {
+  Assert-LocalStagingResourceOwner `
+    -ResourceName 'legacy-network' `
+    -ExpectedOwnerPath $expectedWorkingDirectory `
+    -ActualOwnerPath $null
+}
+catch {
+  if ($_.Exception.Message -notlike '*not owned by this local staging checkout*') { throw }
+  $rejectedUnownedResource = $true
+}
+if (-not $rejectedUnownedResource) {
+  throw 'A resource without worktree ownership metadata was accepted.'
+}
+
+$ownerLabel = 'com.dusema.staging.owner-path'
+if ((Get-LocalStagingLabelValue `
+      -Labels ([pscustomobject]@{ $ownerLabel = $expectedWorkingDirectory }) `
+      -Name $ownerLabel) -ne $expectedWorkingDirectory) {
+  throw 'The worktree owner label was not read from resource metadata.'
+}
+if ($null -ne (Get-LocalStagingLabelValue -Labels ([pscustomobject]@{}) -Name $ownerLabel)) {
+  throw 'A missing worktree owner label was not represented as missing.'
+}
+
+Write-Output 'PASS: staging network membership, Compose checkout, and resource ownership accept only the current checkout and reject shared resources.'

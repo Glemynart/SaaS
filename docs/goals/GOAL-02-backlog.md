@@ -3304,3 +3304,29 @@ Vercel ni se creó Preview. El propietario reportó el 2026-12-06 Functions
 Storage 1.84/10 GB y Deployment Storage 959.96 MB/10 GB; el costo del período
 continúa sin verificarse. Los cambios locales de recuperación y su CI todavía
 requieren revisión antes de publicarse.
+
+### Guard de propiedad por checkout para staging local — 2026-12-06
+
+Una inspección de solo lectura posterior confirmó que el daemon contiene
+recursos con el mismo nombre de proyecto v3 pero con metadatos Compose de dos
+worktrees distintos. Los contenedores registran rutas diferentes en
+`com.docker.compose.project.working_dir` / `config_files`; redes y volúmenes
+heredaban solamente el nombre de proyecto y no identificaban el checkout que
+los creó. Por esa mezcla no se recrearon, detuvieron ni reconectaron servicios.
+
+La corrección local añade un sello de ruta de checkout a las etiquetas de las
+redes y volúmenes, verifica las etiquetas al expandir y antes de operar, y
+compara `working_dir` / `config_files` de cada contenedor con el checkout que
+ejecuta el guard. El test offline acepta la identidad propia y rechaza un
+contenedor de otro checkout, archivos Compose ajenos y recursos heredados sin
+sello. Esta validación no se ha aplicado a los recursos existentes: el
+laboratorio mezclado permanece intacto y no puede reanudarse mediante el guard
+nuevo. El acceso HTTP desde Windows sigue bloqueado; no se debilitó
+`internal: true` ni se concluye que el backend de Docker Desktop falle en
+general.
+
+El prompt de continuación reporta un preflight MATIAS autenticado anterior;
+esa afirmación no se pudo reconciliar con el registro de PR #406. El intento
+actual autorizado con PowerShell 7.6.9 volvió a fallar en DPAPI `CurrentUser`
+antes de emitir solicitudes HTTP; por ello no se consultaron cuotas ni clientes
+y no se modificó la credencial.
