@@ -195,25 +195,30 @@ function Invoke-WithSyntheticCredentialFile {
   }
 }
 
-Assert-Case 'PowerShell ConvertFrom-SecureString file round-trips under the current user' {
-  Invoke-WithSyntheticCredentialFile {
-    param($credentialPath)
-    $secureToken = ConvertTo-SecureString -String $script:TestToken -AsPlainText -Force
-    try {
-      $secureToken | ConvertFrom-SecureString | Set-Content -LiteralPath $credentialPath
-      $decodedToken = Read-MatiasCredentialFile -LiteralPath $credentialPath
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+  Assert-Case 'PowerShell ConvertFrom-SecureString file round-trips under the current user' {
+    Invoke-WithSyntheticCredentialFile {
+      param($credentialPath)
+      $secureToken = ConvertTo-SecureString -String $script:TestToken -AsPlainText -Force
       try {
-        Assert-True ($decodedToken -ceq $script:TestToken) `
-          'PowerShell DPAPI textual credential did not round-trip.'
+        $secureToken | ConvertFrom-SecureString | Set-Content -LiteralPath $credentialPath
+        $decodedToken = Read-MatiasCredentialFile -LiteralPath $credentialPath
+        try {
+          Assert-True ($decodedToken -ceq $script:TestToken) `
+            'PowerShell DPAPI textual credential did not round-trip.'
+        }
+        finally {
+          $decodedToken = $null
+        }
       }
       finally {
-        $decodedToken = $null
+        $secureToken.Dispose()
       }
     }
-    finally {
-      $secureToken.Dispose()
-    }
   }
+}
+else {
+  Write-Output 'SKIP: Current-user DPAPI roundtrip requires Windows.'
 }
 
 Assert-Case 'empty encrypted credential file is rejected without disclosure' {
@@ -236,14 +241,19 @@ Assert-Case 'malformed encrypted credential file is rejected without disclosure'
   }
 }
 
-Assert-Case 'incompatible protected payload fails closed without disclosure' {
-  Invoke-WithSyntheticCredentialFile {
-    param($credentialPath)
-    [IO.File]::WriteAllText($credentialPath, ('00' * 512))
-    Assert-Throws -CaseName 'incompatible protected payload' -Action {
-      Read-MatiasCredentialFile -LiteralPath $credentialPath
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+  Assert-Case 'incompatible protected payload fails closed without disclosure' {
+    Invoke-WithSyntheticCredentialFile {
+      param($credentialPath)
+      [IO.File]::WriteAllText($credentialPath, ('00' * 512))
+      Assert-Throws -CaseName 'incompatible protected payload' -Action {
+        Read-MatiasCredentialFile -LiteralPath $credentialPath
+      }
     }
   }
+}
+else {
+  Write-Output 'SKIP: Current-user DPAPI failure-path test requires Windows.'
 }
 
 Assert-Case 'valid response summary' {
