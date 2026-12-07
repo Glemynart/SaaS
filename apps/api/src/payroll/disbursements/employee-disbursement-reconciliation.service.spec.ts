@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EmployeeDisbursementStatus } from '@prisma/client';
+import type { AuditLogInput } from '../../audit/audit.service';
 import { AuditService } from '../../audit/audit.service';
 import { StorageService } from '../../storage/storage.service';
 import { TenantPrismaService } from '../../tenant-prisma/tenant-prisma.service';
@@ -17,7 +18,6 @@ describe('EmployeeDisbursementReconciliationService', () => {
   const objects = new Map<string, Buffer>();
   const tx = {
     $executeRaw: jest.fn().mockResolvedValue(0),
-    auditLog: { findFirst: jest.fn() },
     employeeDisbursement: {
       findMany: jest.fn().mockImplementation(() => Promise.resolve(records)),
     },
@@ -44,7 +44,11 @@ describe('EmployeeDisbursementReconciliationService', () => {
     }),
     deleteObject: jest.fn(),
   };
-  const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const audit = {
+    log: jest
+      .fn<Promise<unknown>, [input: AuditLogInput, tx?: unknown]>()
+      .mockResolvedValue(undefined),
+  };
   const service = new EmployeeDisbursementReconciliationService(
     tenantPrisma as unknown as TenantPrismaService,
     storage as unknown as StorageService,
@@ -55,7 +59,6 @@ describe('EmployeeDisbursementReconciliationService', () => {
     jest.clearAllMocks();
     records.splice(0, records.length);
     objects.clear();
-    tx.auditLog.findFirst.mockResolvedValue(null);
     tx.employeeDisbursement.findMany.mockImplementation(() =>
       Promise.resolve(records),
     );
@@ -171,7 +174,7 @@ describe('EmployeeDisbursementReconciliationService', () => {
     expect(JSON.stringify(report)).not.toContain('tenant-b');
   });
 
-  it('deduplicates audit events for the same observed state', async () => {
+  it('requests database-idempotent audit events for the same observed state', async () => {
     records.push({
       id: PAYMENT_ID,
       status: EmployeeDisbursementStatus.SUPPORTED,
@@ -182,16 +185,20 @@ describe('EmployeeDisbursementReconciliationService', () => {
       supportedAt: new Date('2026-11-16T00:00:00.000Z'),
     });
     objects.set(KEY, BODY);
-    tx.auditLog.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 'audit-existing' });
-
     const first = await service.reconcile(TENANT_ID, 'admin-a');
     const second = await service.reconcile(TENANT_ID, 'admin-a');
 
     expect(first.fingerprint).toBe(second.fingerprint);
     expect(first.auditRecorded).toBe(true);
-    expect(second.auditRecorded).toBe(false);
-    expect(audit.log).toHaveBeenCalledTimes(1);
+    expect(second.auditRecorded).toBe(true);
+    expect(audit.log).toHaveBeenCalledTimes(2);
+    expect(audit.log.mock.calls[0][0]).toMatchObject({
+      idempotencyKey: first.fingerprint,
+      entityId: first.fingerprint,
+    });
+    expect(audit.log.mock.calls[1][0]).toMatchObject({
+      idempotencyKey: second.fingerprint,
+      entityId: second.fingerprint,
+    });
   });
 });

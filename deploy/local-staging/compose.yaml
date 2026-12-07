@@ -312,6 +312,8 @@ services:
       - ../../packages/types/dist:/workspace/packages/types/dist:ro
       - ../../apps/api/prisma/seed-financial-demo.ts:/workspace/apps/api/prisma/seed-financial-demo.ts:ro
       - ../../apps/api/src/config/secret-files.ts:/workspace/apps/api/src/config/secret-files.ts:ro
+      - ../../apps/api/src/config/disposable-database-url.ts:/workspace/apps/api/src/config/disposable-database-url.ts:ro
+      - ../../apps/api/src/config/disposable-e2e-database.ts:/workspace/apps/api/src/config/disposable-e2e-database.ts:ro
       - ../../apps/api/src/tenant-context/signed-database-context.ts:/workspace/apps/api/src/tenant-context/signed-database-context.ts:ro
       - ../../apps/api/src/audit/audit-actor.ts:/workspace/apps/api/src/audit/audit-actor.ts:ro
       - ./run-e2e.cjs:/workspace/deploy/local-staging/run-e2e.cjs:ro

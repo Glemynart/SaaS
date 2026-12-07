@@ -1,14 +1,11 @@
-import { resolveSecretEnvironment } from '../../apps/api/src/config/secret-files';
+import { resolveDisposableE2eDatabaseUrl } from '../../apps/api/src/config/disposable-e2e-database';
 import { installSignedTenantDatabaseContext } from '../../apps/api/src/tenant-context/signed-database-context';
 
 type PrismaClientConstructor = new (options: { datasourceUrl: string }) => any;
 
 /** Creates E2E Prisma clients from the isolated runtime secret file when present. */
 export function createE2ePrismaClient(): any {
-  const databaseUrl = resolveSecretEnvironment('DATABASE_URL', {
-    required: true,
-  });
-  if (!databaseUrl) throw new Error('E2E database URL is required.');
+  const databaseUrl = resolveDisposableE2eDatabaseUrl();
 
   const { PrismaClient } = require('../../apps/api/node_modules/@prisma/client') as {
     PrismaClient: PrismaClientConstructor;

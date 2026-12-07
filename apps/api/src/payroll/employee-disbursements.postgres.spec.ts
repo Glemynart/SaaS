@@ -394,6 +394,9 @@ describe('Employee disbursements PostgreSQL: RLS, audit, concurrency and N2D.4',
     const reportA = await withTenant(tenantA, userA, () =>
       disbursementReconciliation.reconcile(tenantA, userA),
     );
+    const repeatedReportA = await withTenant(tenantA, userA, () =>
+      disbursementReconciliation.reconcile(tenantA, userA),
+    );
     const reportB = await withTenant(tenantB, userB, () =>
       disbursementReconciliation.reconcile(tenantB, userB),
     );
@@ -408,6 +411,8 @@ describe('Employee disbursements PostgreSQL: RLS, audit, concurrency and N2D.4',
     );
     expect(reportB.scannedDisbursements).toBe(0);
     expect(reportB.scannedObjects).toBe(0);
+    expect(repeatedReportA.fingerprint).toBe(reportA.fingerprint);
+    expect(repeatedReportA.auditRecorded).toBe(true);
     expect([...files.entries()]).toEqual(keysBefore);
     expect(storage.deleteObject).not.toHaveBeenCalled();
     expect(storage.listObjects).toHaveBeenCalledWith(

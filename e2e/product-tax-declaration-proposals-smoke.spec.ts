@@ -2,11 +2,11 @@ import { randomInt } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { assertDisposableDatabaseUrl } from '../apps/api/src/config/disposable-database-url';
+import { resolveDisposableE2eDatabaseUrl } from '../apps/api/src/config/disposable-e2e-database';
 
 const apiRequire = createRequire(resolve(process.cwd(), 'apps/api/package.json'));
 const { PrismaClient } = apiRequire('@prisma/client') as {
-  PrismaClient: new () => {
+  PrismaClient: new (options: { datasourceUrl: string }) => {
     invoice: { count(args: { where: { tenantId: string } }): Promise<number> };
     comprobanteContable: { count(args: { where: { tenantId: string } }): Promise<number> };
     movimientoContable: { count(args: { where: { tenantId: string } }): Promise<number> };
@@ -19,7 +19,7 @@ const { PrismaClient } = apiRequire('@prisma/client') as {
   };
 };
 
-assertDisposableDatabaseUrl(process.env.DATABASE_URL, 'DATABASE_URL');
+const databaseUrl = resolveDisposableE2eDatabaseUrl();
 
 async function registerAndSignIn(page: Page, suffix: string) {
   const nit = `8${suffix}`;
@@ -80,7 +80,7 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
   page.on('request', observeRequest);
 
   const { tenant } = await registerAndSignIn(page, suffix);
-  const prisma = new PrismaClient();
+  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
   let financialStateBefore: number[] = [];
   try {
     financialStateBefore = await Promise.all([
@@ -126,8 +126,10 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
       response.request().method() === 'GET',
   );
   await panel.getByRole('button', { name: 'Consultar y declarar' }).click();
+  const initialHistoryResponseResult = await initialHistoryResponse;
+  expect(initialHistoryResponseResult.status()).toBe(200);
+  expect(await initialHistoryResponseResult.json()).toEqual([]);
   await expect(panel.getByText('No hay propuestas registradas para este producto.')).toBeVisible();
-  expect((await initialHistoryResponse).status()).toBe(200);
 
   const firstComponent = panel.getByRole('group', { name: 'Componente 1' });
   await firstComponent.getByLabel('Tipo de referencia').selectOption('TAX_REFERENCE');
@@ -238,7 +240,7 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
   expect(productResponse.status).toBe(200);
   expect(Number(productResponse.product?.impuesto)).toBe(19);
 
-  const prismaAfter = new PrismaClient();
+  const prismaAfter = new PrismaClient({ datasourceUrl: databaseUrl });
   let financialStateAfter: number[] = [];
   try {
     financialStateAfter = await Promise.all([
@@ -267,7 +269,7 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
     }, product.id);
     expect(foreignResponse.status).toBe(404);
 
-    const fixturePrisma = new PrismaClient();
+    const fixturePrisma = new PrismaClient({ datasourceUrl: databaseUrl });
     try {
       await fixturePrisma.user.update({
         where: { id: foreignUser.id },
