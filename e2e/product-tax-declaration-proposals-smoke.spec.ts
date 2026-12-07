@@ -366,9 +366,14 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
   await expect(panel.getByText(/Versión 2 · Pendiente de revisión/)).toBeVisible();
   await expect(panel.getByText(/Versión 1 · Pendiente de revisión/)).toBeVisible();
   await expect(panel.getByText(/tarifa declarada 0\.0000%/)).toBeVisible();
-  const reviewForm = panel.getByText('Revisión de esta versión').locator('..');
-  await expect(reviewForm.getByRole('option', { name: 'Rechazar' })).toBeAttached();
-  await expect(reviewForm.getByRole('option', { name: 'Aprobar internamente' })).toHaveCount(0);
+  for (const version of [1, 2]) {
+    const reviewEntry = panel
+      .getByRole('listitem')
+      .filter({ hasText: `Versión ${version} · Pendiente de revisión` });
+    await expect(reviewEntry.getByLabel('Decisión')).toBeAttached();
+    await expect(reviewEntry.getByRole('option', { name: 'Rechazar' })).toBeAttached();
+    await expect(reviewEntry.getByRole('option', { name: 'Aprobar internamente' })).toHaveCount(0);
+  }
 
   const invalidProposalResponse = await page.evaluate(async (productId) => {
     const response = await fetch(
