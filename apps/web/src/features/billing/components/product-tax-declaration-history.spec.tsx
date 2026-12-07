@@ -41,6 +41,17 @@ describe('ProductTaxDeclarationHistory', () => {
     expect(html).toContain('tarifa declarada 0.0000%');
   });
 
+  it('renders the registration timestamp in a timezone-stable UTC format', () => {
+    const html = renderToStaticMarkup(
+      createElement(ProductTaxDeclarationHistory, {
+        declarations: [{ ...declaration, createdAt: '2026-12-04T02:00:00.000Z' }],
+      }),
+    );
+
+    expect(html).toContain('Registrada: 2026-12-04 02:00:00 UTC');
+    expect(html).toContain('dateTime="2026-12-04T02:00:00.000Z"');
+  });
+
   it('renders user-supplied references as escaped text, not executable markup', () => {
     const html = renderToStaticMarkup(
       createElement(ProductTaxDeclarationHistory, {
