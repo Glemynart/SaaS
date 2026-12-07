@@ -3361,7 +3361,16 @@ esto no certifica runtime Prisma. Docker Desktop no inició, por lo que siguen
 pendientes la migración y las pruebas PostgreSQL/RLS en una base desechable
 aislada. Los builds API/Web y la integración real no se declaran aprobados.
 
-La rama no se publicó ni abrió PR: aún requiere revisión final del diff y
-validación PostgreSQL/RLS. No se generó Preview ni deployment. El estado de
-Vercel sigue siendo el reportado por el propietario el 2026-12-06; costo del
-período no verificado.
+Se añadió una prueba PostgreSQL/RLS para aislamiento de lecturas y escrituras,
+rechazo de reasignación de tenant, rol sin LOGIN/SUPERUSER/BYPASSRLS y
+privilegios efectivos de `saas_ci_runtime` cuando el job lo provisiona. La
+prueba usa `SET LOCAL ROLE`; no demuestra autenticación independiente por
+contraseña. Pasa typecheck, ESLint y Prettier, pero no se ejecutó localmente
+porque Docker Desktop sigue sin iniciar. El CI de la PR la incluirá en la suite
+serializada de API y aplicará las migraciones en PostgreSQL 17 antes de correr
+los tests. Las 10 pruebas focalizadas de servicio/HTTP volvieron a pasar.
+
+La rama no se publicó ni abrió PR y el diff local fue revisado; aún falta la
+validación integrada PostgreSQL/RLS. No se generó Preview ni deployment. El
+estado de Vercel sigue siendo el reportado por el propietario el 2026-12-06;
+el costo observado del período no está verificado.
