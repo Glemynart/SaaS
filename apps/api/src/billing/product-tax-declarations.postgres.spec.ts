@@ -1165,6 +1165,90 @@ describeWithIsolatedRuntime(
       ).resolves.toBe(false);
     });
 
+    it('serializes concurrent delegation and revocation retries with one audit event each', async () => {
+      const delegationKey = randomUUID();
+      const delegationRequest = {
+        idempotencyKey: delegationKey,
+        granteeUserId: reviewerA,
+        sourceGrantId: rootGrantA,
+        capabilities: [TaxAuthorityCapability.CONSULT_PROPOSALS],
+        reason: 'Synthetic concurrent delegation retry',
+        validFrom: '2026-12-01',
+        validUntil: '2026-12-31',
+      };
+      const [delegation, delegationRetry] = await Promise.all([
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          delegations.delegate(adminA, delegationRequest),
+        ),
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          delegations.delegate(adminA, delegationRequest),
+        ),
+      ]);
+      expect(delegation.id).toBe(delegationRetry.id);
+      expect(
+        [delegation.idempotentReplay, delegationRetry.idempotentReplay].filter(
+          Boolean,
+        ),
+      ).toHaveLength(1);
+      await expect(
+        admin.taxCapabilityGrant.count({
+          where: { tenantId: tenantA, idempotencyKey: delegationKey },
+        }),
+      ).resolves.toBe(1);
+      await expect(
+        admin.auditLog.count({
+          where: {
+            tenantId: tenantA,
+            action: 'TAX_AUTHORITY_CAPABILITIES_DELEGATED',
+            entityId: delegation.id,
+          },
+        }),
+      ).resolves.toBe(1);
+
+      const revocationKey = randomUUID();
+      const revocationRequest = {
+        idempotencyKey: revocationKey,
+        reason: 'Synthetic concurrent revocation retry',
+      };
+      const [revocation, revocationRetry] = await Promise.all([
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          delegations.revokeDelegation(
+            adminA,
+            delegation.id,
+            revocationRequest,
+          ),
+        ),
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          delegations.revokeDelegation(
+            adminA,
+            delegation.id,
+            revocationRequest,
+          ),
+        ),
+      ]);
+      expect(revocation.grantId).toBe(delegation.id);
+      expect(revocationRetry.grantId).toBe(delegation.id);
+      expect(
+        [revocation.idempotentReplay, revocationRetry.idempotentReplay].filter(
+          Boolean,
+        ),
+      ).toHaveLength(1);
+      await expect(
+        admin.taxCapabilityGrantRevocation.count({
+          where: { tenantId: tenantA, idempotencyKey: revocationKey },
+        }),
+      ).resolves.toBe(1);
+      await expect(
+        admin.auditLog.count({
+          where: {
+            tenantId: tenantA,
+            action: 'TAX_AUTHORITY_DELEGATION_REVOKED',
+            entityId: delegation.id,
+          },
+        }),
+      ).resolves.toBe(1);
+    });
+
     it('rejects legacy and mismatched content hashes before recording an approval', async () => {
       const legacy = await admin.productTaxDeclaration.create({
         data: {

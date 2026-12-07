@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { TaxAuthorityCapability } from '@prisma/client';
+import { Prisma, TaxAuthorityCapability } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { CreateTaxCapabilityDelegationDto } from './dto/create-tax-capability-delegation.dto';
@@ -18,6 +18,20 @@ const nonDelegableCapabilities = new Set<TaxAuthorityCapability>([
 
 function asDay(value: string | Date): string {
   return value instanceof Date ? value.toISOString().slice(0, 10) : value;
+}
+
+async function lockIdempotencyKey(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  operation: 'DELEGATE' | 'REVOKE',
+  idempotencyKey: string,
+): Promise<void> {
+  await tx.$queryRaw`
+    SELECT pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtext(${tenantId}),
+      pg_catalog.hashtext(${`${operation}:${idempotencyKey}`})
+    )
+  `;
 }
 
 @Injectable()
@@ -170,6 +184,12 @@ export class TaxAuthorityDelegationService {
         );
       }
 
+      await lockIdempotencyKey(
+        tx,
+        context.tenantId,
+        'DELEGATE',
+        dto.idempotencyKey,
+      );
       const prior = await tx.taxCapabilityGrant.findFirst({
         where: {
           tenantId: context.tenantId,
@@ -273,6 +293,12 @@ export class TaxAuthorityDelegationService {
           'No tienes autoridad vigente para revocar esta delegación.',
         );
       }
+      await lockIdempotencyKey(
+        tx,
+        context.tenantId,
+        'REVOKE',
+        dto.idempotencyKey,
+      );
       const prior = await tx.taxCapabilityGrantRevocation.findFirst({
         where: {
           tenantId: context.tenantId,
