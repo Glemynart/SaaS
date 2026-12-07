@@ -162,6 +162,100 @@ function Assert-Case {
   $script:PassedCases++
 }
 
+function Invoke-WithSyntheticCredentialFile {
+  param([Parameter(Mandatory = $true)][scriptblock]$Action)
+
+  $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd(
+    [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+  )
+  $directoryName = 'codex-matias-dpapi-test-' + [Guid]::NewGuid().ToString('N')
+  $directoryPath = [IO.Path]::GetFullPath((Join-Path $tempRoot $directoryName))
+  $parentPath = [IO.Path]::GetDirectoryName($directoryPath).TrimEnd(
+    [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+  )
+  if (-not [String]::Equals($parentPath, $tempRoot, [StringComparison]::OrdinalIgnoreCase) -or
+      -not [IO.Path]::GetFileName($directoryPath).StartsWith('codex-matias-dpapi-test-')) {
+    throw 'Synthetic credential test path validation failed.'
+  }
+
+  [void][IO.Directory]::CreateDirectory($directoryPath)
+  try {
+    & $Action (Join-Path $directoryPath 'credential.txt')
+  }
+  finally {
+    if ([IO.Directory]::Exists($directoryPath)) {
+      $cleanupParent = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($directoryPath)).TrimEnd(
+        [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+      )
+      if ([String]::Equals($cleanupParent, $tempRoot, [StringComparison]::OrdinalIgnoreCase) -and
+          [IO.Path]::GetFileName($directoryPath).StartsWith('codex-matias-dpapi-test-')) {
+        Remove-Item -LiteralPath $directoryPath -Recurse -Force
+      }
+    }
+  }
+}
+
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+  Assert-Case 'PowerShell ConvertFrom-SecureString file round-trips under the current user' {
+    Invoke-WithSyntheticCredentialFile {
+      param($credentialPath)
+      $secureToken = ConvertTo-SecureString -String $script:TestToken -AsPlainText -Force
+      try {
+        $secureToken | ConvertFrom-SecureString | Set-Content -LiteralPath $credentialPath
+        $decodedToken = Read-MatiasCredentialFile -LiteralPath $credentialPath
+        try {
+          Assert-True ($decodedToken -ceq $script:TestToken) `
+            'PowerShell DPAPI textual credential did not round-trip.'
+        }
+        finally {
+          $decodedToken = $null
+        }
+      }
+      finally {
+        $secureToken.Dispose()
+      }
+    }
+  }
+}
+else {
+  Write-Output 'SKIP: Current-user DPAPI roundtrip requires Windows.'
+}
+
+Assert-Case 'empty encrypted credential file is rejected without disclosure' {
+  Invoke-WithSyntheticCredentialFile {
+    param($credentialPath)
+    [IO.File]::WriteAllText($credentialPath, '')
+    Assert-Throws -CaseName 'empty encrypted credential file' -Action {
+      Read-MatiasCredentialFile -LiteralPath $credentialPath
+    }
+  }
+}
+
+Assert-Case 'malformed encrypted credential file is rejected without disclosure' {
+  Invoke-WithSyntheticCredentialFile {
+    param($credentialPath)
+    [IO.File]::WriteAllText($credentialPath, $script:TestToken)
+    Assert-Throws -CaseName 'malformed encrypted credential file' -Action {
+      Read-MatiasCredentialFile -LiteralPath $credentialPath
+    }
+  }
+}
+
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+  Assert-Case 'incompatible protected payload fails closed without disclosure' {
+    Invoke-WithSyntheticCredentialFile {
+      param($credentialPath)
+      [IO.File]::WriteAllText($credentialPath, ('00' * 512))
+      Assert-Throws -CaseName 'incompatible protected payload' -Action {
+        Read-MatiasCredentialFile -LiteralPath $credentialPath
+      }
+    }
+  }
+}
+else {
+  Write-Output 'SKIP: Current-user DPAPI failure-path test requires Windows.'
+}
+
 Assert-Case 'valid response summary' {
   $summary = Invoke-SyntheticPreflight -Responses (New-SyntheticResponses)
   Assert-True ($summary.environment -eq 'sandbox') 'Unexpected environment summary.'

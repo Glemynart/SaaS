@@ -8,8 +8,6 @@ $apiRoot = [Uri]'https://sandbox-api.matias-api.com/api/ubl2.1/'
 $tokenPath = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) `
   'Dusema\Secrets\matias-sandbox-token.dpapi'
 $token = $null
-$encryptedBytes = $null
-$clearBytes = $null
 
 function New-MatiasSafeRequest {
   param(
@@ -259,6 +257,68 @@ function Get-SafeErrorMessage {
   return $Message
 }
 
+function Read-MatiasCredentialFile {
+  param([Parameter(Mandatory = $true)][string]$LiteralPath)
+
+  $encryptedText = $null
+  $cipherText = $null
+  $secureToken = $null
+  $tokenPointer = [IntPtr]::Zero
+  $plainToken = $null
+
+  try {
+    try {
+      # ConvertFrom-SecureString | Set-Content writes text, not a raw DPAPI blob.
+      # File.ReadAllText recognizes the UTF-8 and UTF-16 encodings used by the
+      # supported PowerShell versions without emitting the encrypted content.
+      $encryptedText = [IO.File]::ReadAllText($LiteralPath)
+    }
+    catch {
+      throw 'The encrypted MATIAS Sandbox token file is unavailable or unreadable.'
+    }
+
+    $cipherText = $encryptedText.TrimEnd([char[]]@([char]13, [char]10))
+    $lineEndingLength = $encryptedText.Length - $cipherText.Length
+    if ($lineEndingLength -gt 2 -or
+        [String]::IsNullOrWhiteSpace($cipherText) -or
+        $cipherText.Length -gt 65536 -or
+        ($cipherText.Length % 2) -ne 0 -or
+        $cipherText -notmatch '\A[0-9a-fA-F]+\z') {
+      throw 'The encrypted MATIAS Sandbox token file has an invalid format.'
+    }
+
+    try {
+      $secureToken = ConvertTo-SecureString -String $cipherText -ErrorAction Stop
+    }
+    catch {
+      throw 'The encrypted MATIAS Sandbox token cannot be decrypted for the current Windows user.'
+    }
+
+    if ($null -eq $secureToken -or $secureToken.Length -eq 0) {
+      throw 'The decrypted MATIAS Sandbox token is empty.'
+    }
+
+    $tokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
+    $plainToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tokenPointer)
+    if ([String]::IsNullOrWhiteSpace($plainToken)) {
+      throw 'The decrypted MATIAS Sandbox token is empty.'
+    }
+
+    return $plainToken.Trim()
+  }
+  finally {
+    if ($tokenPointer -ne [IntPtr]::Zero) {
+      [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tokenPointer)
+    }
+    if ($null -ne $secureToken) {
+      $secureToken.Dispose()
+    }
+    $plainToken = $null
+    $cipherText = $null
+    $encryptedText = $null
+  }
+}
+
 if ($LibraryOnly) {
   return
 }
@@ -300,19 +360,7 @@ try {
     }
   }
 
-  $encryptedBytes = [IO.File]::ReadAllBytes($tokenPath)
-  $clearBytes = [Security.Cryptography.ProtectedData]::Unprotect(
-    $encryptedBytes,
-    $null,
-    [Security.Cryptography.DataProtectionScope]::CurrentUser
-  )
-  $encoding = New-Object -TypeName System.Text.UTF8Encoding `
-    -ArgumentList $false, $true
-  $decodedToken = $encoding.GetString($clearBytes)
-  $token = $decodedToken.Trim()
-  if ([String]::IsNullOrWhiteSpace($token)) {
-    throw 'The decrypted MATIAS Sandbox token is empty.'
-  }
+  $token = Read-MatiasCredentialFile -LiteralPath $tokenPath
 
   $profile = Get-SafeJson -RelativePath 'profile' -Token $token
   $tokens = Get-SafeJson -RelativePath 'tokens' -Token $token
@@ -334,8 +382,5 @@ catch {
   exit 1
 }
 finally {
-  if ($null -ne $encryptedBytes) { [Array]::Clear($encryptedBytes, 0, $encryptedBytes.Length) }
-  if ($null -ne $clearBytes) { [Array]::Clear($clearBytes, 0, $clearBytes.Length) }
-  $decodedToken = $null
   $token = $null
 }
