@@ -67,23 +67,33 @@ const RATE_PATTERN = /^(?:0|[1-9]\d{0,2})(?:\.\d{1,2})?$/;
 
 /** Validates arithmetic and shape without making tax-law determinations. */
 export function validateElectronicInvoiceSnapshot(
-  snapshot: ElectronicInvoiceSnapshotV1,
+  snapshot: unknown,
 ): SnapshotValidationIssue[] {
   const issues: SnapshotValidationIssue[] = [];
+  if (!isRecord(snapshot)) {
+    return [{ path: 'snapshot', code: 'INVALID_FORMAT' }];
+  }
+
   if (snapshot.version !== 1) {
     issues.push({ path: 'version', code: 'INVALID_FORMAT' });
   }
   if (snapshot.currency !== 'COP') {
     issues.push({ path: 'currency', code: 'INVALID_FORMAT' });
   }
-  if (!isIsoDate(snapshot.issueDate)) {
+  if (
+    typeof snapshot.issueDate !== 'string' ||
+    !isIsoDate(snapshot.issueDate)
+  ) {
     issues.push({ path: 'issueDate', code: 'INVALID_FORMAT' });
   }
 
   validateParty(snapshot.issuer, 'issuer', issues);
   validateParty(snapshot.buyer, 'buyer', issues);
 
-  if (!snapshot.lines.length) {
+  const lines = snapshot.lines;
+  if (!Array.isArray(lines)) {
+    issues.push({ path: 'lines', code: 'INVALID_FORMAT' });
+  } else if (lines.length === 0) {
     issues.push({ path: 'lines', code: 'REQUIRED' });
   }
 
@@ -91,14 +101,15 @@ export function validateElectronicInvoiceSnapshot(
   let lineTaxes = 0n;
   let lineTotal = 0n;
 
-  snapshot.lines.forEach((line, index) => {
+  (Array.isArray(lines) ? lines : []).forEach((line, index) => {
     const path = `lines.${index}`;
-    if (!line.description.trim()) {
-      issues.push({ path: `${path}.description`, code: 'REQUIRED' });
+    if (!isRecord(line)) {
+      issues.push({ path, code: 'INVALID_FORMAT' });
+      return;
     }
-    if (!line.unit.trim()) {
-      issues.push({ path: `${path}.unit`, code: 'REQUIRED' });
-    }
+
+    validateRequiredString(line.description, `${path}.description`, issues);
+    validateRequiredString(line.unit, `${path}.unit`, issues);
 
     const quantity = parseQuantity(line.quantity);
     const unitPrice = parseMoney(line.unitPrice);
@@ -169,35 +180,54 @@ export function validateElectronicInvoiceSnapshot(
 }
 
 function validateParty(
-  party: ElectronicInvoicePartySnapshot,
+  party: unknown,
   path: string,
   issues: SnapshotValidationIssue[],
 ): void {
-  if (!party.legalName.trim()) {
-    issues.push({ path: `${path}.legalName`, code: 'REQUIRED' });
+  if (!isRecord(party)) {
+    issues.push({ path, code: 'INVALID_FORMAT' });
+    return;
   }
-  if (!party.documentType.trim()) {
-    issues.push({ path: `${path}.documentType`, code: 'REQUIRED' });
-  }
-  if (!party.documentNumber.trim()) {
-    issues.push({ path: `${path}.documentNumber`, code: 'REQUIRED' });
+
+  validateRequiredString(party.legalName, `${path}.legalName`, issues);
+  validateRequiredString(party.documentType, `${path}.documentType`, issues);
+  validateRequiredString(
+    party.documentNumber,
+    `${path}.documentNumber`,
+    issues,
+  );
+}
+
+function validateRequiredString(
+  value: unknown,
+  path: string,
+  issues: SnapshotValidationIssue[],
+): void {
+  if (typeof value !== 'string') {
+    issues.push({ path, code: 'INVALID_FORMAT' });
+  } else if (!value.trim()) {
+    issues.push({ path, code: 'REQUIRED' });
   }
 }
 
-function parseMoney(value: string): bigint | null {
-  if (!MONEY_PATTERN.test(value)) return null;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseMoney(value: unknown): bigint | null {
+  if (typeof value !== 'string' || !MONEY_PATTERN.test(value)) return null;
   const [whole, fraction = ''] = value.split('.');
   return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
 }
 
-function parseQuantity(value: string): bigint | null {
-  if (!QUANTITY_PATTERN.test(value)) return null;
+function parseQuantity(value: unknown): bigint | null {
+  if (typeof value !== 'string' || !QUANTITY_PATTERN.test(value)) return null;
   const [whole, fraction = ''] = value.split('.');
   return BigInt(whole) * 1_000n + BigInt(fraction.padEnd(3, '0'));
 }
 
-function parseRate(value: string): bigint | null {
-  if (!RATE_PATTERN.test(value)) return null;
+function parseRate(value: unknown): bigint | null {
+  if (typeof value !== 'string' || !RATE_PATTERN.test(value)) return null;
   const [whole, fraction = ''] = value.split('.');
   return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
 }
