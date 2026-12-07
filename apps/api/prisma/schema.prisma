@@ -184,6 +184,33 @@ enum ProductTaxReferenceSystem {
   OTHER
 }
 
+enum TaxAuthorityEvidenceKind {
+  AUTHORITY_DESIGNATION
+  TAX_APPLICABILITY
+  SELF_REVIEW_EXCEPTION
+  OFFICIAL_REFERENCE
+}
+
+enum TaxAuthorityCapability {
+  CONSULT_PROPOSALS
+  CREATE_PROPOSALS
+  REVIEW_PROPOSALS
+  APPROVE_PROPOSALS
+  REJECT_PROPOSALS
+  SUPERSEDE_DECISIONS
+  REVOKE_DECISIONS
+  MANAGE_DELEGATIONS
+  APPLY_TREATMENT
+  SELF_REVIEW_EXCEPTION
+}
+
+enum ProductTaxDecisionAction {
+  APPROVE
+  REJECT
+  REVOKE
+  SUPERSEDE
+}
+
 enum TipoDocIdentidad {
   CC
   CE
@@ -376,6 +403,11 @@ model Tenant {
   perfilesEmisorElectronico PerfilEmisorElectronico[]
   rangosNumeracionElectronica RangoNumeracionElectronica[]
   productServices    ProductService[]
+  taxAuthorityEvidence TaxAuthorityEvidence[]
+  taxAuthorityDesignations TaxAuthorityDesignation[]
+  taxCapabilityGrants TaxCapabilityGrant[]
+  productTaxDecisions ProductTaxDecision[]
+  fiscalTaxTreatmentSnapshots FiscalTaxTreatmentSnapshot[]
   invoices           Invoice[]
   facturasElectronicas FacturaElectronica[]
   contratos          Contrato[]
@@ -447,7 +479,16 @@ model User {
   employeeDisbursementsVerified        EmployeeDisbursement[]         @relation("EmployeeDisbursementVerifiedBy")
   employeeDisbursementsCancelled       EmployeeDisbursement[]         @relation("EmployeeDisbursementCancelledBy")
   employeeDisbursementReversalsCreated EmployeeDisbursementReversal[] @relation("EmployeeDisbursementReversalCreatedBy")
-  productTaxDeclarationsCreated       ProductTaxDeclaration[]         @relation("ProductTaxDeclarationActor")
+  productTaxDeclarationsCreated         ProductTaxDeclaration[]         @relation("ProductTaxDeclarationActor")
+  taxAuthorityEvidenceRecorded          TaxAuthorityEvidence[]           @relation("TaxEvidenceRecorder")
+  taxAuthorityDesignationsReceived      TaxAuthorityDesignation[]        @relation("TaxDesignationSubject")
+  taxAuthorityDesignationsVerified      TaxAuthorityDesignation[]        @relation("TaxDesignationVerifier")
+  taxAuthorityDesignationRevocations    TaxAuthorityDesignationRevocation[] @relation("TaxDesignationRevoker")
+  taxCapabilityGrantsReceived           TaxCapabilityGrant[]             @relation("TaxGrantGrantee")
+  taxCapabilityGrantsCreated            TaxCapabilityGrant[]             @relation("TaxGrantCreator")
+  taxCapabilityGrantRevocations         TaxCapabilityGrantRevocation[]   @relation("TaxGrantRevoker")
+  productTaxDecisionsCreated            ProductTaxDecision[]             @relation("TaxDecisionActor")
+  fiscalTaxTreatmentSnapshotsCaptured   FiscalTaxTreatmentSnapshot[]     @relation("TaxSnapshotCaptor")
 
   @@unique([tenantId, email]) // Un email es único por empresa, no globalmente
   @@unique([tenantId, id], map: "users_tenantId_id_key")
@@ -1879,6 +1920,9 @@ model ProductService {
   impuesto    Decimal @default(19) @db.Decimal(5, 2)
   activo      Boolean @default(true)
   taxDeclarations ProductTaxDeclaration[]
+  electronicInvoiceLines LineaFacturaElectronica[]
+  taxDecisions ProductTaxDecision[]
+  fiscalTaxTreatmentSnapshots FiscalTaxTreatmentSnapshot[]
 
   @@unique([id, tenantId], map: "product_services_id_tenant_key")
   @@index([tenantId])
@@ -1904,10 +1948,13 @@ model ProductTaxDeclaration {
   product    ProductService                  @relation(fields: [productServiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
   actor      User                            @relation("ProductTaxDeclarationActor", fields: [tenantId, actorId], references: [tenantId, id], onDelete: Restrict)
   components ProductTaxDeclarationComponent[]
+  decisions ProductTaxDecision[]
+  fiscalSnapshots FiscalTaxTreatmentSnapshot[]
 
   @@unique([tenantId, productServiceId, version], map: "product_tax_declarations_product_version_key")
   @@unique([tenantId, idempotencyKey], map: "product_tax_declarations_idempotency_key")
   @@unique([id, tenantId], map: "product_tax_declarations_id_tenant_key")
+  @@unique([id, tenantId, productServiceId, version, contentHash], map: "product_tax_declarations_snapshot_key")
   @@index([tenantId, productServiceId, createdAt])
   @@map("product_tax_declarations")
 }
@@ -1932,6 +1979,218 @@ model ProductTaxDeclarationComponent {
   @@unique([id, tenantId], map: "product_tax_declaration_components_id_tenant_key")
   @@index([tenantId, declarationId])
   @@map("product_tax_declaration_components")
+}
+
+// Evidence metadata points to private tenant storage. API responses must never
+// expose objectKey; this model is populated only by an approved evidence flow.
+model TaxAuthorityEvidence {
+  id               String                    @id @default(uuid())
+  createdAt        DateTime                  @default(now())
+  tenantId         String
+  kind             TaxAuthorityEvidenceKind
+  objectKey        String                    @db.VarChar(500)
+  sha256           String                    @db.Char(64)
+  sourceLabel      String                    @db.VarChar(160)
+  sourceReference  String?                   @db.VarChar(500)
+  recordedByUserId String
+
+  tenant       Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  recordedBy   User @relation("TaxEvidenceRecorder", fields: [tenantId, recordedByUserId], references: [tenantId, id], onDelete: Restrict)
+  designations TaxAuthorityDesignation[] @relation("TaxDesignationEvidence")
+  decisions    ProductTaxDecision[] @relation("TaxDecisionApplicabilityEvidence")
+  snapshots    FiscalTaxTreatmentSnapshot[] @relation("TaxSnapshotApplicabilityEvidence")
+  grants       TaxCapabilityGrant[] @relation("TaxGrantAuthorityEvidence")
+
+  @@unique([id, tenantId], map: "tax_authority_evidence_id_tenant_key")
+  @@unique([tenantId, objectKey], map: "tax_authority_evidence_object_key")
+  @@index([tenantId, kind, createdAt])
+  @@map("tax_authority_evidence")
+}
+
+// A designation records verified organizational authority separately from
+// the technical capabilities later granted to the designated identity.
+model TaxAuthorityDesignation {
+  id               String   @id @default(uuid())
+  createdAt        DateTime @default(now())
+  tenantId         String
+  subjectUserId    String
+  verifiedByUserId String
+  evidenceId       String
+  scope            Json
+  validFrom        DateTime @db.Date
+  validUntil       DateTime? @db.Date
+
+  tenant     Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  subject    User @relation("TaxDesignationSubject", fields: [tenantId, subjectUserId], references: [tenantId, id], onDelete: Restrict)
+  verifier   User @relation("TaxDesignationVerifier", fields: [tenantId, verifiedByUserId], references: [tenantId, id], onDelete: Restrict)
+  evidence   TaxAuthorityEvidence @relation("TaxDesignationEvidence", fields: [evidenceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  revocation TaxAuthorityDesignationRevocation?
+  grants     TaxCapabilityGrant[]
+
+  @@unique([id, tenantId], map: "tax_authority_designations_id_tenant_key")
+  @@index([tenantId, subjectUserId, validFrom, validUntil])
+  @@map("tax_authority_designations")
+}
+
+model TaxAuthorityDesignationRevocation {
+  id            String   @id @default(uuid())
+  createdAt     DateTime @default(now())
+  tenantId      String
+  designationId String
+  actorUserId   String
+  reason        String   @db.VarChar(500)
+
+  designation TaxAuthorityDesignation @relation(fields: [designationId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  actor       User @relation("TaxDesignationRevoker", fields: [tenantId, actorUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([designationId, tenantId], map: "tax_auth_design_rev_design_tenant_key")
+  @@unique([id, tenantId], map: "tax_auth_design_rev_id_tenant_key")
+  @@map("tax_authority_designation_revocations")
+}
+
+// A delegated grant is valid only while its source chain remains valid.
+// Subdelegation is intentionally not represented or enabled in this increment.
+model TaxCapabilityGrant {
+  id                  String   @id @default(uuid())
+  createdAt           DateTime @default(now())
+  tenantId            String
+  granteeUserId       String
+  createdByUserId     String
+  sourceDesignationId String?
+  parentGrantId       String?
+  authorityEvidenceId String?
+  reason              String   @db.VarChar(500)
+  idempotencyKey      String   @db.VarChar(36)
+  validFrom           DateTime @db.Date
+  validUntil          DateTime? @db.Date
+
+  tenant            Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  grantee           User @relation("TaxGrantGrantee", fields: [tenantId, granteeUserId], references: [tenantId, id], onDelete: Restrict)
+  createdBy         User @relation("TaxGrantCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  sourceDesignation TaxAuthorityDesignation? @relation(fields: [sourceDesignationId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  parent            TaxCapabilityGrant? @relation("TaxGrantDelegation", fields: [parentGrantId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  children          TaxCapabilityGrant[] @relation("TaxGrantDelegation")
+  authorityEvidence TaxAuthorityEvidence? @relation("TaxGrantAuthorityEvidence", fields: [authorityEvidenceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  capabilities      TaxCapabilityGrantCapability[]
+  revocation        TaxCapabilityGrantRevocation?
+  decisions         ProductTaxDecision[] @relation("TaxDecisionAuthorityGrant")
+  selfReviewDecisions ProductTaxDecision[] @relation("TaxDecisionSelfReviewGrant")
+  appliedSnapshots  FiscalTaxTreatmentSnapshot[] @relation("TaxSnapshotApplicationGrant")
+
+  @@unique([id, tenantId], map: "tax_capability_grants_id_tenant_key")
+  @@unique([tenantId, idempotencyKey], map: "tax_capability_grants_idempotency_key")
+  @@index([tenantId, granteeUserId, validFrom, validUntil])
+  @@index([tenantId, parentGrantId])
+  @@map("tax_capability_grants")
+}
+
+model TaxCapabilityGrantCapability {
+  tenantId   String
+  grantId    String
+  capability TaxAuthorityCapability
+
+  grant TaxCapabilityGrant @relation(fields: [grantId, tenantId], references: [id, tenantId], onDelete: Restrict)
+
+  @@id([tenantId, grantId, capability])
+  @@map("tax_capability_grant_capabilities")
+}
+
+model TaxCapabilityGrantRevocation {
+  id          String   @id @default(uuid())
+  createdAt   DateTime @default(now())
+  tenantId    String
+  grantId     String
+  actorUserId String
+  reason      String   @db.VarChar(500)
+  idempotencyKey String @db.VarChar(36)
+
+  grant TaxCapabilityGrant @relation(fields: [grantId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  actor User @relation("TaxGrantRevoker", fields: [tenantId, actorUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([grantId, tenantId], map: "tax_grant_rev_grant_tenant_key")
+  @@unique([id, tenantId], map: "tax_grant_rev_id_tenant_key")
+  @@unique([tenantId, idempotencyKey], map: "tax_grant_rev_idempotency_key")
+  @@map("tax_capability_grant_revocations")
+}
+
+model ProductTaxDecision {
+  id                         String   @id @default(uuid())
+  createdAt                  DateTime @default(now())
+  tenantId                   String
+  productServiceId           String
+  declarationId              String
+  declarationVersion         Int
+  declarationHash            String   @db.Char(64)
+  sequence                   Int
+  action                     ProductTaxDecisionAction
+  actorUserId                String
+  authorityGrantId           String
+  selfReviewExceptionGrantId String?
+  applicabilityEvidenceId    String?
+  relatedDecisionId          String?
+  replacementDecisionId      String?
+  reason                     String   @db.VarChar(500)
+  idempotencyKey             String   @db.VarChar(36)
+  validFrom                  DateTime? @db.Date
+  validUntil                 DateTime? @db.Date
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product ProductService @relation(fields: [productServiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  declaration ProductTaxDeclaration @relation(fields: [declarationId, tenantId, productServiceId, declarationVersion, declarationHash], references: [id, tenantId, productServiceId, version, contentHash], onDelete: Restrict, map: "product_tax_decisions_declaration_snapshot_fkey")
+  actor User @relation("TaxDecisionActor", fields: [tenantId, actorUserId], references: [tenantId, id], onDelete: Restrict)
+  authorityGrant TaxCapabilityGrant @relation("TaxDecisionAuthorityGrant", fields: [authorityGrantId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  selfReviewExceptionGrant TaxCapabilityGrant? @relation("TaxDecisionSelfReviewGrant", fields: [selfReviewExceptionGrantId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  applicabilityEvidence TaxAuthorityEvidence? @relation("TaxDecisionApplicabilityEvidence", fields: [applicabilityEvidenceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  relatedDecision ProductTaxDecision? @relation("TaxDecisionRelated", fields: [relatedDecisionId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  relatedBy ProductTaxDecision[] @relation("TaxDecisionRelated")
+  replacementDecision ProductTaxDecision? @relation("TaxDecisionReplacement", fields: [replacementDecisionId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  replaces ProductTaxDecision[] @relation("TaxDecisionReplacement")
+  snapshots FiscalTaxTreatmentSnapshot[]
+
+  @@unique([id, tenantId], map: "product_tax_decisions_id_tenant_key")
+  @@unique([id, tenantId, productServiceId, declarationId, declarationVersion, declarationHash], map: "product_tax_decisions_snapshot_key")
+  @@unique([tenantId, declarationId, sequence], map: "product_tax_decisions_sequence_key")
+  @@unique([tenantId, declarationId, idempotencyKey], map: "product_tax_decisions_idempotency_key")
+  @@index([tenantId, productServiceId, createdAt])
+  @@map("product_tax_decisions")
+}
+
+// Snapshots are attached to a draft electronic invoice line only. They retain
+// a frozen approved decision without changing Billing amounts or history.
+model FiscalTaxTreatmentSnapshot {
+  id                      String   @id @default(uuid())
+  createdAt               DateTime @default(now())
+  tenantId                String
+  electronicInvoiceLineId String
+  productServiceId        String
+  declarationId           String
+  declarationVersion      Int
+  declarationHash         String   @db.Char(64)
+  decisionId              String
+  applicationGrantId      String
+  applicabilityEvidenceId String
+  capturedByUserId        String
+  applicableOn            DateTime @db.Date
+  subtotalSnapshot        Decimal  @db.Decimal(14, 2)
+  taxRateSnapshot         Decimal? @db.Decimal(5, 2)
+  taxAmountSnapshot       Decimal  @db.Decimal(14, 2)
+  componentsSnapshot      Json
+  snapshotHash            String   @db.Char(64)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  line LineaFacturaElectronica @relation(fields: [electronicInvoiceLineId, tenantId, productServiceId], references: [id, tenantId, productServiceId], onDelete: Restrict, map: "fiscal_tax_treatment_snapshots_line_product_tenant_fkey")
+  product ProductService @relation(fields: [productServiceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  declaration ProductTaxDeclaration @relation(fields: [declarationId, tenantId, productServiceId, declarationVersion, declarationHash], references: [id, tenantId, productServiceId, version, contentHash], onDelete: Restrict, map: "fiscal_tax_treatment_snapshots_declaration_fkey")
+  decision ProductTaxDecision @relation(fields: [decisionId, tenantId, productServiceId, declarationId, declarationVersion, declarationHash], references: [id, tenantId, productServiceId, declarationId, declarationVersion, declarationHash], onDelete: Restrict, map: "fiscal_tax_treatment_snapshots_decision_fkey")
+  applicationGrant TaxCapabilityGrant @relation("TaxSnapshotApplicationGrant", fields: [applicationGrantId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  applicabilityEvidence TaxAuthorityEvidence @relation("TaxSnapshotApplicabilityEvidence", fields: [applicabilityEvidenceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  capturedBy User @relation("TaxSnapshotCaptor", fields: [tenantId, capturedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, electronicInvoiceLineId], map: "fiscal_tax_treatment_snapshots_line_key")
+  @@unique([electronicInvoiceLineId, tenantId, productServiceId], map: "fiscal_tax_treatment_snapshots_line_product_key")
+  @@unique([id, tenantId], map: "fiscal_tax_treatment_snapshots_id_tenant_key")
+  @@index([tenantId, productServiceId, applicableOn])
+  @@map("fiscal_tax_treatment_snapshots")
 }
 
 // =============================================================================
@@ -2048,6 +2307,8 @@ model LineaFacturaElectronica {
   tenantId             String
   facturaElectronicaId String
   facturaElectronica   FacturaElectronica @relation(fields: [facturaElectronicaId, tenantId], references: [id, tenantId], onDelete: Cascade, map: "lineas_fe_invoice_tenant_fkey")
+  productServiceId     String?
+  productService       ProductService? @relation(fields: [productServiceId, tenantId], references: [id, tenantId], onDelete: Restrict, map: "lineas_fe_product_tenant_fkey")
 
   productoSnapshot  Json?
   descripcion       String   @db.VarChar(500)
@@ -2059,7 +2320,9 @@ model LineaFacturaElectronica {
   subtotal          Decimal  @db.Decimal(14, 2)
   impuestos         Decimal  @db.Decimal(14, 2)
   total             Decimal  @db.Decimal(14, 2)
+  taxTreatmentSnapshot FiscalTaxTreatmentSnapshot?
 
+  @@unique([id, tenantId, productServiceId], map: "lineas_fe_id_tenant_product_key")
   @@index([tenantId, facturaElectronicaId], map: "lineas_fe_tenant_invoice_idx")
   @@map("lineas_facturas_electronicas")
 }

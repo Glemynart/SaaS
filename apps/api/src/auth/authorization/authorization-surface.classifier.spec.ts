@@ -23,7 +23,7 @@ describe('AuthorizationSurfaceClassifier', () => {
   it('classifies the complete current HTTP surface without ambiguity', () => {
     const operations = classifier.classifyModuleGraph(AppModule);
 
-    expect(operations).toHaveLength(235);
+    expect(operations).toHaveLength(244);
     expect(new Set(operations.map(({ operationId }) => operationId)).size).toBe(
       operations.length,
     );
@@ -146,18 +146,82 @@ describe('AuthorizationSurfaceClassifier', () => {
       });
     }
 
-    for (const [operationId, requestMethod] of [
-      ['ProductTaxDeclarationController.list', 'GET'],
-      ['ProductTaxDeclarationController.create', 'POST'],
-    ] as const) {
-      expect(
-        operations.find((operation) => operation.operationId === operationId),
-      ).toMatchObject({
-        requestMethod,
+    for (const expected of [
+      {
+        operationId: 'ProductTaxDeclarationController.list',
+        requestMethod: 'GET',
         controllerPath: 'billing/products/:productServiceId/tax-declarations',
         operationPath: '/',
-        policy: AuthorizationPolicyKind.RBAC,
-        roles: [UserRole.ADMIN],
+      },
+      {
+        operationId: 'ProductTaxDeclarationController.create',
+        requestMethod: 'POST',
+        controllerPath: 'billing/products/:productServiceId/tax-declarations',
+        operationPath: '/',
+      },
+      {
+        operationId: 'ProductTaxDeclarationController.access',
+        requestMethod: 'GET',
+        controllerPath: 'billing/products/:productServiceId/tax-declarations',
+        operationPath: 'access',
+      },
+      {
+        operationId: 'ProductTaxDeclarationController.decide',
+        requestMethod: 'POST',
+        controllerPath: 'billing/products/:productServiceId/tax-declarations',
+        operationPath: ':declarationId/decisions',
+      },
+      {
+        operationId: 'ProductTaxDeclarationController.revoke',
+        requestMethod: 'POST',
+        controllerPath: 'billing/products/:productServiceId/tax-declarations',
+        operationPath: ':declarationId/decisions/:decisionId/revoke',
+      },
+      {
+        operationId: 'ProductTaxDeclarationController.supersede',
+        requestMethod: 'POST',
+        controllerPath: 'billing/products/:productServiceId/tax-declarations',
+        operationPath: ':declarationId/decisions/:decisionId/supersede',
+      },
+      {
+        operationId: 'TaxAuthorityController.myCapabilities',
+        requestMethod: 'GET',
+        controllerPath: 'billing/tax-authority',
+        operationPath: 'capabilities',
+      },
+      {
+        operationId: 'TaxAuthorityController.listApplicabilityEvidence',
+        requestMethod: 'GET',
+        controllerPath: 'billing/tax-authority',
+        operationPath: 'applicability-evidence',
+      },
+      {
+        operationId: 'TaxAuthorityController.delegate',
+        requestMethod: 'POST',
+        controllerPath: 'billing/tax-authority',
+        operationPath: 'delegations',
+      },
+      {
+        operationId: 'TaxAuthorityController.revokeDelegation',
+        requestMethod: 'POST',
+        controllerPath: 'billing/tax-authority',
+        operationPath: 'delegations/:grantId/revoke',
+      },
+      {
+        operationId: 'FiscalTaxTreatmentController.apply',
+        requestMethod: 'POST',
+        controllerPath: 'electronic-invoicing/lines',
+        operationPath: ':lineId/tax-treatment-snapshot',
+      },
+    ]) {
+      expect(
+        operations.find(
+          (operation) => operation.operationId === expected.operationId,
+        ),
+      ).toMatchObject({
+        ...expected,
+        policy: AuthorizationPolicyKind.AUTHENTICATED,
+        roles: [],
         requiresAuthentication: true,
         requiresActiveTenant: true,
         status: AuthorizationClassificationStatus.CLASSIFIED,
@@ -251,12 +315,12 @@ describe('AuthorizationSurfaceClassifier', () => {
 
     expect(countBy(operations, 'policy')).toEqual({
       [AuthorizationPolicyKind.UNAUTHENTICATED]: 12,
-      [AuthorizationPolicyKind.AUTHENTICATED]: 66,
-      [AuthorizationPolicyKind.RBAC]: 157,
+      [AuthorizationPolicyKind.AUTHENTICATED]: 77,
+      [AuthorizationPolicyKind.RBAC]: 155,
     });
     expect(countBy(operations, 'source')).toEqual({
-      [AuthorizationClassificationSource.EXPLICIT]: 78,
-      [AuthorizationClassificationSource.EXISTING_RBAC]: 157,
+      [AuthorizationClassificationSource.EXPLICIT]: 89,
+      [AuthorizationClassificationSource.EXISTING_RBAC]: 155,
     });
     expect(
       operations.filter(

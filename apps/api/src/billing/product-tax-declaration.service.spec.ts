@@ -51,9 +51,14 @@ describe('ProductTaxDeclarationService', () => {
     ),
   };
   const audit = { log: jest.fn() };
+  const capabilities = {
+    require: jest.fn().mockResolvedValue('authority-grant-a'),
+    has: jest.fn().mockResolvedValue(false),
+  };
   const service = new ProductTaxDeclarationService(
     tenantPrisma as unknown as TenantPrismaService,
     audit as unknown as AuditService,
+    capabilities as never,
   );
 
   const dto: CreateProductTaxDeclarationDto = {
@@ -110,6 +115,8 @@ describe('ProductTaxDeclarationService', () => {
     tx.productTaxDeclaration.findFirst.mockResolvedValue(null);
     tx.productTaxDeclaration.create.mockResolvedValue(storedDeclaration());
     audit.log.mockResolvedValue({ id: 'event-a' });
+    capabilities.require.mockResolvedValue('authority-grant-a');
+    capabilities.has.mockResolvedValue(false);
     tenantPrisma.execute.mockImplementation((work) => work(tx, tenantContext));
   });
 
@@ -295,15 +302,14 @@ describe('ProductTaxDeclarationService', () => {
     expect(tx.productTaxDeclaration.create).not.toHaveBeenCalled();
   });
 
-  it('rejects a non-admin even when invoked outside the controller', async () => {
-    tenantPrisma.execute.mockImplementationOnce((work) =>
-      work(tx, { ...tenantContext, rol: UserRole.OPERADOR }),
-    );
+  it('does not treat ADMIN as tenant-scoped tax authority', async () => {
+    capabilities.require.mockRejectedValueOnce(new ForbiddenException());
 
     await expect(
       service.create('admin-a', 'product-a', dto),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.productTaxDeclaration.create).not.toHaveBeenCalled();
   });
 
   it('does not resolve a product from another tenant', async () => {
@@ -350,7 +356,10 @@ describe('ProductTaxDeclarationService', () => {
     expect(tx.productTaxDeclaration.findMany).toHaveBeenCalledWith({
       where: { tenantId: 'tenant-a', productServiceId: 'product-a' },
       orderBy: [{ version: 'desc' }],
-      include: { components: { orderBy: { position: 'asc' } } },
+      include: {
+        components: { orderBy: { position: 'asc' } },
+        decisions: { orderBy: { sequence: 'asc' } },
+      },
     });
     expect(result).toHaveLength(1);
     expect(result[0]).not.toHaveProperty('tenantId');

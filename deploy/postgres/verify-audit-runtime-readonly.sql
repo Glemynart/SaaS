@@ -92,6 +92,15 @@ SELECT relation.relowner::regrole::text AS table_owner,
 FROM pg_catalog.pg_class AS relation
 WHERE relation.oid = pg_catalog.to_regclass('public.audit_logs');
 
+SELECT pg_catalog.has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS snapshot_table_select,
+       pg_catalog.has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'INSERT') AS snapshot_table_insert,
+       pg_catalog.has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'UPDATE') AS snapshot_table_update,
+       pg_catalog.has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'DELETE') AS snapshot_table_delete,
+       pg_catalog.has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'TRUNCATE') AS snapshot_table_truncate,
+       pg_catalog.has_any_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS snapshot_column_select,
+       pg_catalog.has_function_privilege(current_user, 'audit_private.find_fiscal_treatment_snapshot(text,text,text)', 'EXECUTE') AS can_resolve_authorized_snapshot,
+       pg_catalog.has_function_privilege(current_user, 'audit_private.protect_fiscal_snapshotted_invoice_line()', 'EXECUTE') AS can_invoke_line_guard;
+
 SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check
 FROM pg_catalog.pg_policies
 WHERE schemaname = 'public' AND tablename = 'audit_logs'
@@ -123,8 +132,10 @@ DO $$
 DECLARE
   runtime_role pg_catalog.pg_roles%ROWTYPE;
   audit_table pg_catalog.pg_class%ROWTYPE;
+  snapshot_table pg_catalog.pg_class%ROWTYPE;
   migration_table pg_catalog.pg_class%ROWTYPE;
   function_owner pg_catalog.pg_roles%ROWTYPE;
+  fiscal_function_owner pg_catalog.pg_roles%ROWTYPE;
   audit_table_owner oid;
 BEGIN
   SELECT * INTO runtime_role
@@ -148,6 +159,9 @@ BEGIN
       AND pg_catalog.pg_has_role(runtime_role.oid, candidate.oid, 'MEMBER')
   ) THEN
     RAISE EXCEPTION 'Runtime role belongs to or can assume another role';
+  END IF;
+  IF pg_catalog.has_database_privilege(runtime_role.oid, current_database(), 'TEMP') THEN
+    RAISE EXCEPTION 'Runtime role can create temporary tables in the application database';
   END IF;
 
   SELECT * INTO audit_table
@@ -180,6 +194,123 @@ BEGIN
      OR pg_catalog.pg_has_role(runtime_role.oid, function_owner.oid, 'MEMBER')
      OR pg_catalog.pg_has_role(runtime_role.oid, function_owner.oid, 'SET') THEN
     RAISE EXCEPTION 'AuditLog function owner or its memberships are unsafe';
+  END IF;
+
+  SELECT * INTO snapshot_table
+  FROM pg_catalog.pg_class
+  WHERE oid = pg_catalog.to_regclass('public.fiscal_tax_treatment_snapshots');
+  IF NOT FOUND OR NOT snapshot_table.relrowsecurity OR NOT snapshot_table.relforcerowsecurity THEN
+    RAISE EXCEPTION 'Fiscal snapshot RLS is missing or not forced';
+  END IF;
+  IF snapshot_table.relowner = runtime_role.oid
+     OR pg_catalog.pg_has_role(runtime_role.oid, snapshot_table.relowner, 'MEMBER') THEN
+    RAISE EXCEPTION 'Runtime role owns or can assume the fiscal snapshot table owner';
+  END IF;
+
+  SELECT * INTO fiscal_function_owner
+  FROM pg_catalog.pg_roles
+  WHERE rolname = 'saas_fiscal_snapshot_function_owner';
+  IF NOT FOUND
+     OR fiscal_function_owner.rolcanlogin
+     OR fiscal_function_owner.rolsuper
+     OR fiscal_function_owner.rolcreatedb
+     OR fiscal_function_owner.rolcreaterole
+     OR fiscal_function_owner.rolinherit
+     OR fiscal_function_owner.rolreplication
+     OR fiscal_function_owner.rolbypassrls
+     OR EXISTS (
+       SELECT 1 FROM pg_catalog.pg_auth_members
+       WHERE roleid = fiscal_function_owner.oid OR member = fiscal_function_owner.oid
+     )
+     OR pg_catalog.pg_has_role(runtime_role.oid, fiscal_function_owner.oid, 'MEMBER')
+     OR pg_catalog.pg_has_role(runtime_role.oid, fiscal_function_owner.oid, 'SET') THEN
+    RAISE EXCEPTION 'Fiscal snapshot function owner or its memberships are unsafe';
+  END IF;
+  IF pg_catalog.has_table_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'SELECT')
+     OR NOT pg_catalog.has_column_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'id', 'SELECT')
+     OR NOT pg_catalog.has_column_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'snapshotHash', 'SELECT')
+     OR NOT pg_catalog.has_column_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'tenantId', 'SELECT')
+     OR NOT pg_catalog.has_column_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'electronicInvoiceLineId', 'SELECT')
+     OR EXISTS (
+       SELECT 1 FROM pg_catalog.pg_attribute AS attribute
+       WHERE attribute.attrelid = snapshot_table.oid
+         AND attribute.attnum > 0
+         AND NOT attribute.attisdropped
+         AND attribute.attname NOT IN ('id', 'snapshotHash', 'tenantId', 'electronicInvoiceLineId')
+         AND pg_catalog.has_column_privilege(fiscal_function_owner.oid, snapshot_table.oid, attribute.attnum, 'SELECT')
+     )
+     OR pg_catalog.has_table_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'INSERT')
+     OR pg_catalog.has_table_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'UPDATE')
+     OR pg_catalog.has_table_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'DELETE')
+     OR pg_catalog.has_table_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'TRUNCATE')
+     OR pg_catalog.has_table_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'REFERENCES')
+     OR pg_catalog.has_table_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'TRIGGER')
+     OR (current_setting('server_version_num')::integer >= 170000
+       AND pg_catalog.has_table_privilege(fiscal_function_owner.oid, snapshot_table.oid, 'MAINTAIN')) THEN
+    RAISE EXCEPTION 'Fiscal snapshot function owner has excessive snapshot-table privileges';
+  END IF;
+
+  IF pg_catalog.has_table_privilege(runtime_role.oid, snapshot_table.oid, 'SELECT')
+     OR pg_catalog.has_any_column_privilege(runtime_role.oid, snapshot_table.oid, 'SELECT')
+     OR NOT pg_catalog.has_table_privilege(runtime_role.oid, snapshot_table.oid, 'INSERT')
+     OR pg_catalog.has_table_privilege(runtime_role.oid, snapshot_table.oid, 'UPDATE')
+     OR pg_catalog.has_table_privilege(runtime_role.oid, snapshot_table.oid, 'DELETE')
+     OR pg_catalog.has_table_privilege(runtime_role.oid, snapshot_table.oid, 'TRUNCATE')
+     OR pg_catalog.has_table_privilege(runtime_role.oid, snapshot_table.oid, 'REFERENCES')
+     OR pg_catalog.has_table_privilege(runtime_role.oid, snapshot_table.oid, 'TRIGGER')
+     OR (current_setting('server_version_num')::integer >= 170000
+       AND pg_catalog.has_table_privilege(runtime_role.oid, snapshot_table.oid, 'MAINTAIN'))
+     OR pg_catalog.has_function_privilege(runtime_role.oid, 'audit_private.protect_fiscal_snapshotted_invoice_line()', 'EXECUTE')
+     OR NOT pg_catalog.has_function_privilege(runtime_role.oid, 'audit_private.find_fiscal_treatment_snapshot(text,text,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'Runtime role has direct snapshot visibility or unsafe fiscal snapshot privileges';
+  END IF;
+
+  IF NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_policies
+       WHERE schemaname = 'public'
+         AND tablename = 'fiscal_tax_treatment_snapshots'
+         AND cmd = 'INSERT'
+         AND COALESCE(with_check, '') LIKE '%audit_private.current_tenant_id%'
+         AND COALESCE(with_check, '') LIKE '%audit_private.current_actor_id%'
+         AND COALESCE(with_check, '') LIKE '%tax_actor_has_capability%'
+     )
+     OR NOT EXISTS (
+       SELECT 1 FROM pg_catalog.pg_policies
+       WHERE schemaname = 'public'
+         AND tablename = 'fiscal_tax_treatment_snapshots'
+         AND cmd = 'SELECT'
+         AND roles @> ARRAY['saas_fiscal_snapshot_function_owner']::NAME[]
+     )
+     OR EXISTS (
+       SELECT 1 FROM pg_catalog.pg_policies
+       WHERE schemaname = 'public'
+         AND tablename = 'fiscal_tax_treatment_snapshots'
+         AND cmd = 'SELECT'
+         AND (roles @> ARRAY['public']::NAME[] OR roles @> ARRAY[current_user::NAME]::NAME[])
+     ) THEN
+    RAISE EXCEPTION 'Fiscal snapshot RLS policies are missing or grant runtime visibility';
+  END IF;
+
+  IF EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc AS fn
+       JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = fn.pronamespace
+       WHERE namespace.nspname = 'audit_private'
+         AND fn.proname IN ('protect_fiscal_snapshotted_invoice_line', 'find_fiscal_treatment_snapshot')
+         AND (fn.proowner <> fiscal_function_owner.oid
+           OR NOT fn.prosecdef
+           OR fn.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']::TEXT[]
+           OR EXISTS (
+             SELECT 1 FROM pg_catalog.aclexplode(
+               COALESCE(fn.proacl, pg_catalog.acldefault('f', fn.proowner))
+             ) AS acl
+             WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+           ))
+     )
+     OR (SELECT count(*) FROM pg_catalog.pg_proc AS fn
+         JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = fn.pronamespace
+         WHERE namespace.nspname = 'audit_private'
+           AND fn.proname IN ('protect_fiscal_snapshotted_invoice_line', 'find_fiscal_treatment_snapshot')) <> 2 THEN
+    RAISE EXCEPTION 'Fiscal snapshot SECURITY DEFINER functions or ACLs are unsafe';
   END IF;
 
   IF pg_catalog.has_table_privilege(runtime_role.oid, audit_table.oid, 'SELECT')
@@ -277,7 +408,7 @@ BEGIN
     RAISE EXCEPTION 'Runtime role has MAINTAIN on Prisma migration history';
   END IF;
 
-  RAISE NOTICE 'PASS: runtime identity and AuditLog privileges satisfy the read-only checks';
+  RAISE NOTICE 'PASS: runtime identity, AuditLog, and fiscal snapshot privileges satisfy the read-only checks';
 END;
 $$;
 

@@ -3,8 +3,11 @@ import {
   InvoiceStatus,
   Prisma,
   PrismaClient,
+  ProductTaxDecisionAction,
   ProductTaxDeclarationComponentKind,
   ProductTaxReferenceSystem,
+  TaxAuthorityCapability,
+  TaxAuthorityEvidenceKind,
   UserRole,
 } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
@@ -14,19 +17,28 @@ import { TenantContextBoundary } from '../tenant-context/tenant-context.boundary
 import { TenantContextService } from '../tenant-context/tenant-context.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { CreateProductTaxDeclarationDto } from './dto/create-product-tax-declaration.dto';
+import { ProductTaxReviewService } from './product-tax-review.service';
 import { ProductTaxDeclarationService } from './product-tax-declaration.service';
+import { TaxAuthorityCapabilityService } from './tax-authority-capability.service';
+import { TaxAuthorityDelegationService } from './tax-authority-delegation.service';
+import { FiscalTaxTreatmentService } from '../electronic-invoicing/fiscal-tax-treatment.service';
+import { ApplyFiscalTaxTreatmentDto } from '../electronic-invoicing/dto/apply-fiscal-tax-treatment.dto';
 
 const suffix = randomUUID().replaceAll('-', '');
 const tenantA = `tax-proposal-a-${suffix}`;
 const tenantB = `tax-proposal-b-${suffix}`;
 const adminA = `tax-proposal-admin-a-${suffix}`;
 const operatorA = `tax-proposal-operator-a-${suffix}`;
+const reviewerA = `tax-proposal-reviewer-a-${suffix}`;
 const adminB = `tax-proposal-admin-b-${suffix}`;
 const productA = `tax-proposal-product-a-${suffix}`;
 const productB = `tax-proposal-product-b-${suffix}`;
 const versionRaceProduct = `tax-proposal-version-race-${suffix}`;
 const idempotencyRaceProduct = `tax-proposal-idempotency-race-${suffix}`;
 const auditFailureProduct = `tax-proposal-audit-failure-${suffix}`;
+const authorSelfReviewProduct = `tax-proposal-self-review-${suffix}`;
+const legacyHashProduct = `tax-proposal-legacy-hash-${suffix}`;
+const tamperedHashProduct = `tax-proposal-tampered-hash-${suffix}`;
 const customerA = `tax-proposal-customer-${suffix}`;
 const invoiceA = `tax-proposal-invoice-${suffix}`;
 const runtimeRole = process.env.H2_RUNTIME_ROLE ?? 'saas_ci_runtime';
@@ -34,6 +46,15 @@ const adminUrl = process.env.H2_ADMIN_DATABASE_URL;
 const hasIsolatedRuntimeConfig = Boolean(
   adminUrl && process.env.H2_RUNTIME_ROLE,
 );
+const hasPartialRuntimeConfig = Boolean(
+  adminUrl !== undefined || process.env.H2_RUNTIME_ROLE !== undefined,
+);
+
+if (hasPartialRuntimeConfig && !hasIsolatedRuntimeConfig) {
+  throw new Error(
+    'PostgreSQL authority tests require both H2_ADMIN_DATABASE_URL and H2_RUNTIME_ROLE.',
+  );
+}
 
 if (hasIsolatedRuntimeConfig) {
   assertDisposableDatabaseUrl(process.env.DATABASE_URL, 'DATABASE_URL');
@@ -50,7 +71,29 @@ const tenantPrisma = new TenantPrismaService(
   new TenantContextBoundary(tenantContext),
 );
 const audit = new AuditService(runtime, tenantPrisma, tenantContext);
-const service = new ProductTaxDeclarationService(tenantPrisma, audit);
+const capabilities = new TaxAuthorityCapabilityService();
+const service = new ProductTaxDeclarationService(
+  tenantPrisma,
+  audit,
+  capabilities,
+);
+const review = new ProductTaxReviewService(tenantPrisma, capabilities, audit);
+const delegations = new TaxAuthorityDelegationService(
+  tenantPrisma,
+  capabilities,
+  audit,
+);
+const fiscalTreatments = new FiscalTaxTreatmentService(
+  tenantPrisma,
+  capabilities,
+  audit,
+);
+let rootGrantA: string;
+let reviewerGrantA: string;
+let applicabilityEvidenceId: string;
+let designationA: string;
+let electronicInvoiceA: string;
+let electronicInvoiceLineA: string;
 
 function tenantData(id: string, nit: string) {
   return {
@@ -165,6 +208,7 @@ describeWithIsolatedRuntime(
         data: [
           userData(adminA, tenantA, UserRole.ADMIN),
           userData(operatorA, tenantA, UserRole.OPERADOR),
+          userData(reviewerA, tenantA, UserRole.OPERADOR),
           userData(adminB, tenantB, UserRole.ADMIN),
         ],
       });
@@ -183,6 +227,21 @@ describeWithIsolatedRuntime(
             'Producto carrera idempotente',
           ),
           productData(auditFailureProduct, tenantA, 'Producto para rollback'),
+          productData(
+            authorSelfReviewProduct,
+            tenantA,
+            'Producto para auto-revisión',
+          ),
+          productData(
+            legacyHashProduct,
+            tenantA,
+            'Proposal legacy hash fixture',
+          ),
+          productData(
+            tamperedHashProduct,
+            tenantA,
+            'Proposal altered hash fixture',
+          ),
         ],
       });
       await admin.customer.create({
@@ -217,6 +276,117 @@ describeWithIsolatedRuntime(
           valorImpuesto: new Prisma.Decimal('19.00'),
         },
       });
+      const authorityEvidence = await admin.taxAuthorityEvidence.create({
+        data: {
+          tenantId: tenantA,
+          kind: TaxAuthorityEvidenceKind.AUTHORITY_DESIGNATION,
+          objectKey: `tenants/${tenantA}/tax-authority/synthetic/authority-${suffix}.pdf`,
+          sha256: 'a'.repeat(64),
+          sourceLabel: 'Synthetic company designation fixture',
+          sourceReference: 'fixture:authority-designation',
+          recordedByUserId: operatorA,
+        },
+      });
+      const designation = await admin.taxAuthorityDesignation.create({
+        data: {
+          tenantId: tenantA,
+          subjectUserId: adminA,
+          verifiedByUserId: operatorA,
+          evidenceId: authorityEvidence.id,
+          scope: { capabilities: Object.values(TaxAuthorityCapability) },
+          validFrom: new Date('2026-12-01T00:00:00.000Z'),
+          validUntil: new Date('2027-12-31T00:00:00.000Z'),
+        },
+      });
+      designationA = designation.id;
+      const rootGrant = await admin.taxCapabilityGrant.create({
+        data: {
+          tenantId: tenantA,
+          granteeUserId: adminA,
+          createdByUserId: operatorA,
+          sourceDesignationId: designation.id,
+          parentGrantId: null,
+          authorityEvidenceId: null,
+          reason: 'Synthetic test-only root designation grant',
+          idempotencyKey: randomUUID(),
+          validFrom: new Date('2026-12-01T00:00:00.000Z'),
+          validUntil: new Date('2027-12-31T00:00:00.000Z'),
+        },
+        select: { id: true },
+      });
+      rootGrantA = rootGrant.id;
+      await admin.taxCapabilityGrantCapability.createMany({
+        data: Object.values(TaxAuthorityCapability)
+          .filter(
+            (capability) =>
+              capability !== TaxAuthorityCapability.SELF_REVIEW_EXCEPTION,
+          )
+          .map((capability) => ({
+            tenantId: tenantA,
+            grantId: rootGrant.id,
+            capability,
+          })),
+      });
+
+      const applicabilityEvidence = await admin.taxAuthorityEvidence.create({
+        data: {
+          tenantId: tenantA,
+          kind: TaxAuthorityEvidenceKind.TAX_APPLICABILITY,
+          objectKey: `tenants/${tenantA}/tax-authority/synthetic/applicability-${suffix}.pdf`,
+          sha256: 'b'.repeat(64),
+          sourceLabel: 'Synthetic tax applicability fixture',
+          sourceReference: 'fixture:tax-applicability',
+          recordedByUserId: operatorA,
+        },
+      });
+      applicabilityEvidenceId = applicabilityEvidence.id;
+
+      const delegated = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        delegations.delegate(adminA, {
+          idempotencyKey: randomUUID(),
+          granteeUserId: reviewerA,
+          sourceGrantId: rootGrantA,
+          capabilities: [
+            TaxAuthorityCapability.CONSULT_PROPOSALS,
+            TaxAuthorityCapability.REVIEW_PROPOSALS,
+            TaxAuthorityCapability.APPROVE_PROPOSALS,
+            TaxAuthorityCapability.REJECT_PROPOSALS,
+            TaxAuthorityCapability.REVOKE_DECISIONS,
+            TaxAuthorityCapability.SUPERSEDE_DECISIONS,
+            TaxAuthorityCapability.APPLY_TREATMENT,
+          ],
+          reason:
+            'Synthetic reviewer grant for isolated PostgreSQL integration tests',
+          validFrom: '2026-12-01',
+          validUntil: '2027-12-31',
+        }),
+      );
+      reviewerGrantA = delegated.id;
+
+      const electronicInvoice = await admin.facturaElectronica.create({
+        data: { tenantId: tenantA, estado: 'BORRADOR' },
+        select: { id: true },
+      });
+      electronicInvoiceA = electronicInvoice.id;
+      const electronicInvoiceLine = await admin.lineaFacturaElectronica.create({
+        data: {
+          tenantId: tenantA,
+          facturaElectronicaId: electronicInvoice.id,
+          productServiceId: productA,
+          productoSnapshot: { name: 'Synthetic product A' },
+          descripcion: 'Synthetic fiscal snapshot line',
+          unidad: '94',
+          cantidad: new Prisma.Decimal('1.000'),
+          valorUnitario: new Prisma.Decimal('100.00'),
+          descuento: new Prisma.Decimal('0.00'),
+          porcentajeImpuesto: new Prisma.Decimal('19.00'),
+          subtotal: new Prisma.Decimal('100.00'),
+          impuestos: new Prisma.Decimal('19.00'),
+          total: new Prisma.Decimal('119.00'),
+        },
+        select: { id: true },
+      });
+      electronicInvoiceLineA = electronicInvoiceLine.id;
     });
 
     afterAll(async () => {
@@ -237,6 +407,16 @@ describeWithIsolatedRuntime(
           can_insert_proposals: boolean;
           can_update_proposals: boolean;
           can_delete_proposals: boolean;
+          can_select_snapshots: boolean;
+          can_select_any_snapshot_column: boolean;
+          can_select_snapshot_id: boolean;
+          can_select_snapshot_hash: boolean;
+          can_insert_snapshots: boolean;
+          can_update_snapshots: boolean;
+          can_delete_snapshots: boolean;
+          can_truncate_snapshots: boolean;
+          can_maintain_snapshots: boolean;
+          can_lookup_snapshot: boolean;
           can_select_migrations: boolean;
           can_create_schema: boolean;
           can_create_database: boolean;
@@ -255,6 +435,16 @@ describeWithIsolatedRuntime(
              has_table_privilege(current_user, 'public.product_tax_declarations', 'INSERT') AS can_insert_proposals,
              has_table_privilege(current_user, 'public.product_tax_declarations', 'UPDATE') AS can_update_proposals,
              has_table_privilege(current_user, 'public.product_tax_declarations', 'DELETE') AS can_delete_proposals,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS can_select_snapshots,
+             has_any_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS can_select_any_snapshot_column,
+             has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'id', 'SELECT') AS can_select_snapshot_id,
+             has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'snapshotHash', 'SELECT') AS can_select_snapshot_hash,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'INSERT') AS can_insert_snapshots,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'UPDATE') AS can_update_snapshots,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'DELETE') AS can_delete_snapshots,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'TRUNCATE') AS can_truncate_snapshots,
+             has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'MAINTAIN') AS can_maintain_snapshots,
+             has_function_privilege(current_user, 'audit_private.find_fiscal_treatment_snapshot(text,text,text)', 'EXECUTE') AS can_lookup_snapshot,
              has_table_privilege(current_user, 'public._prisma_migrations', 'SELECT') AS can_select_migrations,
              has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_schema,
              has_database_privilege(current_user, current_database(), 'CREATE') AS can_create_database,
@@ -278,6 +468,16 @@ describeWithIsolatedRuntime(
           can_insert_proposals: true,
           can_update_proposals: false,
           can_delete_proposals: false,
+          can_select_snapshots: false,
+          can_select_any_snapshot_column: false,
+          can_select_snapshot_id: false,
+          can_select_snapshot_hash: false,
+          can_insert_snapshots: true,
+          can_update_snapshots: false,
+          can_delete_snapshots: false,
+          can_truncate_snapshots: false,
+          can_maintain_snapshots: false,
+          can_lookup_snapshot: true,
           can_select_migrations: false,
           can_create_schema: false,
           can_create_database: false,
@@ -286,6 +486,216 @@ describeWithIsolatedRuntime(
         },
       ]);
 
+      const helperPrivileges = await admin.$queryRaw<
+        { publicCanExecute: boolean; runtimeCanExecute: boolean }[]
+      >`
+      SELECT
+        EXISTS (
+          SELECT 1
+            FROM pg_catalog.pg_proc fn
+            JOIN pg_catalog.pg_namespace ns ON ns.oid = fn.pronamespace
+            CROSS JOIN LATERAL pg_catalog.aclexplode(
+              COALESCE(fn.proacl, pg_catalog.acldefault('f', fn.proowner))
+            ) acl
+           WHERE ns.nspname = 'audit_private'
+             AND fn.proname = 'tax_actor_has_capability'
+             AND acl.grantee = 0
+             AND acl.privilege_type = 'EXECUTE'
+        ) AS "publicCanExecute",
+        has_function_privilege('saas_ci_runtime', fn.oid, 'EXECUTE') AS "runtimeCanExecute"
+      FROM pg_catalog.pg_proc fn
+      JOIN pg_catalog.pg_namespace ns ON ns.oid = fn.pronamespace
+      WHERE ns.nspname = 'audit_private'
+        AND fn.proname = 'tax_actor_has_capability'
+    `;
+      expect(helperPrivileges).toEqual([
+        { publicCanExecute: false, runtimeCanExecute: true },
+      ]);
+      const helperRole = await admin.$queryRaw<
+        { canLogin: boolean; bypassRls: boolean; runtimeCanSetRole: boolean }[]
+      >`
+      SELECT role.rolcanlogin AS "canLogin",
+             role.rolbypassrls AS "bypassRls",
+             EXISTS (
+               SELECT 1 FROM pg_catalog.pg_auth_members membership
+                WHERE membership.roleid = role.oid
+                  AND membership.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'saas_ci_runtime')
+             ) AS "runtimeCanSetRole"
+        FROM pg_catalog.pg_roles role
+       WHERE role.rolname = 'saas_audit_log_function_owner'
+    `;
+      expect(helperRole).toEqual([
+        { canLogin: false, bypassRls: false, runtimeCanSetRole: false },
+      ]);
+      const snapshotFunctionRole = await admin.$queryRaw<
+        {
+          canLogin: boolean;
+          superuser: boolean;
+          createDatabase: boolean;
+          createRole: boolean;
+          inherit: boolean;
+          replication: boolean;
+          bypassRls: boolean;
+          runtimeCanSetRole: boolean;
+          canReadSnapshots: boolean;
+          canReadSnapshotId: boolean;
+          canReadSnapshotHash: boolean;
+          canReadSnapshotTenantLine: boolean;
+          cannotReadSnapshotPayload: boolean;
+          canInsertSnapshots: boolean;
+          canUpdateSnapshots: boolean;
+          canDeleteSnapshots: boolean;
+          canTruncateSnapshots: boolean;
+          canMaintainSnapshots: boolean;
+          canReadProposals: boolean;
+          canCreateAuditPrivateObjects: boolean;
+          canCheckCapabilities: boolean;
+        }[]
+      >`
+      SELECT role.rolcanlogin AS "canLogin",
+             role.rolsuper AS "superuser",
+             role.rolcreatedb AS "createDatabase",
+             role.rolcreaterole AS "createRole",
+             role.rolinherit AS "inherit",
+             role.rolreplication AS "replication",
+             role.rolbypassrls AS "bypassRls",
+             pg_catalog.pg_has_role('saas_ci_runtime', role.oid, 'SET') AS "runtimeCanSetRole",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS "canReadSnapshots",
+             has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'id', 'SELECT') AS "canReadSnapshotId",
+             has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'snapshotHash', 'SELECT') AS "canReadSnapshotHash",
+             (has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'tenantId', 'SELECT')
+              AND has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'electronicInvoiceLineId', 'SELECT')) AS "canReadSnapshotTenantLine",
+             NOT EXISTS (
+               SELECT 1 FROM pg_catalog.pg_attribute AS attribute
+                WHERE attribute.attrelid = 'public.fiscal_tax_treatment_snapshots'::regclass
+                  AND attribute.attnum > 0
+                  AND NOT attribute.attisdropped
+                  AND attribute.attname NOT IN ('id', 'snapshotHash', 'tenantId', 'electronicInvoiceLineId')
+                  AND has_column_privilege(role.rolname, attribute.attrelid, attribute.attnum, 'SELECT')
+             ) AS "cannotReadSnapshotPayload",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'INSERT') AS "canInsertSnapshots",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'UPDATE') AS "canUpdateSnapshots",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'DELETE') AS "canDeleteSnapshots",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'TRUNCATE') AS "canTruncateSnapshots",
+             has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'MAINTAIN') AS "canMaintainSnapshots",
+             has_table_privilege(role.rolname, 'public.product_tax_declarations', 'SELECT') AS "canReadProposals",
+             has_schema_privilege(role.rolname, 'audit_private', 'CREATE') AS "canCreateAuditPrivateObjects",
+             has_function_privilege(role.rolname, 'audit_private.tax_actor_has_capability(text,text,text,public."TaxAuthorityCapability")', 'EXECUTE') AS "canCheckCapabilities"
+        FROM pg_catalog.pg_roles role
+       WHERE role.rolname = 'saas_fiscal_snapshot_function_owner'
+    `;
+      expect(snapshotFunctionRole).toEqual([
+        {
+          canLogin: false,
+          superuser: false,
+          createDatabase: false,
+          createRole: false,
+          inherit: false,
+          replication: false,
+          bypassRls: false,
+          runtimeCanSetRole: false,
+          canReadSnapshots: false,
+          canReadSnapshotId: true,
+          canReadSnapshotHash: true,
+          canReadSnapshotTenantLine: true,
+          cannotReadSnapshotPayload: true,
+          canInsertSnapshots: false,
+          canUpdateSnapshots: false,
+          canDeleteSnapshots: false,
+          canTruncateSnapshots: false,
+          canMaintainSnapshots: false,
+          canReadProposals: false,
+          canCreateAuditPrivateObjects: false,
+          canCheckCapabilities: true,
+        },
+      ]);
+      const snapshotFunctionAcl = await admin.$queryRaw<
+        {
+          name: string;
+          owner: string;
+          securityDefiner: boolean;
+          config: string[];
+          publicCanExecute: boolean;
+          runtimeCanExecute: boolean;
+          migratorCanExecute: boolean;
+        }[]
+      >`
+      SELECT fn.proname AS name,
+             fn.proowner::regrole::text AS owner,
+             fn.prosecdef AS "securityDefiner",
+             fn.proconfig AS config,
+             EXISTS (
+               SELECT 1 FROM pg_catalog.aclexplode(
+                 COALESCE(fn.proacl, pg_catalog.acldefault('f', fn.proowner))
+               ) acl
+               WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
+             ) AS "publicCanExecute",
+             has_function_privilege('saas_ci_runtime', fn.oid, 'EXECUTE') AS "runtimeCanExecute",
+             has_function_privilege('saas_ci_migrator', fn.oid, 'EXECUTE') AS "migratorCanExecute"
+        FROM pg_catalog.pg_proc fn
+        JOIN pg_catalog.pg_namespace ns ON ns.oid = fn.pronamespace
+       WHERE ns.nspname = 'audit_private'
+         AND fn.proname IN (
+           'protect_fiscal_snapshotted_invoice_line',
+           'find_fiscal_treatment_snapshot'
+         )
+       ORDER BY fn.proname
+    `;
+      expect(snapshotFunctionAcl).toEqual([
+        {
+          name: 'find_fiscal_treatment_snapshot',
+          owner: 'saas_fiscal_snapshot_function_owner',
+          securityDefiner: true,
+          config: ['search_path=pg_catalog, pg_temp'],
+          publicCanExecute: false,
+          runtimeCanExecute: true,
+          migratorCanExecute: false,
+        },
+        {
+          name: 'protect_fiscal_snapshotted_invoice_line',
+          owner: 'saas_fiscal_snapshot_function_owner',
+          securityDefiner: true,
+          config: ['search_path=pg_catalog, pg_temp'],
+          publicCanExecute: false,
+          runtimeCanExecute: false,
+          migratorCanExecute: false,
+        },
+      ]);
+
+      const identityGuard = await inTenant(
+        tenantA,
+        adminA,
+        UserRole.ADMIN,
+        () =>
+          tenantPrisma.execute(async (tx, context) => {
+            const [result] = await tx.$queryRaw<
+              {
+                currentIdentity: boolean;
+                otherTenant: boolean;
+                otherActor: boolean;
+              }[]
+            >`
+            SELECT audit_private.tax_actor_has_capability(
+                     ${context.tenantId}, ${context.userId}, ${rootGrantA},
+                     ${TaxAuthorityCapability.MANAGE_DELEGATIONS}::public."TaxAuthorityCapability"
+                   ) AS "currentIdentity",
+                   audit_private.tax_actor_has_capability(
+                     ${tenantB}, ${context.userId}, ${rootGrantA},
+                     ${TaxAuthorityCapability.MANAGE_DELEGATIONS}::public."TaxAuthorityCapability"
+                   ) AS "otherTenant",
+                   audit_private.tax_actor_has_capability(
+                     ${context.tenantId}, ${adminB}, ${rootGrantA},
+                     ${TaxAuthorityCapability.MANAGE_DELEGATIONS}::public."TaxAuthorityCapability"
+                   ) AS "otherActor"
+          `;
+            return result;
+          }),
+      );
+      expect(identityGuard).toEqual({
+        currentIdentity: true,
+        otherTenant: false,
+        otherActor: false,
+      });
       const rls = await admin.$queryRaw<
         { relrowsecurity: boolean; relforcerowsecurity: boolean }[]
       >`
@@ -368,14 +778,14 @@ describeWithIsolatedRuntime(
       });
     });
 
-    it('enforces tenant visibility and ADMIN-only access through the real RLS transaction', async () => {
+    it('requires explicit tenant-scoped authority; a global ADMIN role grants none', async () => {
       const created = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
         service.create(adminA, productA, proposal()),
       );
 
       await expect(
         inTenant(tenantB, adminB, UserRole.ADMIN, () => service.list(productA)),
-      ).rejects.toThrow('Producto no encontrado');
+      ).rejects.toThrow('No tienes una autoridad tributaria vigente');
       await expect(
         inTenant(tenantB, adminB, UserRole.ADMIN, () =>
           tenantPrisma.execute(async (tx) =>
@@ -389,12 +799,19 @@ describeWithIsolatedRuntime(
         inTenant(tenantA, operatorA, UserRole.OPERADOR, () =>
           service.list(productA),
         ),
-      ).rejects.toThrow('Solo un administrador');
+      ).rejects.toThrow('No tienes una autoridad tributaria vigente');
       await expect(
         inTenant(tenantA, operatorA, UserRole.OPERADOR, () =>
           service.create(operatorA, productA, proposal()),
         ),
-      ).rejects.toThrow('Solo un administrador');
+      ).rejects.toThrow('No tienes una autoridad tributaria vigente');
+      await expect(
+        inTenant(tenantA, operatorA, UserRole.OPERADOR, () =>
+          tenantPrisma.execute((tx) =>
+            tx.productTaxDeclaration.findMany({ where: { id: created.id } }),
+          ),
+        ),
+      ).resolves.toEqual([]);
     });
 
     it('rejects a runtime insert that forges another tenant despite a signed current-tenant context', async () => {
@@ -592,6 +1009,850 @@ describeWithIsolatedRuntime(
       ).rejects.toThrow('Product tax declarations are append-only');
     });
 
+    it('denies self-approval unless a separately created, evidenced exception is explicitly granted', async () => {
+      const created = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        service.create(adminA, authorSelfReviewProduct, proposal()),
+      );
+      const input = {
+        idempotencyKey: randomUUID(),
+        action: 'APPROVE' as const,
+        reason: 'Synthetic self-review exception test',
+        applicabilityEvidenceId,
+        validFrom: '2026-12-01',
+      };
+
+      await expect(
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          review.decide(adminA, authorSelfReviewProduct, created.id, input),
+        ),
+      ).rejects.toThrow('No tienes una autoridad tributaria vigente');
+
+      const exceptionEvidence = await admin.taxAuthorityEvidence.create({
+        data: {
+          tenantId: tenantA,
+          kind: TaxAuthorityEvidenceKind.SELF_REVIEW_EXCEPTION,
+          objectKey: `tenants/${tenantA}/tax-authority/synthetic/self-review-${suffix}.pdf`,
+          sha256: 'c'.repeat(64),
+          sourceLabel:
+            'Synthetic separately authorized sole-proprietor exception',
+          sourceReference: 'fixture:self-review-exception',
+          recordedByUserId: operatorA,
+        },
+      });
+      const exceptionGrant = await admin.taxCapabilityGrant.create({
+        data: {
+          tenantId: tenantA,
+          granteeUserId: adminA,
+          createdByUserId: operatorA,
+          sourceDesignationId: designationA,
+          parentGrantId: null,
+          authorityEvidenceId: exceptionEvidence.id,
+          reason: 'Synthetic exception; created by a distinct verifier fixture',
+          idempotencyKey: randomUUID(),
+          validFrom: new Date('2026-12-01T00:00:00.000Z'),
+          validUntil: new Date('2027-12-31T00:00:00.000Z'),
+        },
+        select: { id: true },
+      });
+      await admin.taxCapabilityGrantCapability.create({
+        data: {
+          tenantId: tenantA,
+          grantId: exceptionGrant.id,
+          capability: TaxAuthorityCapability.SELF_REVIEW_EXCEPTION,
+        },
+      });
+
+      const authorizedDecision = await inTenant(
+        tenantA,
+        adminA,
+        UserRole.ADMIN,
+        () =>
+          review.decide(adminA, authorSelfReviewProduct, created.id, {
+            ...input,
+            idempotencyKey: randomUUID(),
+          }),
+      );
+      expect(authorizedDecision.action).toBe('APPROVE');
+      expect(typeof authorizedDecision.selfReviewExceptionGrantId).toBe(
+        'string',
+      );
+    });
+
+    it('prevents subdelegation and self-delegation and rejects expired authority', async () => {
+      const request = {
+        idempotencyKey: randomUUID(),
+        granteeUserId: adminA,
+        sourceGrantId: reviewerGrantA,
+        capabilities: [TaxAuthorityCapability.REVIEW_PROPOSALS],
+        reason: 'Synthetic subdelegation attempt',
+        validFrom: '2026-12-01',
+        validUntil: '2026-12-31',
+      };
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          delegations.delegate(reviewerA, request),
+        ),
+      ).rejects.toThrow('No tienes autoridad vigente para delegar capacidades');
+
+      await expect(
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          delegations.delegate(adminA, {
+            ...request,
+            idempotencyKey: randomUUID(),
+            sourceGrantId: rootGrantA,
+            granteeUserId: adminA,
+          }),
+        ),
+      ).rejects.toThrow(
+        'No puedes delegar autoridad tributaria a tu propia identidad',
+      );
+
+      await expect(
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          tenantPrisma.execute((tx, context) =>
+            tx.taxCapabilityGrant.create({
+              data: {
+                tenantId: context.tenantId,
+                granteeUserId: adminA,
+                createdByUserId: context.userId,
+                sourceDesignationId: null,
+                parentGrantId: rootGrantA,
+                authorityEvidenceId: null,
+                reason: 'Synthetic direct self-delegation RLS probe',
+                idempotencyKey: randomUUID(),
+                validFrom: new Date('2026-12-01T00:00:00.000Z'),
+                validUntil: new Date('2027-12-31T00:00:00.000Z'),
+              },
+              select: { id: true },
+            }),
+          ),
+        ),
+      ).rejects.toThrow(/row-level security policy/);
+      const expired = await admin.taxCapabilityGrant.create({
+        data: {
+          tenantId: tenantA,
+          granteeUserId: reviewerA,
+          createdByUserId: operatorA,
+          sourceDesignationId: designationA,
+          parentGrantId: null,
+          authorityEvidenceId: null,
+          reason: 'Expired synthetic capability fixture',
+          idempotencyKey: randomUUID(),
+          validFrom: new Date('2026-12-01T00:00:00.000Z'),
+          validUntil: new Date('2026-12-04T00:00:00.000Z'),
+        },
+        select: { id: true },
+      });
+      await admin.taxCapabilityGrantCapability.create({
+        data: {
+          tenantId: tenantA,
+          grantId: expired.id,
+          capability: TaxAuthorityCapability.REVIEW_PROPOSALS,
+        },
+      });
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          tenantPrisma.execute((tx, context) =>
+            capabilities.isGrantUsable(
+              tx,
+              context.tenantId,
+              reviewerA,
+              expired.id,
+              TaxAuthorityCapability.REVIEW_PROPOSALS,
+            ),
+          ),
+        ),
+      ).resolves.toBe(false);
+    });
+
+    it('serializes concurrent delegation and revocation retries with one audit event each', async () => {
+      const delegationKey = randomUUID();
+      const delegationRequest = {
+        idempotencyKey: delegationKey,
+        granteeUserId: reviewerA,
+        sourceGrantId: rootGrantA,
+        capabilities: [TaxAuthorityCapability.CONSULT_PROPOSALS],
+        reason: 'Synthetic concurrent delegation retry',
+        validFrom: '2026-12-01',
+        validUntil: '2026-12-31',
+      };
+      const [delegation, delegationRetry] = await Promise.all([
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          delegations.delegate(adminA, delegationRequest),
+        ),
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          delegations.delegate(adminA, delegationRequest),
+        ),
+      ]);
+      expect(delegation.id).toBe(delegationRetry.id);
+      expect(
+        [delegation.idempotentReplay, delegationRetry.idempotentReplay].filter(
+          Boolean,
+        ),
+      ).toHaveLength(1);
+      await expect(
+        admin.taxCapabilityGrant.count({
+          where: { tenantId: tenantA, idempotencyKey: delegationKey },
+        }),
+      ).resolves.toBe(1);
+      await expect(
+        admin.auditLog.count({
+          where: {
+            tenantId: tenantA,
+            action: 'TAX_AUTHORITY_CAPABILITIES_DELEGATED',
+            entityId: delegation.id,
+          },
+        }),
+      ).resolves.toBe(1);
+
+      const revocationKey = randomUUID();
+      const revocationRequest = {
+        idempotencyKey: revocationKey,
+        reason: 'Synthetic concurrent revocation retry',
+      };
+      const [revocation, revocationRetry] = await Promise.all([
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          delegations.revokeDelegation(
+            adminA,
+            delegation.id,
+            revocationRequest,
+          ),
+        ),
+        inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          delegations.revokeDelegation(
+            adminA,
+            delegation.id,
+            revocationRequest,
+          ),
+        ),
+      ]);
+      expect(revocation.grantId).toBe(delegation.id);
+      expect(revocationRetry.grantId).toBe(delegation.id);
+      expect(
+        [revocation.idempotentReplay, revocationRetry.idempotentReplay].filter(
+          Boolean,
+        ),
+      ).toHaveLength(1);
+      await expect(
+        admin.taxCapabilityGrantRevocation.count({
+          where: { tenantId: tenantA, idempotencyKey: revocationKey },
+        }),
+      ).resolves.toBe(1);
+      await expect(
+        admin.auditLog.count({
+          where: {
+            tenantId: tenantA,
+            action: 'TAX_AUTHORITY_DELEGATION_REVOKED',
+            entityId: delegation.id,
+          },
+        }),
+      ).resolves.toBe(1);
+    });
+
+    it('rejects legacy and mismatched content hashes before recording an approval', async () => {
+      const legacy = await admin.productTaxDeclaration.create({
+        data: {
+          tenantId: tenantA,
+          productServiceId: legacyHashProduct,
+          version: 1,
+          actorId: adminA,
+          idempotencyKey: randomUUID(),
+          contentHash: null,
+        },
+        select: { id: true },
+      });
+      const altered = await admin.$transaction(async (tx) => {
+        const declaration = await tx.productTaxDeclaration.create({
+          data: {
+            tenantId: tenantA,
+            productServiceId: tamperedHashProduct,
+            version: 1,
+            actorId: adminA,
+            idempotencyKey: randomUUID(),
+            declaredEffectiveFrom: new Date('2026-12-01T00:00:00.000Z'),
+            contentHash: '0'.repeat(64),
+          },
+          select: { id: true },
+        });
+        await tx.productTaxDeclarationComponent.create({
+          data: {
+            tenantId: tenantA,
+            declarationId: declaration.id,
+            position: 0,
+            componentKind: ProductTaxDeclarationComponentKind.TAX_REFERENCE,
+            referenceSystem: ProductTaxReferenceSystem.DIAN,
+            referenceCode: '01',
+            referenceLabelSnapshot: 'Synthetic altered declaration',
+            sourceLabel: 'Synthetic hash integrity fixture',
+            declaredRate: new Prisma.Decimal('19.0000'),
+          },
+        });
+        return declaration;
+      });
+
+      const approve = (productServiceId: string, declarationId: string) =>
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          review.decide(reviewerA, productServiceId, declarationId, {
+            idempotencyKey: randomUUID(),
+            action: 'APPROVE',
+            reason: 'Synthetic integrity verification',
+            applicabilityEvidenceId,
+            validFrom: '2026-12-01',
+            validUntil: '2027-12-31',
+          }),
+        );
+      await expect(approve(legacyHashProduct, legacy.id)).rejects.toThrow(
+        'La propuesta histórica no tiene un hash verificable; crea una nueva versión.',
+      );
+      await expect(approve(tamperedHashProduct, altered.id)).rejects.toThrow(
+        'El contenido de la propuesta cambió desde su registro.',
+      );
+
+      const decisions = await admin.productTaxDecision.count({
+        where: {
+          tenantId: tenantA,
+          declarationId: { in: [legacy.id, altered.id] },
+        },
+      });
+      expect(decisions).toBe(0);
+    });
+
+    it('serializes concurrent review of a new version with revocation of its prior approval', async () => {
+      const latest = await admin.productTaxDeclaration.findFirst({
+        where: { tenantId: tenantA, productServiceId: versionRaceProduct },
+        orderBy: { version: 'desc' },
+        select: { version: true },
+      });
+      const first = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        service.create(
+          adminA,
+          versionRaceProduct,
+          proposal(randomUUID(), 'RACE-REVIEW-V1'),
+        ),
+      );
+      expect(first.version).toBe((latest?.version ?? 0) + 1);
+      const firstApproval = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () =>
+          review.decide(reviewerA, versionRaceProduct, first.id, {
+            idempotencyKey: randomUUID(),
+            action: 'APPROVE',
+            reason: 'Synthetic first-version approval',
+            applicabilityEvidenceId,
+            validFrom: '2026-12-01',
+            validUntil: '2027-12-31',
+          }),
+      );
+      const second = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        service.create(
+          adminA,
+          versionRaceProduct,
+          proposal(randomUUID(), 'RACE-REVIEW-V2'),
+        ),
+      );
+      expect(second.version).toBe(first.version + 1);
+
+      const [secondApproval, firstRevocation] = await Promise.allSettled([
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          review.decide(reviewerA, versionRaceProduct, second.id, {
+            idempotencyKey: randomUUID(),
+            action: 'APPROVE',
+            reason: 'Synthetic concurrent second-version approval',
+            applicabilityEvidenceId,
+            validFrom: '2026-12-01',
+            validUntil: '2027-12-31',
+          }),
+        ),
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          review.transition(
+            reviewerA,
+            versionRaceProduct,
+            first.id,
+            firstApproval.id,
+            'REVOKE',
+            {
+              idempotencyKey: randomUUID(),
+              reason: 'Synthetic concurrent prior-version revocation',
+            },
+          ),
+        ),
+      ]);
+      if (
+        secondApproval.status !== 'fulfilled' ||
+        firstRevocation.status !== 'fulfilled'
+      ) {
+        throw new Error('Both serialized authority transitions must commit.');
+      }
+
+      const histories = await admin.productTaxDecision.findMany({
+        where: {
+          tenantId: tenantA,
+          declarationId: { in: [first.id, second.id] },
+        },
+        orderBy: [{ declarationId: 'asc' }, { sequence: 'asc' }],
+        select: { declarationId: true, sequence: true, action: true },
+      });
+      expect(histories).toHaveLength(3);
+      expect(
+        histories
+          .filter((entry) => entry.declarationId === first.id)
+          .map(({ action, sequence }) => ({ action, sequence })),
+      ).toEqual([
+        { action: ProductTaxDecisionAction.APPROVE, sequence: 1 },
+        { action: ProductTaxDecisionAction.REVOKE, sequence: 2 },
+      ]);
+      expect(
+        histories
+          .filter((entry) => entry.declarationId === second.id)
+          .map(({ action, sequence }) => ({ action, sequence })),
+      ).toEqual([{ action: ProductTaxDecisionAction.APPROVE, sequence: 1 }]);
+      const auditCounts = await admin.auditLog.count({
+        where: {
+          tenantId: tenantA,
+          action: {
+            in: [
+              'PRODUCT_TAX_DECLARATION_APPROVED',
+              'PRODUCT_TAX_DECLARATION_REVOKED',
+            ],
+          },
+          entityId: { in: [secondApproval.value.id, firstRevocation.value.id] },
+        },
+      });
+      expect(auditCounts).toBe(2);
+    });
+    it('serializes a concurrent fiscal snapshot against authority revocation', async () => {
+      const created = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        service.create(adminA, productA, proposal(randomUUID(), 'RACE-01')),
+      );
+      const decision = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () =>
+          review.decide(reviewerA, productA, created.id, {
+            idempotencyKey: randomUUID(),
+            action: 'APPROVE',
+            reason: 'Synthetic concurrent approval fixture',
+            applicabilityEvidenceId,
+            validFrom: '2026-12-01',
+            validUntil: '2027-12-31',
+          }),
+      );
+      const line = await admin.lineaFacturaElectronica.create({
+        data: {
+          tenantId: tenantA,
+          facturaElectronicaId: electronicInvoiceA,
+          productServiceId: productA,
+          productoSnapshot: { name: 'Synthetic concurrent revocation line' },
+          descripcion: 'Synthetic concurrent revocation line',
+          unidad: '94',
+          cantidad: new Prisma.Decimal('1.000'),
+          valorUnitario: new Prisma.Decimal('100.00'),
+          descuento: new Prisma.Decimal('0.00'),
+          porcentajeImpuesto: new Prisma.Decimal('19.00'),
+          subtotal: new Prisma.Decimal('100.00'),
+          impuestos: new Prisma.Decimal('19.00'),
+          total: new Prisma.Decimal('119.00'),
+        },
+        select: { id: true },
+      });
+      const [snapshotResult, revocationResult] = await Promise.allSettled([
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          fiscalTreatments.apply(reviewerA, line.id, {
+            decisionId: decision.id,
+            applicabilityEvidenceId,
+            applicableOn: '2026-12-05',
+          }),
+        ),
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          review.transition(
+            reviewerA,
+            productA,
+            created.id,
+            decision.id,
+            'REVOKE',
+            {
+              idempotencyKey: randomUUID(),
+              reason: 'Synthetic concurrent authority revocation',
+            },
+          ),
+        ),
+      ]);
+
+      expect(revocationResult.status).toBe('fulfilled');
+      const history = await admin.productTaxDecision.findMany({
+        where: { tenantId: tenantA, declarationId: created.id },
+        orderBy: { sequence: 'asc' },
+        select: { action: true, sequence: true },
+      });
+      expect(history).toEqual([
+        { action: ProductTaxDecisionAction.APPROVE, sequence: 1 },
+        { action: ProductTaxDecisionAction.REVOKE, sequence: 2 },
+      ]);
+      const snapshots = await admin.fiscalTaxTreatmentSnapshot.findMany({
+        where: { tenantId: tenantA, electronicInvoiceLineId: line.id },
+      });
+      if (snapshotResult.status === 'fulfilled') {
+        expect(snapshotResult.value.idempotentReplay).toBe(false);
+        expect(snapshots).toHaveLength(1);
+      } else {
+        expect(snapshotResult.reason).toMatchObject({
+          name: 'ConflictException',
+          message: 'La aprobación fue revocada o sustituida.',
+        });
+        expect(snapshots).toHaveLength(0);
+      }
+      const revokeAudit = await admin.auditLog.count({
+        where: {
+          tenantId: tenantA,
+          action: 'PRODUCT_TAX_DECLARATION_REVOKED',
+          entityId:
+            revocationResult.status === 'fulfilled'
+              ? revocationResult.value.id
+              : '',
+        },
+      });
+      expect(revokeAudit).toBe(1);
+    });
+    it('reviews a hashed proposal, snapshots a draft line, revokes approval, and preserves history without financial effects', async () => {
+      const input = proposal();
+      input.components.push({
+        componentKind: ProductTaxDeclarationComponentKind.TAX_REFERENCE,
+        referenceSystem: ProductTaxReferenceSystem.MATIAS,
+        referenceCode: 'MATIAS-SYNTHETIC-MAPPING',
+        referenceLabelSnapshot: 'Mapping de proveedor candidato',
+        sourceLabel: 'Synthetic provider mapping fixture',
+      });
+      const created = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        service.create(adminA, productA, input),
+      );
+      const approveInput = {
+        idempotencyKey: randomUUID(),
+        action: 'APPROVE' as const,
+        reason: 'Synthetic independent product tax review',
+        applicabilityEvidenceId,
+        validFrom: '2026-12-01',
+        validUntil: '2027-12-31',
+      };
+
+      const decision = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () => review.decide(reviewerA, productA, created.id, approveInput),
+      );
+      expect(decision).toMatchObject({
+        action: 'APPROVE',
+        declarationVersion: created.version,
+        declarationHash: created.contentHash,
+        authorityGrantId: reviewerGrantA,
+        applicabilityEvidenceId,
+        sequence: 1,
+      });
+
+      const snapshotInput: ApplyFiscalTaxTreatmentDto = {
+        decisionId: decision.id,
+        applicabilityEvidenceId,
+        applicableOn: '2026-12-05',
+      };
+      const before = {
+        billingInvoice: await admin.invoice.findUniqueOrThrow({
+          where: { id: invoiceA },
+          select: {
+            status: true,
+            subtotal: true,
+            impuestos: true,
+            total: true,
+          },
+        }),
+        line: await admin.lineaFacturaElectronica.findUniqueOrThrow({
+          where: { id: electronicInvoiceLineA },
+          select: {
+            subtotal: true,
+            impuestos: true,
+            total: true,
+            porcentajeImpuesto: true,
+          },
+        }),
+        feInvoice: await admin.facturaElectronica.findUniqueOrThrow({
+          where: { id: electronicInvoiceA },
+          select: {
+            estado: true,
+            prefijo: true,
+            numero: true,
+            subtotal: true,
+            impuestos: true,
+            total: true,
+          },
+        }),
+        accountingEntries: await admin.comprobanteContable.count({
+          where: { tenantId: tenantA },
+        }),
+      };
+
+      const snapshot = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () =>
+          fiscalTreatments.apply(
+            reviewerA,
+            electronicInvoiceLineA,
+            snapshotInput,
+          ),
+      );
+      expect(snapshot.idempotentReplay).toBe(false);
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          fiscalTreatments.apply(
+            reviewerA,
+            electronicInvoiceLineA,
+            snapshotInput,
+          ),
+        ),
+      ).resolves.toMatchObject({
+        id: snapshot.id,
+        snapshotHash: snapshot.snapshotHash,
+        idempotentReplay: true,
+      });
+
+      const storedSnapshot =
+        await admin.fiscalTaxTreatmentSnapshot.findUniqueOrThrow({
+          where: { id: snapshot.id },
+        });
+      expect(storedSnapshot.componentsSnapshot).toMatchObject([
+        { referenceSystem: 'DIAN', referenceCode: '01' },
+        { referenceSystem: 'INTERNAL', referenceCode: 'SYNTHETIC-CLASS' },
+      ]);
+      expect(JSON.stringify(storedSnapshot.componentsSnapshot)).not.toContain(
+        'MATIAS-SYNTHETIC-MAPPING',
+      );
+      const replayLookup = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () =>
+          tenantPrisma.execute(
+            (tx) =>
+              tx.$queryRaw<{ id: string; snapshotHash: string }[]>`
+            SELECT snapshot.id, snapshot."snapshotHash"
+              FROM audit_private.find_fiscal_treatment_snapshot(
+                ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+              ) AS snapshot
+          `,
+          ),
+      );
+      expect(replayLookup).toEqual([
+        { id: snapshot.id, snapshotHash: snapshot.snapshotHash },
+      ]);
+      await expect(
+        runtime.$queryRaw<{ id: string }[]>`
+        SELECT id FROM public.fiscal_tax_treatment_snapshots
+         WHERE id = ${snapshot.id}
+      `,
+      ).rejects.toThrow(/permission denied/);
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          tenantPrisma.execute(
+            (tx) =>
+              tx.$queryRaw<{ id: string }[]>`
+            SELECT id FROM public.fiscal_tax_treatment_snapshots
+             WHERE id = ${snapshot.id}
+          `,
+          ),
+        ),
+      ).rejects.toThrow(/permission denied/);
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          tenantPrisma.execute(
+            (tx) =>
+              tx.$executeRaw`
+            UPDATE public.fiscal_tax_treatment_snapshots
+               SET "snapshotHash" = ${'0'.repeat(64)}
+             WHERE id = ${snapshot.id}
+          `,
+          ),
+        ),
+      ).rejects.toThrow(/permission denied/);
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          tenantPrisma.execute(
+            (tx) =>
+              tx.$executeRaw`
+            DELETE FROM public.fiscal_tax_treatment_snapshots
+             WHERE id = ${snapshot.id}
+          `,
+          ),
+        ),
+      ).rejects.toThrow(/permission denied/);
+      await expect(
+        runtime.$queryRaw<{ id: string }[]>`
+        SELECT id, "snapshotHash"
+          FROM audit_private.find_fiscal_treatment_snapshot(
+            ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+          )
+      `,
+      ).resolves.toEqual([]);
+      await expect(
+        inTenant(tenantB, adminB, UserRole.ADMIN, () =>
+          tenantPrisma.execute(
+            (tx) =>
+              tx.$queryRaw<{ id: string }[]>`
+            SELECT id, "snapshotHash"
+              FROM audit_private.find_fiscal_treatment_snapshot(
+                ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+              )
+          `,
+          ),
+        ),
+      ).resolves.toEqual([]);
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          tenantPrisma.execute(async (tx) => {
+            await tx.$queryRaw`
+            SELECT pg_catalog.set_config('app.current_tenant_id', ${tenantB}, true)
+          `;
+            return tx.$queryRaw<{ id: string }[]>`
+            SELECT id, "snapshotHash"
+              FROM audit_private.find_fiscal_treatment_snapshot(
+                ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+              )
+          `;
+          }),
+        ),
+      ).resolves.toEqual([]);
+      await expect(
+        admin.lineaFacturaElectronica.update({
+          where: { id: electronicInvoiceLineA },
+          data: { descripcion: 'Attempt to alter snapshotted line' },
+        }),
+      ).rejects.toThrow('A line with a fiscal treatment snapshot is immutable');
+
+      const revoked = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () =>
+          review.transition(
+            reviewerA,
+            productA,
+            created.id,
+            decision.id,
+            'REVOKE',
+            {
+              idempotencyKey: randomUUID(),
+              reason: 'Synthetic post-review authority withdrawal',
+            },
+          ),
+      );
+      expect(revoked).toMatchObject({
+        action: 'REVOKE',
+        relatedDecisionId: decision.id,
+        sequence: 2,
+      });
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          fiscalTreatments.apply(
+            reviewerA,
+            electronicInvoiceLineA,
+            snapshotInput,
+          ),
+        ),
+      ).rejects.toThrow('La aprobación fue revocada o sustituida');
+
+      const history = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () => service.list(productA),
+      );
+      expect(history.find((entry) => entry.id === created.id)).toMatchObject({
+        reviewStatus: 'REVOKED',
+        decisions: [
+          {
+            id: decision.id,
+            action: 'APPROVE',
+            declarationHash: created.contentHash,
+          },
+          { id: revoked.id, action: 'REVOKE', relatedDecisionId: decision.id },
+        ],
+      });
+      const after = {
+        billingInvoice: await admin.invoice.findUniqueOrThrow({
+          where: { id: invoiceA },
+          select: {
+            status: true,
+            subtotal: true,
+            impuestos: true,
+            total: true,
+          },
+        }),
+        line: await admin.lineaFacturaElectronica.findUniqueOrThrow({
+          where: { id: electronicInvoiceLineA },
+          select: {
+            subtotal: true,
+            impuestos: true,
+            total: true,
+            porcentajeImpuesto: true,
+          },
+        }),
+        feInvoice: await admin.facturaElectronica.findUniqueOrThrow({
+          where: { id: electronicInvoiceA },
+          select: {
+            estado: true,
+            prefijo: true,
+            numero: true,
+            subtotal: true,
+            impuestos: true,
+            total: true,
+          },
+        }),
+        accountingEntries: await admin.comprobanteContable.count({
+          where: { tenantId: tenantA },
+        }),
+        snapshots: await admin.fiscalTaxTreatmentSnapshot.count({
+          where: {
+            tenantId: tenantA,
+            electronicInvoiceLineId: electronicInvoiceLineA,
+          },
+        }),
+      };
+      expect(after).toEqual({ ...before, snapshots: 1 });
+
+      await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        delegations.revokeDelegation(adminA, reviewerGrantA, {
+          idempotencyKey: randomUUID(),
+          reason: 'Synthetic delegated authority revocation',
+        }),
+      );
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          tenantPrisma.execute((tx, context) =>
+            capabilities.has(
+              tx,
+              context.tenantId,
+              reviewerA,
+              TaxAuthorityCapability.APPROVE_PROPOSALS,
+            ),
+          ),
+        ),
+      ).resolves.toBe(false);
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          tenantPrisma.execute((tx) =>
+            tx.lineaFacturaElectronica.update({
+              where: { id: electronicInvoiceLineA },
+              data: {
+                descripcion: 'Runtime update after authority revocation',
+              },
+            }),
+          ),
+        ),
+      ).rejects.toThrow('A line with a fiscal treatment snapshot is immutable');
+    });
+
     it('rejects adding components to a committed declaration with the runtime login', async () => {
       const created = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
         service.create(adminA, productA, proposal()),
@@ -625,6 +1886,196 @@ describeWithIsolatedRuntime(
           where: { tenantId: tenantA, declarationId: created.id },
         }),
       ).resolves.toBe(2);
+    });
+
+    it('serializes concurrent snapshot retries and draft-line updates', async () => {
+      const concurrencyGrant = await inTenant(
+        tenantA,
+        adminA,
+        UserRole.ADMIN,
+        () =>
+          delegations.delegate(adminA, {
+            idempotencyKey: randomUUID(),
+            granteeUserId: reviewerA,
+            sourceGrantId: rootGrantA,
+            capabilities: [
+              TaxAuthorityCapability.REVIEW_PROPOSALS,
+              TaxAuthorityCapability.APPROVE_PROPOSALS,
+              TaxAuthorityCapability.APPLY_TREATMENT,
+            ],
+            reason: 'Synthetic concurrent snapshot coverage',
+            validFrom: '2026-12-01',
+            validUntil: '2027-12-31',
+          }),
+      );
+      const declaration = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        service.create(adminA, productA, proposal(randomUUID(), 'RACE-02')),
+      );
+      const decision = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () =>
+          review.decide(reviewerA, productA, declaration.id, {
+            idempotencyKey: randomUUID(),
+            action: 'APPROVE',
+            reason: 'Synthetic concurrent snapshot approval',
+            applicabilityEvidenceId,
+            validFrom: '2026-12-01',
+            validUntil: '2027-12-31',
+          }),
+      );
+      const createLine = (descripcion: string) =>
+        admin.lineaFacturaElectronica.create({
+          data: {
+            tenantId: tenantA,
+            facturaElectronicaId: electronicInvoiceA,
+            productServiceId: productA,
+            productoSnapshot: { name: 'Synthetic concurrent snapshot product' },
+            descripcion,
+            unidad: '94',
+            cantidad: new Prisma.Decimal('1.000'),
+            valorUnitario: new Prisma.Decimal('100.00'),
+            descuento: new Prisma.Decimal('0.00'),
+            porcentajeImpuesto: new Prisma.Decimal('19.00'),
+            subtotal: new Prisma.Decimal('100.00'),
+            impuestos: new Prisma.Decimal('19.00'),
+            total: new Prisma.Decimal('119.00'),
+          },
+          select: { id: true },
+        });
+      const replayLine = await createLine('Concurrent snapshot retry line');
+      const replayInput: ApplyFiscalTaxTreatmentDto = {
+        decisionId: decision.id,
+        applicabilityEvidenceId,
+        applicableOn: '2026-12-05',
+      };
+      const replayResults = await Promise.all([
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          fiscalTreatments.apply(reviewerA, replayLine.id, replayInput),
+        ),
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          fiscalTreatments.apply(reviewerA, replayLine.id, replayInput),
+        ),
+      ]);
+      expect(replayResults[0].id).toBe(replayResults[1].id);
+      expect(replayResults[0].snapshotHash).toBe(replayResults[1].snapshotHash);
+      expect(
+        replayResults.map((result) => result.idempotentReplay).sort(),
+      ).toEqual([false, true]);
+      expect(
+        await admin.fiscalTaxTreatmentSnapshot.count({
+          where: {
+            tenantId: tenantA,
+            electronicInvoiceLineId: replayLine.id,
+          },
+        }),
+      ).toBe(1);
+      expect(
+        await admin.auditLog.count({
+          where: {
+            tenantId: tenantA,
+            action: 'FISCAL_TAX_TREATMENT_SNAPSHOT_CREATED',
+            entityId: replayResults[0].id,
+          },
+        }),
+      ).toBe(1);
+
+      const updateRaceLine = await createLine(
+        'Concurrent snapshot line update',
+      );
+      let signalLineLocked!: () => void;
+      let releaseLineUpdate!: () => void;
+      const lineLocked = new Promise<void>((resolve) => {
+        signalLineLocked = resolve;
+      });
+      const releaseUpdate = new Promise<void>((resolve) => {
+        releaseLineUpdate = resolve;
+      });
+      const updateTransaction = admin.$transaction(async (tx) => {
+        await tx.$queryRaw`
+        SELECT "id" FROM public."lineas_facturas_electronicas"
+         WHERE "id" = ${updateRaceLine.id}
+         FOR UPDATE
+      `;
+        signalLineLocked();
+        await releaseUpdate;
+        return tx.lineaFacturaElectronica.update({
+          where: { id: updateRaceLine.id },
+          data: {
+            cantidad: new Prisma.Decimal('2.000'),
+            subtotal: new Prisma.Decimal('200.00'),
+            impuestos: new Prisma.Decimal('38.00'),
+            total: new Prisma.Decimal('238.00'),
+          },
+        });
+      });
+      await lineLocked;
+      let applySettled = false;
+      const snapshotPromise = inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () => fiscalTreatments.apply(reviewerA, updateRaceLine.id, replayInput),
+      ).finally(() => {
+        applySettled = true;
+      });
+      let waitingOnLineLock = false;
+      try {
+        for (let attempt = 0; attempt < 100 && !applySettled; attempt += 1) {
+          const [activity] = await admin.$queryRaw<{ waiting: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_stat_activity
+             WHERE pid <> pg_backend_pid()
+               AND datname = current_database()
+               AND wait_event_type = 'Lock'
+               AND query ILIKE '%FOR UPDATE OF line, invoice%'
+          ) AS waiting
+        `;
+          if (activity?.waiting) {
+            waitingOnLineLock = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      } finally {
+        releaseLineUpdate();
+      }
+      const [lineUpdateResult, snapshotResult] = await Promise.allSettled([
+        updateTransaction,
+        snapshotPromise,
+      ]);
+      expect(waitingOnLineLock).toBe(true);
+      expect(lineUpdateResult.status).toBe('fulfilled');
+      expect(snapshotResult.status).toBe('fulfilled');
+      if (
+        lineUpdateResult.status === 'fulfilled' &&
+        snapshotResult.status === 'fulfilled'
+      ) {
+        const storedLine =
+          await admin.lineaFacturaElectronica.findUniqueOrThrow({
+            where: { id: updateRaceLine.id },
+            select: { cantidad: true, subtotal: true, impuestos: true },
+          });
+        const storedSnapshot =
+          await admin.fiscalTaxTreatmentSnapshot.findUniqueOrThrow({
+            where: { id: snapshotResult.value.id },
+            select: { subtotalSnapshot: true, taxAmountSnapshot: true },
+          });
+        expect(storedLine.cantidad.toFixed(3)).toBe('2.000');
+        expect(storedSnapshot.subtotalSnapshot.toFixed(2)).toBe(
+          storedLine.subtotal.toFixed(2),
+        );
+        expect(storedSnapshot.taxAmountSnapshot.toFixed(2)).toBe(
+          storedLine.impuestos.toFixed(2),
+        );
+      }
+      await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        delegations.revokeDelegation(adminA, concurrencyGrant.id, {
+          idempotencyKey: randomUUID(),
+          reason: 'Synthetic concurrent snapshot fixture cleanup',
+        }),
+      );
     });
 
     it('does not apply pending proposals retroactively or change Billing, Ledger, or numbering', async () => {

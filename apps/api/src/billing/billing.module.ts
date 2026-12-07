@@ -7,6 +7,10 @@ import { CustomerReceiptsController } from './customer-receipts.controller';
 import { CustomerReceiptsService } from './customer-receipts.service';
 import { ProductTaxDeclarationController } from './product-tax-declaration.controller';
 import { ProductTaxDeclarationService } from './product-tax-declaration.service';
+import { ProductTaxReviewService } from './product-tax-review.service';
+import { TaxAuthorityCapabilityService } from './tax-authority-capability.service';
+import { TaxAuthorityController } from './tax-authority.controller';
+import { TaxAuthorityDelegationService } from './tax-authority-delegation.service';
 import { AuditModule } from '../audit/audit.module';
 
 @Module({
@@ -15,11 +19,15 @@ import { AuditModule } from '../audit/audit.module';
     BillingController,
     CustomerReceiptsController,
     ProductTaxDeclarationController,
+    TaxAuthorityController,
   ],
   providers: [
     BillingService,
     CustomerReceiptsService,
     ProductTaxDeclarationService,
+    ProductTaxReviewService,
+    TaxAuthorityCapabilityService,
+    TaxAuthorityDelegationService,
   ],
 })
 export class BillingModule {}
