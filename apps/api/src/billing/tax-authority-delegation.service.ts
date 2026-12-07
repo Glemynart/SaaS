@@ -26,11 +26,14 @@ async function lockIdempotencyKey(
   operation: 'DELEGATE' | 'REVOKE',
   idempotencyKey: string,
 ): Promise<void> {
-  await tx.$queryRaw`
-    SELECT pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtext(${tenantId}),
-      pg_catalog.hashtext(${`${operation}:${idempotencyKey}`})
+  await tx.$queryRaw<{ acquired: boolean }[]>`
+    WITH acquired AS MATERIALIZED (
+      SELECT pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtext(${tenantId}),
+        pg_catalog.hashtext(${`${operation}:${idempotencyKey}`})
+      )
     )
+    SELECT TRUE AS acquired FROM acquired
   `;
 }
 
