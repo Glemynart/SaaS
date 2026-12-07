@@ -166,6 +166,7 @@ try {
   $profileData = $profile.Json.dataRecords.data | Select-Object -First 1
   $membershipData = $membership.Json.data
   $tokenData = @($tokenDataProperty.Value)
+  $validTokenCount = [long]$tokens.Json.dataRecords.total
   $activeData = $activeCustomers.Json.dataRecords
   $inactiveData = $inactiveCustomers.Json.dataRecords
   if ($null -eq $profileData -or $null -eq $membershipData -or
@@ -173,8 +174,32 @@ try {
       $null -eq $activeData.total -or $null -eq $inactiveData.total -or
       $null -eq $membershipData.type -or
       $null -eq $membershipData.plan_name -or
-      $null -eq $membershipData.is_unlimited) {
+      $null -eq $membershipData.is_unlimited -or
+      $validTokenCount -lt $tokenData.Count) {
     throw 'A MATIAS Sandbox response did not match the documented response contract.'
+  }
+
+  $profileActiveProperty = $profileData.PSObject.Properties['active']
+  if ($null -eq $profileActiveProperty -or
+      [string]$profileActiveProperty.Value -notin @('0', '1')) {
+    throw 'MATIAS Sandbox profile omitted or invalidated the active status.'
+  }
+  $profileUserTypeProperty = $profileData.PSObject.Properties['user_type']
+  if ($null -eq $profileUserTypeProperty -or $null -eq $profileUserTypeProperty.Value) {
+    throw 'MATIAS Sandbox profile omitted its user type.'
+  }
+  $profileUserTypeName = $profileUserTypeProperty.Value.PSObject.Properties['user_type_name']
+  if ($null -eq $profileUserTypeName -or
+      [String]::IsNullOrWhiteSpace([string]$profileUserTypeName.Value)) {
+    throw 'MATIAS Sandbox profile omitted its user type name.'
+  }
+
+  foreach ($listedToken in $tokenData) {
+    $expiryProperty = $listedToken.PSObject.Properties['expires_at']
+    if ($null -eq $expiryProperty -or
+        [String]::IsNullOrWhiteSpace([string]$expiryProperty.Value)) {
+      throw 'MATIAS Sandbox token listing omitted an expiry date.'
+    }
   }
 
   if ($membershipData.type -notin @('developer', 'client_quota', 'client_shared')) {
@@ -194,7 +219,7 @@ try {
   }
 
   $validTokenExpirations = @($tokenData | ForEach-Object {
-    if ($_.expires_at) { [string]$_.expires_at }
+    [string]$_.expires_at
   } | Sort-Object -Unique)
   $limit = $null
   $consumed = $null
@@ -220,11 +245,12 @@ try {
     }
     profile = [ordered]@{
       active = ([int]$profileData.active -eq 1)
-      userType = [string]$profileData.user_type.user_type_name
+      userType = [string]$profileUserTypeName.Value
     }
     authenticatedToken = [ordered]@{
       acceptedByProfileEndpoint = $true
-      validTokenCount = $tokenData.Count
+      validTokenCount = $validTokenCount
+      returnedTokenCount = $tokenData.Count
       listedExpiryDates = $validTokenExpirations
       specificEncryptedPatExpiry = 'not individually identifiable from sanitized listing'
     }
