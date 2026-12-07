@@ -567,7 +567,7 @@ export class ElectronicInvoiceTransmissionService {
       providerIdentity: { providerId, contractVersion },
     });
 
-    let outcome: ElectronicInvoiceProviderOutcome;
+    let outcome: unknown;
     if (
       input.type === TipoIntentoFacturaElectronica.ENVIO &&
       !attempt.submission
@@ -598,6 +598,13 @@ export class ElectronicInvoiceTransmissionService {
       // request. Never copy the raw exception because it can contain secrets.
       return this.recordFailure(input.transmissionId, attempt.attemptId, {
         code: 'PROVIDER_RESPONSE_UNCERTAIN',
+        receiptConfirmedAbsent: false,
+      });
+    }
+
+    if (!isElectronicInvoiceProviderOutcome(outcome)) {
+      return this.recordFailure(input.transmissionId, attempt.attemptId, {
+        code: 'PROVIDER_RESPONSE_INVALID',
         receiptConfirmedAbsent: false,
       });
     }
@@ -1046,6 +1053,75 @@ function inspectEvidence(evidence: { contentType: string; bytes: Buffer }) {
     contentType,
     sha256: createHash('sha256').update(evidence.bytes).digest('hex'),
   };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isElectronicInvoiceProviderOutcome(
+  value: unknown,
+): value is ElectronicInvoiceProviderOutcome {
+  if (
+    !isRecord(value) ||
+    !['ACCEPTED', 'REJECTED', 'PENDING', 'UNKNOWN'].includes(
+      value.status as string,
+    )
+  ) {
+    return false;
+  }
+
+  if (
+    value.providerReference !== undefined &&
+    typeof value.providerReference !== 'string'
+  ) {
+    return false;
+  }
+  if (value.acceptedAt !== undefined && typeof value.acceptedAt !== 'string') {
+    return false;
+  }
+
+  if (value.status === 'ACCEPTED') {
+    if (
+      typeof value.providerReference !== 'string' ||
+      !normalizeProviderReference(value.providerReference) ||
+      typeof value.acceptedAt !== 'string' ||
+      parseProviderDate(value.acceptedAt) === null
+    ) {
+      return false;
+    }
+  }
+
+  if (value.status === 'REJECTED') {
+    if (
+      !Array.isArray(value.issues) ||
+      !value.issues.every(
+        (issue) =>
+          isRecord(issue) &&
+          typeof issue.code === 'string' &&
+          (issue.field === undefined || typeof issue.field === 'string'),
+      )
+    ) {
+      return false;
+    }
+  }
+
+  if (value.evidence !== undefined) {
+    if (
+      !isRecord(value.evidence) ||
+      typeof value.evidence.contentType !== 'string' ||
+      !Buffer.isBuffer(value.evidence.bytes)
+    ) {
+      return false;
+    }
+    try {
+      inspectEvidence(value.evidence as { contentType: string; bytes: Buffer });
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function resultStatus(status: ElectronicInvoiceProviderOutcome['status']) {
