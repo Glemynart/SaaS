@@ -152,6 +152,9 @@ jobs:
       - name: Test guarded staging network membership
         run: pwsh -NoProfile -File deploy/local-staging/test-network-membership-guard.ps1
 
+      - name: Test MATIAS sandbox preflight with synthetic responses
+        run: pwsh -NoProfile -File apps/api/scripts/test-matias-sandbox-account-preflight.ps1
+
       - name: Test PostgreSQL runtime role isolation bootstrap
         env:
           POSTGRES_SERVICE_CONTAINER_ID: ${{ job.services.postgres17_bootstrap.id }}

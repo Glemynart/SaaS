@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param()
+param([switch]$LibraryOnly)
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
@@ -10,6 +10,61 @@ $tokenPath = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) `
 $token = $null
 $encryptedBytes = $null
 $clearBytes = $null
+
+function New-MatiasSafeRequest {
+  param(
+    [Parameter(Mandatory = $true)][Uri]$Uri,
+    [Parameter(Mandatory = $true)][string]$Token
+  )
+
+  if ($Uri.Scheme -ne 'https' -or $Uri.Host -ne 'sandbox-api.matias-api.com' -or
+      $Uri.AbsolutePath -notlike '/api/ubl2.1/*') {
+    throw 'Blocked request outside the authorized MATIAS Sandbox host.'
+  }
+
+  $request = [System.Net.HttpWebRequest]::Create($Uri)
+  $request.Method = 'GET'
+  $request.AllowAutoRedirect = $false
+  $request.Accept = 'application/json'
+  $request.Timeout = 20000
+  $request.ReadWriteTimeout = 20000
+  $request.Headers['Authorization'] = 'Bearer ' + $Token
+
+  return $request
+}
+
+function Invoke-MatiasSafeRequest {
+  param([Parameter(Mandatory = $true)][System.Net.HttpWebRequest]$Request)
+
+  $response = $null
+  $reader = $null
+  try {
+    try {
+      $response = $Request.GetResponse()
+    }
+    catch [System.Net.WebException] {
+      if ($null -ne $_.Exception.Response) {
+        $response = $_.Exception.Response
+      }
+      else {
+        throw 'MATIAS Sandbox request failed before receiving an HTTP response.'
+      }
+    }
+
+    $status = [int]$response.StatusCode
+    $body = $null
+    if ($status -ge 200 -and $status -lt 300) {
+      $reader = New-Object -TypeName System.IO.StreamReader `
+        -ArgumentList $response.GetResponseStream()
+      $body = $reader.ReadToEnd()
+    }
+    return [pscustomobject]@{ Status = $status; Body = $body }
+  }
+  finally {
+    if ($null -ne $reader) { $reader.Dispose() }
+    if ($null -ne $response) { $response.Dispose() }
+  }
+}
 
 function Get-SafeJson {
   param(
@@ -29,146 +84,67 @@ function Get-SafeJson {
   }
 
   $uri = [Uri]::new($apiRoot, $RelativePath)
-  if ($uri.Scheme -ne 'https' -or $uri.Host -ne 'sandbox-api.matias-api.com' -or
-      $uri.AbsolutePath -notlike '/api/ubl2.1/*') {
-    throw 'Blocked request outside the authorized MATIAS Sandbox host.'
-  }
-
-  $request = [System.Net.HttpWebRequest]::Create($uri)
-  $request.Method = 'GET'
-  $request.AllowAutoRedirect = $false
-  $request.Accept = 'application/json'
-  $request.Timeout = 20000
-  $request.ReadWriteTimeout = 20000
-  $request.Headers['Authorization'] = 'Bearer ' + $Token
-
-  $response = $null
-  $reader = $null
+  $request = New-MatiasSafeRequest -Uri $uri -Token $Token
   try {
-    try {
-      $response = $request.GetResponse()
-    }
-    catch [System.Net.WebException] {
-      if ($null -ne $_.Exception.Response) {
-        $response = $_.Exception.Response
-      }
-      else {
-        throw 'MATIAS Sandbox request failed before receiving an HTTP response.'
-      }
+    $response = Invoke-MatiasSafeRequest -Request $request
+    if ([int]$response.Status -lt 200 -or [int]$response.Status -ge 300) {
+      return [pscustomobject]@{ Status = [int]$response.Status; Json = $null }
     }
 
-    $status = [int]$response.StatusCode
-    if ($status -lt 200 -or $status -ge 300) {
-      return [pscustomobject]@{ Status = $status; Json = $null }
-    }
-
-    $reader = New-Object -TypeName System.IO.StreamReader `
-      -ArgumentList $response.GetResponseStream()
-    $body = $reader.ReadToEnd()
     try {
-      $json = ConvertFrom-Json -InputObject $body -ErrorAction Stop
+      $json = ConvertFrom-Json -InputObject $response.Body -ErrorAction Stop
     }
     catch {
       throw 'MATIAS Sandbox returned a successful response that was not valid JSON.'
     }
-    return [pscustomobject]@{ Status = $status; Json = $json }
+    return [pscustomobject]@{ Status = [int]$response.Status; Json = $json }
   }
   finally {
-    if ($null -ne $reader) { $reader.Dispose() }
-    if ($null -ne $response) { $response.Dispose() }
     if ($null -ne $request) {
       try { $request.Headers.Remove('Authorization') } catch { }
     }
   }
 }
 
-try {
-  if (-not (Test-Path -LiteralPath $tokenPath -PathType Leaf)) {
-    throw 'The encrypted MATIAS Sandbox token file is unavailable.'
-  }
-
-  $file = Get-Item -LiteralPath $tokenPath -Force
-  if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-    throw 'The encrypted MATIAS Sandbox token file must not be a reparse point.'
-  }
-  if ($file.Length -lt 1 -or $file.Length -gt 65536) {
-    throw 'The encrypted MATIAS Sandbox token file has an invalid size.'
-  }
-
-  $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  $acl = Get-Acl -LiteralPath $tokenPath
-  $ownerAccount = New-Object -TypeName System.Security.Principal.NTAccount `
-    -ArgumentList $acl.Owner
-  $ownerSid = $ownerAccount.Translate(
-    [Security.Principal.SecurityIdentifier]
-  ).Value
-  if ($ownerSid -ne $currentSid) {
-    throw 'The encrypted MATIAS Sandbox token file is not owned by the current user.'
-  }
-
-  $allowedSids = @($currentSid, 'S-1-5-18', 'S-1-5-32-544')
-  foreach ($rule in $acl.Access) {
-    if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) {
-      continue
-    }
-    $ruleSid = $rule.IdentityReference.Translate(
-      [Security.Principal.SecurityIdentifier]
-    ).Value
-    if ($allowedSids -notcontains $ruleSid) {
-      throw 'The encrypted MATIAS Sandbox token file ACL grants access to an unexpected principal.'
-    }
-  }
-
-  $encryptedBytes = [IO.File]::ReadAllBytes($tokenPath)
-  $clearBytes = [Security.Cryptography.ProtectedData]::Unprotect(
-    $encryptedBytes,
-    $null,
-    [Security.Cryptography.DataProtectionScope]::CurrentUser
+function ConvertFrom-MatiasPreflightResponses {
+  param(
+    [Parameter(Mandatory = $true)][object]$Profile,
+    [Parameter(Mandatory = $true)][object]$Tokens,
+    [Parameter(Mandatory = $true)][object]$Membership,
+    [Parameter(Mandatory = $true)][object]$ActiveCustomers,
+    [Parameter(Mandatory = $true)][object]$InactiveCustomers
   )
-  $encoding = New-Object -TypeName System.Text.UTF8Encoding `
-    -ArgumentList $false, $true
-  $decodedToken = $encoding.GetString($clearBytes)
-  $token = $decodedToken.Trim()
-  if ([String]::IsNullOrWhiteSpace($token)) {
-    throw 'The decrypted MATIAS Sandbox token is empty.'
-  }
 
-  $profile = Get-SafeJson -RelativePath 'profile' -Token $token
-  $tokens = Get-SafeJson -RelativePath 'tokens' -Token $token
-  $membership = Get-SafeJson -RelativePath 'memberships/summary' -Token $token
-  $activeCustomers = Get-SafeJson -RelativePath 'company/customers?is_active=1&page=1' -Token $token
-  $inactiveCustomers = Get-SafeJson -RelativePath 'company/customers?is_active=0&page=1' -Token $token
-
-  $responses = @($profile, $tokens, $membership, $activeCustomers, $inactiveCustomers)
+  $responses = @($Profile, $Tokens, $Membership, $ActiveCustomers, $InactiveCustomers)
   if (@($responses | Where-Object { $_.Status -ne 200 }).Count -gt 0) {
     $statuses = @($responses | ForEach-Object { [int]$_.Status }) -join ','
     throw ('A documented read-only endpoint returned a non-success HTTP status. Statuses=' + $statuses)
   }
 
-  if ($profile.Json.success -ne $true) {
+  if ($Profile.Json.success -ne $true) {
     throw 'MATIAS Sandbox profile response did not report success.'
   }
   $tokenDataProperty = $null
-  if ($null -ne $tokens.Json.dataRecords) {
-    $tokenDataProperty = $tokens.Json.dataRecords.PSObject.Properties['data']
+  if ($null -ne $Tokens.Json.dataRecords) {
+    $tokenDataProperty = $Tokens.Json.dataRecords.PSObject.Properties['data']
   }
-  if ($tokens.Json.success -ne $true -or
-      $null -eq $tokens.Json.dataRecords -or
+  if ($Tokens.Json.success -ne $true -or
+      $null -eq $Tokens.Json.dataRecords -or
       $null -eq $tokenDataProperty -or
-      $null -eq $tokens.Json.dataRecords.total) {
+      $null -eq $Tokens.Json.dataRecords.total) {
     throw 'MATIAS Sandbox token-list response did not match the documented contract.'
   }
-  if ($activeCustomers.Json.success -ne $true -or
-      $inactiveCustomers.Json.success -ne $true) {
+  if ($ActiveCustomers.Json.success -ne $true -or
+      $InactiveCustomers.Json.success -ne $true) {
     throw 'MATIAS Sandbox customer-list response did not report success.'
   }
 
-  $profileData = $profile.Json.dataRecords.data | Select-Object -First 1
-  $membershipData = $membership.Json.data
+  $profileData = $Profile.Json.dataRecords.data | Select-Object -First 1
+  $membershipData = $Membership.Json.data
   $tokenData = @($tokenDataProperty.Value)
-  $validTokenCount = [long]$tokens.Json.dataRecords.total
-  $activeData = $activeCustomers.Json.dataRecords
-  $inactiveData = $inactiveCustomers.Json.dataRecords
+  $validTokenCount = [long]$Tokens.Json.dataRecords.total
+  $activeData = $ActiveCustomers.Json.dataRecords
+  $inactiveData = $InactiveCustomers.Json.dataRecords
   if ($null -eq $profileData -or $null -eq $membershipData -or
       $null -eq $activeData -or $null -eq $inactiveData -or
       $null -eq $activeData.total -or $null -eq $inactiveData.total -or
@@ -233,15 +209,15 @@ try {
     $remaining = [Math]::Max(0, $limit - $consumed)
   }
 
-  $result = [ordered]@{
+  return [ordered]@{
     environment = 'sandbox'
     host = $apiRoot.Host
     http = [ordered]@{
-      profile = $profile.Status
-      tokenList = $tokens.Status
-      membership = $membership.Status
-      activeCustomers = $activeCustomers.Status
-      inactiveCustomers = $inactiveCustomers.Status
+      profile = $Profile.Status
+      tokenList = $Tokens.Status
+      membership = $Membership.Status
+      activeCustomers = $ActiveCustomers.Status
+      inactiveCustomers = $InactiveCustomers.Status
     }
     profile = [ordered]@{
       active = ([int]$profileData.active -eq 1)
@@ -271,14 +247,89 @@ try {
       inactiveCount = [int]$inactiveData.total
     }
   }
+}
+
+function Get-SafeErrorMessage {
+  param([AllowNull()][string]$Message)
+
+  if ([String]::IsNullOrWhiteSpace($Message) -or
+      $Message -match '(?i)bearer|token=|access_token|authorization') {
+    return 'MATIAS Sandbox preflight failed; details withheld to protect credentials.'
+  }
+  return $Message
+}
+
+if ($LibraryOnly) {
+  return
+}
+
+try {
+  if (-not (Test-Path -LiteralPath $tokenPath -PathType Leaf)) {
+    throw 'The encrypted MATIAS Sandbox token file is unavailable.'
+  }
+
+  $file = Get-Item -LiteralPath $tokenPath -Force
+  if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw 'The encrypted MATIAS Sandbox token file must not be a reparse point.'
+  }
+  if ($file.Length -lt 1 -or $file.Length -gt 65536) {
+    throw 'The encrypted MATIAS Sandbox token file has an invalid size.'
+  }
+
+  $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $acl = Get-Acl -LiteralPath $tokenPath
+  $ownerAccount = New-Object -TypeName System.Security.Principal.NTAccount `
+    -ArgumentList $acl.Owner
+  $ownerSid = $ownerAccount.Translate(
+    [Security.Principal.SecurityIdentifier]
+  ).Value
+  if ($ownerSid -ne $currentSid) {
+    throw 'The encrypted MATIAS Sandbox token file is not owned by the current user.'
+  }
+
+  $allowedSids = @($currentSid, 'S-1-5-18', 'S-1-5-32-544')
+  foreach ($rule in $acl.Access) {
+    if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) {
+      continue
+    }
+    $ruleSid = $rule.IdentityReference.Translate(
+      [Security.Principal.SecurityIdentifier]
+    ).Value
+    if ($allowedSids -notcontains $ruleSid) {
+      throw 'The encrypted MATIAS Sandbox token file ACL grants access to an unexpected principal.'
+    }
+  }
+
+  $encryptedBytes = [IO.File]::ReadAllBytes($tokenPath)
+  $clearBytes = [Security.Cryptography.ProtectedData]::Unprotect(
+    $encryptedBytes,
+    $null,
+    [Security.Cryptography.DataProtectionScope]::CurrentUser
+  )
+  $encoding = New-Object -TypeName System.Text.UTF8Encoding `
+    -ArgumentList $false, $true
+  $decodedToken = $encoding.GetString($clearBytes)
+  $token = $decodedToken.Trim()
+  if ([String]::IsNullOrWhiteSpace($token)) {
+    throw 'The decrypted MATIAS Sandbox token is empty.'
+  }
+
+  $profile = Get-SafeJson -RelativePath 'profile' -Token $token
+  $tokens = Get-SafeJson -RelativePath 'tokens' -Token $token
+  $membership = Get-SafeJson -RelativePath 'memberships/summary' -Token $token
+  $activeCustomers = Get-SafeJson -RelativePath 'company/customers?is_active=1&page=1' -Token $token
+  $inactiveCustomers = Get-SafeJson -RelativePath 'company/customers?is_active=0&page=1' -Token $token
+
+  $result = ConvertFrom-MatiasPreflightResponses `
+    -Profile $profile `
+    -Tokens $tokens `
+    -Membership $membership `
+    -ActiveCustomers $activeCustomers `
+    -InactiveCustomers $inactiveCustomers
   $result | ConvertTo-Json -Depth 5
 }
 catch {
-  $safeMessage = $_.Exception.Message
-  if ([String]::IsNullOrWhiteSpace($safeMessage) -or
-      $safeMessage -match '(?i)bearer|token=|access_token|authorization') {
-    $safeMessage = 'MATIAS Sandbox preflight failed; details withheld to protect credentials.'
-  }
+  $safeMessage = Get-SafeErrorMessage -Message $_.Exception.Message
   [Console]::Error.WriteLine($safeMessage)
   exit 1
 }
