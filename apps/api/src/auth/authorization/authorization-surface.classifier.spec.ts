@@ -23,7 +23,7 @@ describe('AuthorizationSurfaceClassifier', () => {
   it('classifies the complete current HTTP surface without ambiguity', () => {
     const operations = classifier.classifyModuleGraph(AppModule);
 
-    expect(operations).toHaveLength(245);
+    expect(operations).toHaveLength(247);
     expect(new Set(operations.map(({ operationId }) => operationId)).size).toBe(
       operations.length,
     );
@@ -237,6 +237,20 @@ describe('AuthorizationSurfaceClassifier', () => {
         operationPath: 'unit-of-measure',
       },
       {
+        operationId: 'ElectronicInvoiceIssuerLocationController.get',
+        requestMethod: 'GET',
+        controllerPath: 'electronic-invoicing/issuer-location',
+        operationPath: '/',
+        roles: [UserRole.ADMIN],
+      },
+      {
+        operationId: 'ElectronicInvoiceIssuerLocationController.update',
+        requestMethod: 'PUT',
+        controllerPath: 'electronic-invoicing/issuer-location',
+        operationPath: '/',
+        roles: [UserRole.ADMIN],
+      },
+      {
         operationId: 'PilaExportController.list',
         requestMethod: 'GET',
         controllerPath: 'payroll/periods/:periodId/pila-exports',
@@ -262,7 +276,7 @@ describe('AuthorizationSurfaceClassifier', () => {
       ).toMatchObject({
         ...expected,
         policy: AuthorizationPolicyKind.RBAC,
-        roles: [UserRole.ADMIN, UserRole.OPERADOR],
+        roles: expected.roles ?? [UserRole.ADMIN, UserRole.OPERADOR],
         requiresAuthentication: true,
         requiresActiveTenant: true,
         status: AuthorizationClassificationStatus.CLASSIFIED,
@@ -323,11 +337,11 @@ describe('AuthorizationSurfaceClassifier', () => {
     expect(countBy(operations, 'policy')).toEqual({
       [AuthorizationPolicyKind.UNAUTHENTICATED]: 12,
       [AuthorizationPolicyKind.AUTHENTICATED]: 77,
-      [AuthorizationPolicyKind.RBAC]: 156,
+      [AuthorizationPolicyKind.RBAC]: 158,
     });
     expect(countBy(operations, 'source')).toEqual({
       [AuthorizationClassificationSource.EXPLICIT]: 89,
-      [AuthorizationClassificationSource.EXISTING_RBAC]: 156,
+      [AuthorizationClassificationSource.EXISTING_RBAC]: 158,
     });
     expect(
       operations.filter(

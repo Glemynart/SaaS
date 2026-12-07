@@ -41,6 +41,24 @@ export interface ElectronicInvoiceConfiguration {
   perfiles: ElectronicInvoiceIssuerProfile[];
 }
 
+export interface IssuerFiscalLocation {
+  direccion: string;
+  municipioId: string;
+  municipioCodigo: string;
+  municipioNombre: string;
+  departamento: string;
+  catalogId: 'DANE_DIVIPOLA_MGN_2025';
+  catalogVersion: '2025';
+}
+
+export interface IssuerFiscalLocationResponse {
+  ubicacionFiscal: IssuerFiscalLocation | null;
+  referencia: {
+    catalogId: 'DANE_DIVIPOLA_MGN_2025';
+    catalogVersion: '2025';
+  };
+}
+
 export type ElectronicInvoiceStatus =
   | 'BORRADOR'
   | 'LISTA_PARA_EMITIR'
@@ -100,6 +118,19 @@ export const electronicInvoicingApi = {
     request<{ items: RecentElectronicInvoiceTransmission[] }>(
       '/api/electronic-invoicing/transmissions',
     ),
+  getIssuerFiscalLocation: () =>
+    request<IssuerFiscalLocationResponse>('/api/electronic-invoicing/issuer-location', {
+      cache: 'no-store',
+    }),
+  updateIssuerFiscalLocation: (input: { direccion: string; municipioId: string; motivo: string }) =>
+    request<{
+      ubicacionFiscal: IssuerFiscalLocation;
+      changed: boolean;
+    }>('/api/electronic-invoicing/issuer-location', {
+      method: 'PUT',
+      cache: 'no-store',
+      body: JSON.stringify(input),
+    }),
   upsertProfile: (input: {
     ambiente: IssuerEnvironment;
     responsabilidadesTributarias: string[];

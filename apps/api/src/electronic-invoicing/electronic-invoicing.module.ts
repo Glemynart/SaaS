@@ -8,6 +8,8 @@ import { FiscalTaxTreatmentController } from './fiscal-tax-treatment.controller'
 import { FiscalTaxTreatmentService } from './fiscal-tax-treatment.service';
 import { TaxAuthorityCapabilityService } from '../billing/tax-authority-capability.service';
 import { ElectronicInvoiceUnitCatalogController } from './electronic-invoice-unit-catalog.controller';
+import { ElectronicInvoiceIssuerLocationController } from './electronic-invoice-issuer-location.controller';
+import { ElectronicInvoiceIssuerLocationService } from './electronic-invoice-issuer-location.service';
 
 @Module({
   imports: [AuditModule, TenantsModule],
@@ -15,12 +17,14 @@ import { ElectronicInvoiceUnitCatalogController } from './electronic-invoice-uni
     ElectronicInvoiceConfigurationController,
     FiscalTaxTreatmentController,
     ElectronicInvoiceUnitCatalogController,
+    ElectronicInvoiceIssuerLocationController,
   ],
   providers: [
     ElectronicInvoiceConfigurationService,
     ElectronicInvoiceTransmissionService,
     FiscalTaxTreatmentService,
     TaxAuthorityCapabilityService,
+    ElectronicInvoiceIssuerLocationService,
   ],
   exports: [
     ElectronicInvoiceConfigurationService,

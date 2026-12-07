@@ -22,6 +22,7 @@ import {
   useRecentElectronicInvoiceTransmissions,
   useUpsertElectronicInvoiceProfile,
 } from '@/features/electronic-invoicing/hooks/use-electronic-invoicing';
+import { IssuerFiscalLocationForm } from '@/features/electronic-invoicing/components/issuer-fiscal-location-form';
 import type {
   ElectronicInvoiceAttemptResultStatus,
   ElectronicInvoiceStatus,
@@ -450,6 +451,8 @@ export default function ElectronicInvoiceConfigurationPage() {
           conservar una sola fuente de verdad.
         </p>
       </section>
+
+      <IssuerFiscalLocationForm />
 
       <section className="rounded-xl border border-border bg-surface p-5 shadow-sm">
         <h2 className="text-sm font-semibold">
