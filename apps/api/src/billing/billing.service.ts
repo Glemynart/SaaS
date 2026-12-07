@@ -3,13 +3,19 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  InternalServerErrorException,
 } from '@nestjs/common';
 import { Prisma, TipoDocIdentidad } from '@prisma/client';
+import type { FiscalUnitCandidateV2 } from '@saas/types';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import type { TenantPrismaClient } from '../tenant-prisma/tenant-prisma.service';
 import { LedgerService } from '../accounting/ledger/ledger.service';
 import type { LineaComprobanteInput } from '../accounting/ledger/ledger.types';
 import { AuditService } from '../audit/audit.service';
+import {
+  isFiscalUnitCandidateSnapshot,
+  resolveFiscalUnitCandidate,
+} from '../electronic-invoicing/domain/fiscal-unit-candidates';
 import {
   CreateCustomerDto,
   UpdateCustomerDto,
@@ -32,6 +38,51 @@ const BILLING_ACCOUNT_ROLES = [
 const SUPPORTED_IVA_RATES = new Set([0, 5, 19]);
 const COP_ROUNDING = Prisma.Decimal.ROUND_HALF_UP;
 const BILLING_TIME_ZONE = 'America/Bogota';
+
+function resolveFiscalUnitForWrite(
+  code: string | null | undefined,
+): FiscalUnitCandidateV2 | null {
+  if (code == null) return null;
+  const resolution = resolveFiscalUnitCandidate(code);
+  if (resolution.status === 'UNIQUE') return resolution.candidate;
+  if (resolution.status === 'AMBIGUOUS') {
+    throw new BadRequestException(
+      `El código de unidad ${code.trim()} tiene varias filas fuente; elija una referencia sin ambigüedad.`,
+    );
+  }
+  throw new BadRequestException(
+    'El código de unidad no existe en la fuente candidata.',
+  );
+}
+
+function productUnitCandidate(product: {
+  fiscalUnitCode: string | null;
+  fiscalUnitCandidateSnapshot: Prisma.JsonValue | null;
+}): FiscalUnitCandidateV2 | null {
+  if (
+    product.fiscalUnitCode === null &&
+    product.fiscalUnitCandidateSnapshot === null
+  ) {
+    return null;
+  }
+  const candidate = product.fiscalUnitCandidateSnapshot;
+  if (
+    !product.fiscalUnitCode ||
+    !isFiscalUnitCandidateSnapshot(candidate) ||
+    candidate.code !== product.fiscalUnitCode
+  ) {
+    throw new InternalServerErrorException(
+      'La unidad fiscal configurada en el producto no tiene una referencia válida.',
+    );
+  }
+  return candidate;
+}
+
+function fiscalUnitJson(candidate: FiscalUnitCandidateV2 | null) {
+  return candidate
+    ? (candidate as unknown as Prisma.InputJsonValue)
+    : Prisma.DbNull;
+}
 
 function businessCalendarDate(date: Date): Date {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -181,8 +232,19 @@ export class BillingService {
 
   // --- PRODUCTS ---
   async createProduct(tenantId: string, dto: CreateProductDto) {
+    const candidate = resolveFiscalUnitForWrite(dto.fiscalUnitCode);
     return this.tenantPrisma.execute((tx) =>
-      tx.productService.create({ data: { ...dto, tenantId } }),
+      tx.productService.create({
+        data: {
+          ...dto,
+          nombre: dto.nombre.trim(),
+          unidadComercial: dto.unidadComercial?.trim() || null,
+          fiscalUnitCode: candidate?.code ?? null,
+          fiscalUnitCandidateSnapshot: fiscalUnitJson(candidate),
+          fiscalUnitSelectedAt: candidate ? new Date() : null,
+          tenantId,
+        },
+      }),
     );
   }
 
@@ -215,10 +277,30 @@ export class BillingService {
     return this.tenantPrisma.execute(async (tx) => {
       const product = await tx.productService.findFirst({
         where: { id, tenantId },
-        select: { id: true },
+        select: { id: true, fiscalUnitCode: true },
       });
       if (!product) throw new NotFoundException('Producto no encontrado');
-      return tx.productService.update({ where: { id }, data: dto });
+      const fiscalUnitChanged =
+        dto.fiscalUnitCode !== undefined &&
+        dto.fiscalUnitCode !== product.fiscalUnitCode;
+      const candidate = fiscalUnitChanged
+        ? resolveFiscalUnitForWrite(dto.fiscalUnitCode)
+        : null;
+      return tx.productService.update({
+        where: { id },
+        data: {
+          ...dto,
+          ...(dto.nombre !== undefined && { nombre: dto.nombre.trim() }),
+          ...(dto.unidadComercial !== undefined && {
+            unidadComercial: dto.unidadComercial?.trim() || null,
+          }),
+          ...(fiscalUnitChanged && {
+            fiscalUnitCode: candidate?.code ?? null,
+            fiscalUnitCandidateSnapshot: fiscalUnitJson(candidate),
+            fiscalUnitSelectedAt: candidate ? new Date() : null,
+          }),
+        },
+      });
     });
   }
 
@@ -241,14 +323,17 @@ export class BillingService {
         throw new NotFoundException('Cliente activo no encontrado');
       }
 
-      const productRates = await this.validateInvoiceProducts(
+      const productSnapshots = await this.validateInvoiceProducts(
         tx,
         tenantId,
         dto.items,
       );
       const items = dto.items.map((item) => {
+        const product = item.productServiceId
+          ? productSnapshots.get(item.productServiceId)
+          : undefined;
         const rate = item.productServiceId
-          ? productRates.get(item.productServiceId)
+          ? product?.taxRate
           : new Prisma.Decimal(item.porcentajeImpuesto);
         if (!rate) {
           throw new BadRequestException(
@@ -268,9 +353,34 @@ export class BillingService {
           .mul(porcentajeImpuesto)
           .div(100)
           .toDecimalPlaces(2, COP_ROUNDING);
+        const capturedAt = new Date();
+        const commercialUnitWasSpecified = item.unidadComercial !== undefined;
+        const commercialUnit = commercialUnitWasSpecified
+          ? item.unidadComercial?.trim() || null
+          : (product?.unidadComercial ?? null);
+        const commercialUnitSource = commercialUnit
+          ? commercialUnitWasSpecified
+            ? 'INVOICE_LINE_OVERRIDE'
+            : 'PRODUCT_DEFAULT'
+          : 'NOT_SELECTED';
+        const fiscalUnitCandidate =
+          item.fiscalUnitCode !== undefined
+            ? resolveFiscalUnitForWrite(item.fiscalUnitCode)
+            : (product?.fiscalUnitCandidate ?? null);
+        const fiscalUnitSelectionSource = fiscalUnitCandidate
+          ? item.fiscalUnitCode !== undefined
+            ? 'INVOICE_LINE_OVERRIDE'
+            : 'PRODUCT_DEFAULT'
+          : 'NOT_SELECTED';
         return {
           productServiceId: item.productServiceId ?? null,
           descripcion: item.descripcion,
+          unidadComercialSnapshot: commercialUnit,
+          unidadComercialSource: commercialUnitSource,
+          unidadComercialCapturedAt: capturedAt,
+          fiscalUnitCandidateSnapshot: fiscalUnitJson(fiscalUnitCandidate),
+          fiscalUnitSelectionSource,
+          fiscalUnitCapturedAt: capturedAt,
           cantidad: new Prisma.Decimal(item.cantidad),
           valorUnitario: new Prisma.Decimal(item.valorUnitario),
           subtotal: subtotal.toFixed(2),
@@ -844,7 +954,16 @@ export class BillingService {
     tx: TenantPrismaClient,
     tenantId: string,
     items: CreateInvoiceDto['items'],
-  ): Promise<Map<string, Prisma.Decimal>> {
+  ): Promise<
+    Map<
+      string,
+      {
+        taxRate: Prisma.Decimal;
+        unidadComercial: string | null;
+        fiscalUnitCandidate: FiscalUnitCandidateV2 | null;
+      }
+    >
+  > {
     const productIds = [
       ...new Set(
         items
@@ -856,7 +975,13 @@ export class BillingService {
 
     const products = await tx.productService.findMany({
       where: { tenantId, id: { in: productIds }, activo: true },
-      select: { id: true, impuesto: true },
+      select: {
+        id: true,
+        impuesto: true,
+        unidadComercial: true,
+        fiscalUnitCode: true,
+        fiscalUnitCandidateSnapshot: true,
+      },
     });
     if (products.length !== productIds.length) {
       throw new BadRequestException(
@@ -866,7 +991,11 @@ export class BillingService {
     return new Map(
       products.map((product) => [
         product.id,
-        new Prisma.Decimal(product.impuesto),
+        {
+          taxRate: new Prisma.Decimal(product.impuesto),
+          unidadComercial: product.unidadComercial,
+          fiscalUnitCandidate: productUnitCandidate(product),
+        },
       ]),
     );
   }

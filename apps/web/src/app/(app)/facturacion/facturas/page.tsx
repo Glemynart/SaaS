@@ -16,6 +16,19 @@ import { StatusBadge } from '@/components/ui/status-badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useMe } from '@/features/auth/hooks/use-auth';
 import { Plus, Loader2, Eye, CheckCircle, XCircle } from 'lucide-react';
+import type { FiscalUnitCandidateV2 } from '@saas/types';
+import { FiscalUnitCandidatePicker } from '@/features/electronic-invoicing/components/fiscal-unit-candidate-picker';
+
+type InvoiceLineDraft = {
+  descripcion: string;
+  cantidad: number;
+  valorUnitario: number;
+  productServiceId: string;
+  porcentajeImpuesto: number | '';
+  unidadComercial?: string | null;
+  fiscalUnitCode?: string | null;
+  fiscalUnitCandidate: FiscalUnitCandidateV2 | null;
+};
 
 function cop(n: number) {
   return new Intl.NumberFormat('es-CO', {
@@ -47,7 +60,12 @@ export default function FacturasPage() {
   const createMutation = useCreateInvoice();
   const updateStatusMutation = useUpdateInvoiceStatus();
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<{
+    customerId: string;
+    numero: string;
+    fechaVencimiento: string;
+    items: InvoiceLineDraft[];
+  }>({
     customerId: '',
     numero: '',
     fechaVencimiento: '',
@@ -58,6 +76,9 @@ export default function FacturasPage() {
         valorUnitario: 0,
         productServiceId: '',
         porcentajeImpuesto: '' as number | '',
+        unidadComercial: undefined,
+        fiscalUnitCode: undefined,
+        fiscalUnitCandidate: null,
       },
     ],
   });
@@ -73,12 +94,15 @@ export default function FacturasPage() {
           valorUnitario: 0,
           productServiceId: '',
           porcentajeImpuesto: '' as number | '',
+          unidadComercial: undefined,
+          fiscalUnitCode: undefined,
+          fiscalUnitCandidate: null,
         },
       ],
     });
   const removeItem = (i: number) =>
     setForm({ ...form, items: form.items.filter((_, idx) => idx !== i) });
-  const updateItem = (i: number, f: Partial<(typeof form.items)[0]>) => {
+  const updateItem = (i: number, f: Partial<InvoiceLineDraft>) => {
     const items = [...form.items];
     items[i] = { ...items[i], ...f };
     if (f.productServiceId !== undefined) {
@@ -89,9 +113,18 @@ export default function FacturasPage() {
           descripcion: prod.nombre,
           valorUnitario: Number(prod.precio),
           porcentajeImpuesto: Number(prod.impuesto),
+          unidadComercial: undefined,
+          fiscalUnitCode: undefined,
+          fiscalUnitCandidate: null,
         };
       } else if (!f.productServiceId) {
-        items[i] = { ...items[i], porcentajeImpuesto: '' };
+        items[i] = {
+          ...items[i],
+          porcentajeImpuesto: '',
+          unidadComercial: undefined,
+          fiscalUnitCode: undefined,
+          fiscalUnitCandidate: null,
+        };
       }
     }
     setForm({ ...form, items });
@@ -104,6 +137,8 @@ export default function FacturasPage() {
       valorUnitario: i.valorUnitario,
       productServiceId: i.productServiceId || undefined,
       porcentajeImpuesto: Number(i.porcentajeImpuesto),
+      unidadComercial: i.unidadComercial,
+      fiscalUnitCode: i.fiscalUnitCode,
     }));
     createMutation.mutate(
       {
@@ -145,7 +180,8 @@ export default function FacturasPage() {
         <div className="mb-6 rounded-xl border bg-surface p-5 shadow-sm space-y-4">
           <p className="text-xs text-muted-foreground">
             Factura interna para demo contable; no es factura electrónica DIAN. La tasa de cada
-            línea queda congelada al crear el borrador.
+            línea queda congelada al crear el borrador. La unidad fiscal seleccionada es solo una
+            referencia candidata; su vigencia no está verificada y no habilita transmisión.
           </p>
           <div className="grid gap-3 sm:grid-cols-3">
             <div>
@@ -185,75 +221,116 @@ export default function FacturasPage() {
           </div>
           <div className="space-y-2">
             <Label>Items</Label>
-            {form.items.map((item, i) => (
-              <div key={i} className="grid gap-2 sm:grid-cols-7 items-end border rounded-lg p-3">
-                <div className="sm:col-span-2">
-                  <select
-                    value={item.productServiceId}
-                    onChange={(e) => updateItem(i, { productServiceId: e.target.value })}
-                    className="w-full h-9 rounded-md border px-2 text-xs"
-                  >
-                    <option value="">Manual</option>
-                    {(products ?? []).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.nombre}
-                      </option>
-                    ))}
-                  </select>
+            {form.items.map((item, i) => {
+              const linkedProduct = (products ?? []).find(
+                (product) => product.id === item.productServiceId,
+              );
+              const commercialUnit =
+                item.unidadComercial === undefined
+                  ? (linkedProduct?.unidadComercial ?? '')
+                  : (item.unidadComercial ?? '');
+              const fiscalUnitCode =
+                item.fiscalUnitCode === undefined
+                  ? (linkedProduct?.fiscalUnitCode ?? null)
+                  : item.fiscalUnitCode;
+              const fiscalUnitCandidate =
+                item.fiscalUnitCode === undefined
+                  ? linkedProduct?.fiscalUnitCandidateSnapshot
+                  : item.fiscalUnitCandidate;
+              return (
+                <div key={i} className="space-y-3 rounded-lg border p-3">
+                  <div className="grid items-end gap-2 sm:grid-cols-7">
+                    <div className="sm:col-span-2">
+                      <select
+                        value={item.productServiceId}
+                        onChange={(e) => updateItem(i, { productServiceId: e.target.value })}
+                        className="h-9 w-full rounded-md border px-2 text-xs"
+                      >
+                        <option value="">Manual</option>
+                        {(products ?? []).map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.nombre}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <Input
+                        placeholder="Descripción"
+                        value={item.descripcion}
+                        onChange={(e) => updateItem(i, { descripcion: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <Input
+                        type="number"
+                        placeholder="Cant"
+                        value={item.cantidad}
+                        onChange={(e) => updateItem(i, { cantidad: Number(e.target.value) })}
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-xs">IVA %</Label>
+                      <select
+                        value={item.porcentajeImpuesto}
+                        disabled={Boolean(item.productServiceId)}
+                        onChange={(e) =>
+                          updateItem(i, {
+                            porcentajeImpuesto: e.target.value === '' ? '' : Number(e.target.value),
+                          })
+                        }
+                        className="h-10 w-full rounded-md border px-2 text-sm disabled:bg-muted"
+                      >
+                        <option value="">Seleccionar</option>
+                        <option value={0}>0%</option>
+                        <option value={5}>5%</option>
+                        <option value={19}>19%</option>
+                      </select>
+                    </div>
+                    <div>
+                      <Input
+                        type="number"
+                        placeholder="V. Unit"
+                        value={item.valorUnitario}
+                        onChange={(e) => updateItem(i, { valorUnitario: Number(e.target.value) })}
+                      />
+                    </div>
+                    {form.items.length > 1 && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => removeItem(i)}
+                        className="text-xs text-destructive"
+                      >
+                        X
+                      </Button>
+                    )}
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <Label>Unidad comercial</Label>
+                      <Input
+                        value={commercialUnit}
+                        onChange={(event) => updateItem(i, { unidadComercial: event.target.value })}
+                        placeholder="Ej. Caja de 6"
+                        maxLength={120}
+                      />
+                    </div>
+                    <FiscalUnitCandidatePicker
+                      label="Unidad fiscal candidata DIAN"
+                      value={fiscalUnitCode}
+                      selectedCandidate={fiscalUnitCandidate}
+                      onChange={(code, candidate) =>
+                        updateItem(i, {
+                          fiscalUnitCode: code,
+                          fiscalUnitCandidate: candidate,
+                        })
+                      }
+                    />
+                  </div>
                 </div>
-                <div className="sm:col-span-2">
-                  <Input
-                    placeholder="Descripción"
-                    value={item.descripcion}
-                    onChange={(e) => updateItem(i, { descripcion: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <Input
-                    type="number"
-                    placeholder="Cant"
-                    value={item.cantidad}
-                    onChange={(e) => updateItem(i, { cantidad: Number(e.target.value) })}
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs">IVA %</Label>
-                  <select
-                    value={item.porcentajeImpuesto}
-                    disabled={Boolean(item.productServiceId)}
-                    onChange={(e) =>
-                      updateItem(i, {
-                        porcentajeImpuesto: e.target.value === '' ? '' : Number(e.target.value),
-                      })
-                    }
-                    className="h-10 w-full rounded-md border px-2 text-sm disabled:bg-muted"
-                  >
-                    <option value="">Seleccionar</option>
-                    <option value={0}>0%</option>
-                    <option value={5}>5%</option>
-                    <option value={19}>19%</option>
-                  </select>
-                </div>
-                <div>
-                  <Input
-                    type="number"
-                    placeholder="V. Unit"
-                    value={item.valorUnitario}
-                    onChange={(e) => updateItem(i, { valorUnitario: Number(e.target.value) })}
-                  />
-                </div>
-                {form.items.length > 1 && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => removeItem(i)}
-                    className="text-destructive text-xs"
-                  >
-                    X
-                  </Button>
-                )}
-              </div>
-            ))}
+              );
+            })}
             <Button size="sm" variant="outline" onClick={addItem}>
               + Agregar item
             </Button>

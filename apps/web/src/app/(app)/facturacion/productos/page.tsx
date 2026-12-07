@@ -13,6 +13,8 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Plus, Loader2, Pencil } from 'lucide-react';
 import { ProductTaxDeclarationPanel } from '@/features/billing/components/product-tax-declaration-panel';
+import type { FiscalUnitCandidateV2 } from '@saas/types';
+import { FiscalUnitCandidatePicker } from '@/features/electronic-invoicing/components/fiscal-unit-candidate-picker';
 
 function cop(n: number) {
   return new Intl.NumberFormat('es-CO', {
@@ -40,20 +42,43 @@ export default function ProductosPage() {
   const updateMutation = useUpdateProduct();
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
+  const [selectedFiscalUnitCandidate, setSelectedFiscalUnitCandidate] =
+    useState<FiscalUnitCandidateV2 | null>(null);
   const [form, setForm] = useState<{
     nombre: string;
     descripcion: string;
+    unidadComercial: string;
+    fiscalUnitCode: string | null;
     precio: number;
     impuesto: number | '';
-  }>({ nombre: '', descripcion: '', precio: 0, impuesto: '' });
+  }>({
+    nombre: '',
+    descripcion: '',
+    unidadComercial: '',
+    fiscalUnitCode: null,
+    precio: 0,
+    impuesto: '',
+  });
 
   const reset = () => {
-    setForm({ nombre: '', descripcion: '', precio: 0, impuesto: '' });
+    setForm({
+      nombre: '',
+      descripcion: '',
+      unidadComercial: '',
+      fiscalUnitCode: null,
+      precio: 0,
+      impuesto: '',
+    });
+    setSelectedFiscalUnitCandidate(null);
     setEditId(null);
   };
   const handleSubmit = useCallback(() => {
     if (form.impuesto === '') return;
-    const payload = { ...form, impuesto: Number(form.impuesto) };
+    const payload = {
+      ...form,
+      unidadComercial: form.unidadComercial.trim() || null,
+      impuesto: Number(form.impuesto),
+    };
     if (editId) {
       updateMutation.mutate(
         { id: editId, data: payload },
@@ -78,9 +103,12 @@ export default function ProductosPage() {
     setForm({
       nombre: p.nombre,
       descripcion: p.descripcion ?? '',
+      unidadComercial: p.unidadComercial ?? '',
+      fiscalUnitCode: p.fiscalUnitCode,
       precio: p.precio,
       impuesto: p.impuesto,
     });
+    setSelectedFiscalUnitCandidate(p.fiscalUnitCandidateSnapshot);
     setEditId(p.id);
     setShowForm(true);
   };
@@ -128,6 +156,15 @@ export default function ProductosPage() {
             />
           </div>
           <div>
+            <Label>Unidad comercial</Label>
+            <Input
+              value={form.unidadComercial}
+              onChange={(e) => setForm({ ...form, unidadComercial: e.target.value })}
+              placeholder="Ej. Caja de 6"
+              maxLength={120}
+            />
+          </div>
+          <div>
             <Label>IVA configurado</Label>
             <select
               value={form.impuesto}
@@ -144,6 +181,16 @@ export default function ProductosPage() {
               <option value={5}>5%</option>
               <option value={19}>19%</option>
             </select>
+          </div>
+          <div className="sm:col-span-4">
+            <FiscalUnitCandidatePicker
+              value={form.fiscalUnitCode}
+              selectedCandidate={selectedFiscalUnitCandidate}
+              onChange={(code, candidate) => {
+                setForm({ ...form, fiscalUnitCode: code });
+                setSelectedFiscalUnitCandidate(candidate);
+              }}
+            />
           </div>
           <div className="sm:col-span-4 flex gap-2">
             <Button
@@ -187,7 +234,14 @@ export default function ProductosPage() {
                 <p className="text-sm font-medium">{p.nombre}</p>
                 <p className="text-xs text-muted-foreground">
                   {cop(p.precio)} — IVA {p.impuesto}%
+                  {p.unidadComercial ? ` — ${p.unidadComercial}` : ''}
                 </p>
+                {p.fiscalUnitCandidateSnapshot && (
+                  <p className="text-xs text-muted-foreground">
+                    Unidad fiscal candidata: {p.fiscalUnitCandidateSnapshot.code} —{' '}
+                    {p.fiscalUnitCandidateSnapshot.label}
+                  </p>
+                )}
                 {taxDeclarationIdentity && (
                   <ProductTaxDeclarationPanel
                     key={JSON.stringify([

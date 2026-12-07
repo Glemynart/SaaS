@@ -1,3 +1,5 @@
+import type { FiscalUnitCandidateV2 } from '@saas/types';
+
 export interface Customer {
   id: string;
   razonSocial: string;
@@ -12,6 +14,10 @@ export interface ProductService {
   id: string;
   nombre: string;
   descripcion: string | null;
+  unidadComercial: string | null;
+  fiscalUnitCode: string | null;
+  fiscalUnitCandidateSnapshot: FiscalUnitCandidateV2 | null;
+  fiscalUnitSelectedAt: string | null;
   precio: number;
   impuesto: number;
   activo: boolean;
@@ -20,6 +26,12 @@ export interface InvoiceItem {
   id: string;
   productServiceId: string | null;
   descripcion: string;
+  unidadComercialSnapshot: string | null;
+  unidadComercialSource: string | null;
+  unidadComercialCapturedAt: string | null;
+  fiscalUnitCandidateSnapshot: FiscalUnitCandidateV2 | null;
+  fiscalUnitSelectionSource: string | null;
+  fiscalUnitCapturedAt: string | null;
   cantidad: number;
   valorUnitario: number;
   subtotal: number;
@@ -125,8 +137,14 @@ export const billingApi = {
     req<Customer>(`/api/billing/customers/${id}`, { method: 'DELETE' }),
   getProducts: (search?: string) =>
     req<ProductService[]>(`/api/billing/products${search ? `?search=${search}` : ''}`),
-  createProduct: (d: { nombre: string; descripcion?: string; precio: number; impuesto: number }) =>
-    req<ProductService>('/api/billing/products', { method: 'POST', body: JSON.stringify(d) }),
+  createProduct: (d: {
+    nombre: string;
+    descripcion?: string;
+    unidadComercial?: string | null;
+    fiscalUnitCode?: string | null;
+    precio: number;
+    impuesto: number;
+  }) => req<ProductService>('/api/billing/products', { method: 'POST', body: JSON.stringify(d) }),
   updateProduct: (id: string, d: Partial<ProductService>) =>
     req<ProductService>(`/api/billing/products/${id}`, {
       method: 'PATCH',
@@ -143,6 +161,8 @@ export const billingApi = {
       cantidad: number;
       valorUnitario: number;
       productServiceId?: string;
+      unidadComercial?: string | null;
+      fiscalUnitCode?: string | null;
       porcentajeImpuesto: number;
     }[];
   }) => req<Invoice>('/api/billing/invoices', { method: 'POST', body: JSON.stringify(d) }),

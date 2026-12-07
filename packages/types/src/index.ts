@@ -6,3 +6,4 @@ export interface User {
 
 export * from './employee';
 export * from './colombia-dane-departments';
+export * from './fiscal-unit-candidate';

@@ -16,8 +16,14 @@ import {
   MinLength,
   ArrayMaxSize,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { InvoiceStatus } from '@prisma/client';
+
+function trimOptionalString(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 export enum CustomerStatus {
   ACTIVE = 'ACTIVE',
@@ -45,6 +51,16 @@ export class UpdateCustomerDto {
 export class CreateProductDto {
   @IsString() @IsNotEmpty() nombre: string;
   @IsString() @IsOptional() descripcion?: string;
+  @Transform(({ value }) => trimOptionalString(value))
+  @IsString()
+  @MaxLength(120)
+  @IsOptional()
+  unidadComercial?: string | null;
+  @Transform(({ value }) => trimOptionalString(value))
+  @IsString()
+  @MaxLength(32)
+  @IsOptional()
+  fiscalUnitCode?: string | null;
   @IsNumber() @Min(0) precio: number;
   @IsIn([0, 5, 19]) impuesto: number;
 }
@@ -52,6 +68,16 @@ export class CreateProductDto {
 export class UpdateProductDto {
   @IsString() @IsOptional() nombre?: string;
   @IsString() @IsOptional() descripcion?: string;
+  @Transform(({ value }) => trimOptionalString(value))
+  @IsString()
+  @MaxLength(120)
+  @IsOptional()
+  unidadComercial?: string | null;
+  @Transform(({ value }) => trimOptionalString(value))
+  @IsString()
+  @MaxLength(32)
+  @IsOptional()
+  fiscalUnitCode?: string | null;
   @IsNumber() @Min(0) @IsOptional() precio?: number;
   @IsIn([0, 5, 19]) @IsOptional() impuesto?: number;
   @IsOptional() activo?: boolean;
@@ -59,6 +85,16 @@ export class UpdateProductDto {
 
 export class InvoiceItemDto {
   @IsString() @IsOptional() productServiceId?: string;
+  @Transform(({ value }) => trimOptionalString(value))
+  @IsString()
+  @MaxLength(120)
+  @IsOptional()
+  unidadComercial?: string | null;
+  @Transform(({ value }) => trimOptionalString(value))
+  @IsString()
+  @MaxLength(32)
+  @IsOptional()
+  fiscalUnitCode?: string | null;
   @IsString() @IsNotEmpty() descripcion: string;
   @IsNumber() @Min(0.001) cantidad: number;
   @IsNumber() @Min(0) valorUnitario: number;
