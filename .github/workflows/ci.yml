@@ -80,6 +80,7 @@ jobs:
       - name: Validate isolated local staging Compose configuration
         env:
           DUSEMA_STAGING_RESOURCE_PREFIX: dusema-local-staging-ci
+          DUSEMA_STAGING_OWNER_PATH: ${{ github.workspace }}/deploy/local-staging
           DUSEMA_STAGING_FRONTEND_SUBNET: 10.253.250.0/24
           DUSEMA_STAGING_DATABASE_SUBNET: 10.253.251.0/24
           DUSEMA_STAGING_MAIL_SUBNET: 10.253.252.0/24
@@ -101,6 +102,7 @@ jobs:
                   and ($compose.networks.frontend.name == "dusema-local-staging-ci-frontend")
                   and ($compose.networks.database.name == "dusema-local-staging-ci-database")
                   and ($compose.networks.mail.name == "dusema-local-staging-ci-mail")
+                  and all($compose.networks[]; .labels["com.dusema.staging.owner-path"] == env.DUSEMA_STAGING_OWNER_PATH)
                   and ($compose.networks.frontend.ipam.config[0].subnet == "10.253.250.0/24")
                   and ($compose.networks.database.ipam.config[0].subnet == "10.253.251.0/24")
                   and ($compose.networks.mail.ipam.config[0].subnet == "10.253.252.0/24")
@@ -139,6 +141,7 @@ jobs:
                   and ($compose.services.api.environment.MATIAS_API_KEY == null)
                   and (($compose.services | keys) | index("redis") == null)
                   and all($compose.volumes[]; (.name | startswith("dusema-local-staging-ci-")))
+                  and all($compose.volumes[]; .labels["com.dusema.staging.owner-path"] == env.DUSEMA_STAGING_OWNER_PATH)
                 )
             '
 

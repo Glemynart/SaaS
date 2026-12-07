@@ -10,6 +10,11 @@ scheduler.
 ## Isolation boundaries
 
 - Compose project: `dusema-release-control-staging-v3`.
+- Networks and named volumes carry a checkout-owner path label. The guarded
+  launcher checks that label and the Compose `working_dir` / `config_files`
+  metadata on every project container. A different worktree using the same
+  project name, or a legacy resource without the owner label, is rejected
+  before any Compose lifecycle operation.
 - Networks are project-specific Docker bridge networks marked `internal: true`:
   frontend (`10.253.246.0/24`), database (`10.253.247.0/24`), and mail
   (`10.253.248.0/24`). These v3 CIDRs are distinct from the preserved v1 and v2
@@ -67,13 +72,22 @@ exist; it never reinitializes or removes an existing data volume.
 interfaces and without an external gateway, as described in the [official
 Compose networking documentation](https://docs.docker.com/compose/how-tos/networking/#internal-networks).
 The current Compose port declarations do not provide usable host endpoints on
-the verified Docker Desktop host. This is not evidence of a general Docker
-Desktop port-forwarding failure: the temporary probe reproduced it on the same
-internal network, while another network mode was not tested. Do not weaken
-`internal: true`, attach the lab to another existing network, or restart Docker
-Desktop to work around it. If Windows-host access is required, first design and
-review a dedicated ingress path that leaves PostgreSQL unreachable from that
-network. E2E inside the isolated networks remains available.
+the verified Docker Desktop host. A temporary probe on the same internal
+network also failed to publish a host endpoint; a separate ephemeral probe on
+Docker's default bridge network returned HTTP 200. The latter shows that the
+general forwarding path worked for that isolated probe, but does not establish
+host ingress to this lab's internal networks. Do not weaken `internal: true`,
+attach the lab to another existing network, or restart Docker Desktop to work
+around it. If Windows-host access is required, first design and review a
+dedicated ingress path that leaves PostgreSQL unreachable from that network.
+E2E inside the isolated networks remains available.
+
+The read-only Docker inspection on 2026-12-06 also found that resources sharing
+the v3 Compose project label had `working_dir` / `config_files` from two
+different worktrees. No volume or container was changed during that inspection.
+The owner-label guard now fails closed for that mixed legacy resource set; do
+not resume or recreate it until an owner-exclusive staging resource set has
+been prepared and reviewed. The database volume remains preserved.
 
 ## Windows PowerShell 5.1 lifecycle
 

@@ -19,6 +19,9 @@ $project = 'dusema-release-control-staging-v3'
 $composeFile = Join-Path $PSScriptRoot 'compose.yaml'
 $currentRuntimeComposeFile = Join-Path $PSScriptRoot 'compose.runtime-current.yaml'
 $composeFileArguments = @('-f', $composeFile, '-f', $currentRuntimeComposeFile)
+$expectedOwnerPath = [IO.Path]::GetFullPath($PSScriptRoot)
+$expectedComposeFiles = @($composeFile, $currentRuntimeComposeFile)
+$resourceOwnerLabel = 'com.dusema.staging.owner-path'
 $syntheticSecretsRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Dusema\Goal02ReleaseControl\secrets'
 $expectedSecretFiles = @(
   'db-bootstrap-password', 'db-migrator-password', 'db-runtime-password',
@@ -114,14 +117,17 @@ function Assert-ComposeConfig {
     $expectedName = "$project-$logicalName"
     $configuredSubnet = $configured.ipam.config[0].subnet
     if ($configured.name -ne $expectedName -or $configured.driver -ne 'bridge' -or
-        $configured.internal -ne $true -or $configuredSubnet -ne $networks[$logicalName]) {
+        $configured.internal -ne $true -or $configuredSubnet -ne $networks[$logicalName] -or
+        (Get-LocalStagingLabelValue -Labels $configured.labels -Name $resourceOwnerLabel) -ne $expectedOwnerPath) {
       throw "Compose network identity or isolation does not match the approved v3 $logicalName network."
     }
   }
 
   foreach ($volume in $volumeNames.Keys) {
     $configured = $config.volumes.PSObject.Properties[$volume].Value
-    if ($null -eq $configured -or $configured.name -ne "$project-$($volumeNames[$volume])") {
+    if ($null -eq $configured -or
+        $configured.name -ne "$project-$($volumeNames[$volume])" -or
+        (Get-LocalStagingLabelValue -Labels $configured.labels -Name $resourceOwnerLabel) -ne $expectedOwnerPath) {
       throw "Compose volume identity does not match the approved v3 $volume volume."
     }
   }
@@ -284,6 +290,10 @@ function Assert-ExistingResourceIdentity {
         $subnet -ne $networks[$logicalName]) {
       throw "Existing Docker network $name does not have the approved project labels, identity, isolation, and subnet."
     }
+    Assert-LocalStagingResourceOwner `
+      -ResourceName $name `
+      -ExpectedOwnerPath $expectedOwnerPath `
+      -ActualOwnerPath (Get-LocalStagingLabelValue -Labels $network.Labels -Name $resourceOwnerLabel)
 
     $expectedServices = @(
       foreach ($service in $serviceNetworks.Keys) {
@@ -327,6 +337,10 @@ function Assert-ExistingResourceIdentity {
         $volume.Labels.'com.docker.compose.volume' -ne $logicalName) {
       throw "Existing Docker volume $name does not have the approved project labels and identity."
     }
+    Assert-LocalStagingResourceOwner `
+      -ResourceName $name `
+      -ExpectedOwnerPath $expectedOwnerPath `
+      -ActualOwnerPath (Get-LocalStagingLabelValue -Labels $volume.Labels -Name $resourceOwnerLabel)
     $foundVolumes[$logicalName] = $true
   }
 
@@ -339,6 +353,12 @@ function Assert-ExistingResourceIdentity {
         $service -notin $knownServices) {
       throw "Container $name does not belong to the approved v3 Compose project."
     }
+    Assert-LocalStagingComposeOwner `
+      -Service $service `
+      -ExpectedWorkingDirectory $expectedOwnerPath `
+      -ActualWorkingDirectory $container.Config.Labels.'com.docker.compose.project.working_dir' `
+      -ExpectedConfigFiles $expectedComposeFiles `
+      -ActualConfigFiles $container.Config.Labels.'com.docker.compose.project.config_files'
     $foundContainers[$service] = $true
   }
 
@@ -696,6 +716,7 @@ foreach ($argument in $Arguments) {
 }
 
 $env:DUSEMA_STAGING_RESOURCE_PREFIX = $project
+$env:DUSEMA_STAGING_OWNER_PATH = $expectedOwnerPath
 $env:DUSEMA_STAGING_FRONTEND_SUBNET = $networks.frontend
 $env:DUSEMA_STAGING_DATABASE_SUBNET = $networks.database
 $env:DUSEMA_STAGING_MAIL_SUBNET = $networks.mail
