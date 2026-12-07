@@ -3374,3 +3374,25 @@ La rama no se publicó ni abrió PR y el diff local fue revisado; aún falta la
 validación integrada PostgreSQL/RLS. No se generó Preview ni deployment. El
 estado de Vercel sigue siendo el reportado por el propietario el 2026-12-06;
 el costo observado del período no está verificado.
+
+### Declaración opcional de condiciones de pago antes de emitir — 2026-12-07
+
+En `codex/h2-d05-payment-declaration`, basada en `main@be594bdd`, se recupera
+selectivamente el incremento D05 de captura previa a la emisión interna. Una
+persona ADMIN puede registrar condiciones declaradas sobre una factura en
+borrador; la declaración es tenant-scoped, append-only, versionada,
+idempotente y auditada dentro de la transacción. No acredita un pago, no fija
+un código técnico de forma de pago, no es obligatoria y no bloquea la emisión
+comercial. La ruta post-emisión existente conserva su contrato separado.
+
+La validación local pasó 37 pruebas API en dos suites, 12 pruebas Web/BFF en
+tres suites, typecheck de API y Web, ESLint de fuentes afectadas y
+`prisma validate`. El smoke E2E de facturación incorpora la captura opcional y
+usa selectores accesibles acotados a la sección; Playwright confirmó que el
+test se descubre, pero no se ejecutó el navegador localmente porque Docker
+Desktop no inicia. La prueba real PostgreSQL/RLS del nuevo registro quedó
+incorporada al test RLS de API; su ejecución local y la migración integrada
+siguen pendientes. CI y Browser E2E deben validar la migración y persistencia
+contra sus bases efímeras antes de integrar la rama. Este cambio no enlaza el
+registro de Billing con una factura electrónica ni habilita preparación o
+transmisión fiscal.

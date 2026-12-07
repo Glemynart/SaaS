@@ -10,6 +10,8 @@ import { TaxAuthorityCapabilityService } from '../billing/tax-authority-capabili
 import { ElectronicInvoiceUnitCatalogController } from './electronic-invoice-unit-catalog.controller';
 import { ElectronicInvoiceIssuerLocationController } from './electronic-invoice-issuer-location.controller';
 import { ElectronicInvoiceIssuerLocationService } from './electronic-invoice-issuer-location.service';
+import { ElectronicInvoicePaymentDeclarationController } from './electronic-invoice-payment-declaration.controller';
+import { ElectronicInvoicePaymentDeclarationService } from './electronic-invoice-payment-declaration.service';
 
 @Module({
   imports: [AuditModule, TenantsModule],
@@ -18,6 +20,7 @@ import { ElectronicInvoiceIssuerLocationService } from './electronic-invoice-iss
     FiscalTaxTreatmentController,
     ElectronicInvoiceUnitCatalogController,
     ElectronicInvoiceIssuerLocationController,
+    ElectronicInvoicePaymentDeclarationController,
   ],
   providers: [
     ElectronicInvoiceConfigurationService,
@@ -25,6 +28,7 @@ import { ElectronicInvoiceIssuerLocationService } from './electronic-invoice-iss
     FiscalTaxTreatmentService,
     TaxAuthorityCapabilityService,
     ElectronicInvoiceIssuerLocationService,
+    ElectronicInvoicePaymentDeclarationService,
   ],
   exports: [
     ElectronicInvoiceConfigurationService,
