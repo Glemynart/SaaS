@@ -404,6 +404,66 @@ describe('ElectronicInvoiceTransmissionService', () => {
     expect(recordOutcome).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['null outcome', null],
+    ['unknown status', { status: 'ACCEPTD' }],
+    ['incomplete acceptance', { status: 'ACCEPTED' }],
+    ['invalid rejection issues', { status: 'REJECTED', issues: 'invalid' }],
+    [
+      'invalid evidence bytes',
+      {
+        status: 'PENDING',
+        evidence: { contentType: 'application/pdf', bytes: 'not-a-buffer' },
+      },
+    ],
+  ])(
+    'records %s as an ambiguous invalid provider response',
+    async (_label, rawOutcome) => {
+      jest.spyOn(service, 'startAttempt').mockResolvedValue({
+        attemptId: 'attempt-1',
+        attemptNumber: 1,
+        type: TipoIntentoFacturaElectronica.ENVIO,
+        providerId: 'matias',
+        contractVersion: 'v1',
+        submission: {
+          tenantId: 'tenant-a',
+          invoiceId: 'invoice-a',
+          eventId: 'issue-event-1',
+          idempotencyKey: 'stable-key',
+          payloadVersion: '1',
+          payloadHash: 'payload-hash',
+          canonicalPayload,
+        },
+      });
+      jest
+        .spyOn(service, 'recordFailure')
+        .mockResolvedValue({ id: 'failure-1' } as never);
+      const recordFailure = jest.spyOn(service, 'recordFailure');
+      const recordOutcome = jest
+        .spyOn(service, 'recordOutcome')
+        .mockResolvedValue({ id: 'outcome-1' } as never);
+      const provider = {
+        providerId: 'matias',
+        contractVersion: 'v1',
+        submit: jest.fn().mockResolvedValue(rawOutcome),
+        reconcile: jest.fn(),
+      } as unknown as ElectronicInvoiceProviderPort;
+
+      await service.executeProviderAttempt({
+        transmissionId: 'transmission-a',
+        type: TipoIntentoFacturaElectronica.ENVIO,
+        provider,
+      });
+
+      expect(recordFailure).toHaveBeenCalledWith(
+        'transmission-a',
+        'attempt-1',
+        { code: 'PROVIDER_RESPONSE_INVALID', receiptConfirmedAbsent: false },
+      );
+      expect(recordOutcome).not.toHaveBeenCalled();
+    },
+  );
+
   it('runs an explicit reconciliation without issuing another send', async () => {
     const started: StartedTransmissionAttempt = {
       attemptId: 'attempt-2',
