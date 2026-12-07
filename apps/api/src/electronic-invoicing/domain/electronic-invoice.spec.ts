@@ -12,6 +12,43 @@ describe('electronic invoice domain', () => {
       expect(validateElectronicInvoiceSnapshot(validSnapshot())).toEqual([]);
     });
 
+    it('reports malformed runtime JSON without throwing', () => {
+      expect(validateElectronicInvoiceSnapshot(null)).toContainEqual({
+        path: 'snapshot',
+        code: 'INVALID_FORMAT',
+      });
+
+      const malformed = {
+        ...validSnapshot(),
+        issuer: null,
+        lines: [null],
+      };
+
+      expect(validateElectronicInvoiceSnapshot(malformed)).toEqual(
+        expect.arrayContaining([
+          { path: 'issuer', code: 'INVALID_FORMAT' },
+          { path: 'lines.0', code: 'INVALID_FORMAT' },
+        ]),
+      );
+
+      const malformedFields = {
+        ...validSnapshot(),
+        lines: [
+          {
+            ...validSnapshot().lines[0],
+            description: 42,
+            quantity: 1,
+          },
+        ],
+      };
+      expect(validateElectronicInvoiceSnapshot(malformedFields)).toEqual(
+        expect.arrayContaining([
+          { path: 'lines.0.description', code: 'INVALID_FORMAT' },
+          { path: 'lines.0.quantity', code: 'INVALID_FORMAT' },
+        ]),
+      );
+    });
+
     it('rejects invalid parties, date, currency, and empty lines', () => {
       const snapshot = {
         ...validSnapshot(),
@@ -20,7 +57,7 @@ describe('electronic invoice domain', () => {
         issuer: { ...validSnapshot().issuer, legalName: ' ' },
         buyer: { ...validSnapshot().buyer, documentNumber: '' },
         lines: [],
-      } as unknown as ElectronicInvoiceSnapshotV1;
+      };
 
       expect(validateElectronicInvoiceSnapshot(snapshot)).toEqual(
         expect.arrayContaining([
