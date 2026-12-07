@@ -220,7 +220,9 @@ export function IssuerFiscalLocationForm() {
               )}
             </div>
             <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="issuer-fiscal-location-reason">Motivo del cambio</Label>
+              <Label htmlFor="issuer-fiscal-location-reason">
+                Motivo de actualización de ubicación fiscal
+              </Label>
               <Input
                 id="issuer-fiscal-location-reason"
                 value={motivo}

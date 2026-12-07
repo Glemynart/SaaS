@@ -104,7 +104,10 @@ test('administra perfil, rango y seguimiento de transmisiones desde la interfaz'
   await expect(transmissionCard).toContainText('Código técnico: TIMEOUT');
 
   await page.getByLabel('Responsabilidades tributarias').fill('05, 48');
-  await page.getByLabel('Motivo del cambio').fill('Configurar perfil de prueba');
+  await expect(
+    page.getByLabel('Motivo de actualización de ubicación fiscal', { exact: true }),
+  ).toHaveCount(1);
+  await page.getByLabel('Motivo del cambio', { exact: true }).fill('Configurar perfil de prueba');
   const profileResponsePromise = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === '/api/electronic-invoicing/profiles' &&
