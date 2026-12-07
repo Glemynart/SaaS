@@ -3285,15 +3285,19 @@ no cambiaron ese resultado; la sonda se retiró y no se alteró la topología ni
 los volúmenes. La interfaz desde el host queda bloqueada hasta revisar una
 entrada dedicada que mantenga PostgreSQL fuera de esa frontera. La
 documentación oficial de Compose explica que `internal: true` crea redes sin
-conexión a interfaces del host; no se probó otro modo de red ni se concluye que
+conexión a interfaces del host. Una sonda efímera separada sobre la red bridge
+predeterminada publicó un servicio en loopback y respondió HTTP 200; esto
+confirma que el reenvío general de Docker Desktop funciona, pero no valida el
+ingreso al laboratorio `internal`. No se cambió la topología ni se concluye que
 Docker Desktop tenga un fallo general.
 
 El preflight autenticado de MATIAS Sandbox sigue bloqueado: PowerShell 7.6.9
 falló al descifrar el archivo DPAPI con `CurrentUser` antes de enviar cualquier
 solicitud; no se emitió ningún GET. El informe histórico del PR #406 menciona
-27/27 validaciones sintéticas, pero el `main` actual contiene el script de
-preflight y no el harness que permita reproducirlas; no se presentan como
-reproducidas en esta continuación.
+27/27 validaciones sintéticas, pero ese resultado sigue siendo histórico. El
+incremento actual incorpora un harness offline de 33 casos sintéticos; los 33
+pasaron localmente y CI está pendiente. El harness no lee DPAPI ni llama a
+MATIAS y no sustituye la validación autenticada del sandbox.
 
 No se publicaron imágenes GHCR ni artefactos de evidencia, no se modificó
 Vercel ni se creó Preview. El propietario reportó el 2026-12-06 Functions
