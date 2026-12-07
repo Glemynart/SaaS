@@ -133,6 +133,53 @@ test('crea y emite una factura desde la interfaz y conserva sus valores', async 
     expect(invoice.items[0].descripcion).toBe(productName);
     expect(Number(invoice.items[0].subtotal)).toBe(120_000);
 
+    await page.goto(`/facturacion/facturas/${invoice.id}`);
+    await expect(page.getByRole('heading', { name: `Factura ${invoiceNumber}` })).toBeVisible();
+    const paymentTermsSection = page.locator('section').filter({
+      has: page.getByRole('heading', {
+        name: 'Condiciones de pago para preparación fiscal',
+      }),
+    });
+    await expect(paymentTermsSection).toHaveCount(1);
+    await paymentTermsSection.getByLabel('Forma declarada').selectOption('CONTADO');
+    await paymentTermsSection.getByLabel('Medio declarado').selectOption('CASH');
+    await paymentTermsSection
+      .getByRole('checkbox', {
+        name: /Confirmo que esta declaración corresponde a los términos de pago/,
+      })
+      .check();
+
+    const paymentTermsResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/api/electronic-invoicing/invoices/${invoice.id}/payment-declaration/pre-issue` &&
+        response.request().method() === 'POST',
+    );
+    await paymentTermsSection
+      .getByRole('button', { name: 'Registrar condiciones declaradas' })
+      .click();
+    const paymentTermsResponse = await paymentTermsResponsePromise;
+    expect(paymentTermsResponse.status()).toBe(200);
+    const paymentTerms = (await paymentTermsResponse.json()) as {
+      revision: number;
+      source: string;
+      captureStage: string;
+      technicalPaymentMeansCode: null;
+      actorType: string;
+    };
+    expect(paymentTerms).toMatchObject({
+      revision: 1,
+      source: 'ADMIN_PRE_ISSUE_CAPTURE_OF_SALE_TERMS',
+      captureStage: 'BEFORE_BILLING_ISSUE',
+      technicalPaymentMeansCode: null,
+      actorType: 'HUMAN',
+    });
+
+    await page.reload();
+    await expect(paymentTermsSection.getByText(/Última declaración: Contado/)).toBeVisible();
+    await expect(paymentTermsSection.getByLabel('Forma declarada')).toHaveValue('CONTADO');
+    await page.goto('/facturacion/facturas');
+
     const issueResponsePromise = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === `/api/billing/invoices/${invoice.id}/status` &&

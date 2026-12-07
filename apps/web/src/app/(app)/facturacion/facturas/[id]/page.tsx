@@ -11,6 +11,7 @@ import {
   useReverseCustomerReceipt,
 } from '@/features/billing/hooks/use-billing';
 import { useMe } from '@/features/auth/hooks/use-auth';
+import { PreIssuePaymentTermsCapture } from '@/features/electronic-invoicing/components/pre-issue-payment-terms-capture';
 import { ArrowLeft, FileText } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { StatusBadge } from '@/components/ui/status-badge';
@@ -316,6 +317,14 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
           </p>
         </div>
       </div>
+      {inv.status === 'DRAFT' && me?.user.rol === 'ADMIN' && me.user.tenantId && me.user.id && (
+        <PreIssuePaymentTermsCapture
+          key={inv.id + ':' + me.user.tenantId + ':' + me.user.id}
+          invoiceId={inv.id}
+          tenantId={me.user.tenantId}
+          userId={me.user.id}
+        />
+      )}
       {inv.status === 'ISSUED' && !inv.comprobanteContable && (
         <p
           role="status"

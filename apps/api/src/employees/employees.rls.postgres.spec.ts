@@ -29,6 +29,7 @@ describe('empleados PostgreSQL RLS', () => {
   const customerB = `rls-customer-b-${suffix}`;
   const invoiceA = `rls-invoice-a-${suffix}`;
   const invoiceB = `rls-invoice-b-${suffix}`;
+  const paymentDeclarationId = randomUUID();
   const receiptA = `rls-receipt-a-${suffix}`;
   const receiptB = `rls-receipt-b-${suffix}`;
   const allocationA = `rls-allocation-a-${suffix}`;
@@ -72,6 +73,9 @@ describe('empleados PostgreSQL RLS', () => {
     );
     await prisma.$executeRawUnsafe(
       `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "customer_receipts", "invoice_receipt_allocations", "customer_receipt_reversals" TO "${TEST_ROLE}"`,
+    );
+    await prisma.$executeRawUnsafe(
+      `GRANT SELECT, INSERT ON TABLE "electronic_invoice_payment_declarations" TO "${TEST_ROLE}"`,
     );
 
     await prisma.tenant.createMany({
@@ -168,6 +172,17 @@ describe('empleados PostgreSQL RLS', () => {
   });
 
   afterAll(async () => {
+    await prisma.$transaction(async (client) => {
+      await client.$executeRawUnsafe(
+        'ALTER TABLE "electronic_invoice_payment_declarations" DISABLE TRIGGER "electronic_invoice_payment_declarations_append_only"',
+      );
+      await client.electronicInvoicePaymentDeclaration.deleteMany({
+        where: { id: paymentDeclarationId },
+      });
+      await client.$executeRawUnsafe(
+        'ALTER TABLE "electronic_invoice_payment_declarations" ENABLE TRIGGER "electronic_invoice_payment_declarations_append_only"',
+      );
+    });
     await prisma.customerReceiptReversal.deleteMany({
       where: { id: { in: [reversalA, reversalB] } },
     });
@@ -232,6 +247,7 @@ describe('empleados PostgreSQL RLS', () => {
       { tableName: 'customers' },
       { tableName: 'document_templates' },
       { tableName: 'electronic_invoice_issuer_locations' },
+      { tableName: 'electronic_invoice_payment_declarations' },
       { tableName: 'empleados' },
       { tableName: 'employee_disbursement_reversals' },
       { tableName: 'employee_disbursements' },
@@ -290,6 +306,97 @@ describe('empleados PostgreSQL RLS', () => {
     expect(forcedTables).toEqual(expectedTenantTables);
   });
 
+  it('isolates fiscal payment declarations by tenant and keeps runtime append-only', async () => {
+    const privileges = await prisma.$queryRawUnsafe<
+      {
+        can_select: boolean;
+        can_insert: boolean;
+        can_update: boolean;
+        can_delete: boolean;
+        can_truncate: boolean;
+      }[]
+    >(
+      'SELECT ' +
+        "has_table_privilege('rls_empleados_test_role', 'public.electronic_invoice_payment_declarations', 'SELECT') AS can_select, " +
+        "has_table_privilege('rls_empleados_test_role', 'public.electronic_invoice_payment_declarations', 'INSERT') AS can_insert, " +
+        "has_table_privilege('rls_empleados_test_role', 'public.electronic_invoice_payment_declarations', 'UPDATE') AS can_update, " +
+        "has_table_privilege('rls_empleados_test_role', 'public.electronic_invoice_payment_declarations', 'DELETE') AS can_delete, " +
+        "has_table_privilege('rls_empleados_test_role', 'public.electronic_invoice_payment_declarations', 'TRUNCATE') AS can_truncate",
+    );
+    expect(privileges).toEqual([
+      {
+        can_select: true,
+        can_insert: true,
+        can_update: false,
+        can_delete: false,
+        can_truncate: false,
+      },
+    ]);
+
+    const declarationData = {
+      id: paymentDeclarationId,
+      tenantId: tenantA,
+      billingInvoiceId: invoiceA,
+      revision: 1,
+      paymentForm: 'CONTADO',
+      paymentMeans: 'CASH',
+      source: 'ADMIN_PRE_ISSUE_CAPTURE_OF_SALE_TERMS',
+      legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+      technicalReferenceVersion: 'FEV_1.9',
+      attestedTerms: true,
+      actorId: 'rls-empleados-test-user',
+      actorType: 'HUMAN',
+      idempotencyKey: randomUUID(),
+    };
+    await runAsTenant(tenantA, () =>
+      tenantPrisma.execute((client) =>
+        client.electronicInvoicePaymentDeclaration.create({
+          data: declarationData,
+        }),
+      ),
+    );
+
+    const readForTenant = (tenantId: string) =>
+      runAsTenant(tenantId, () =>
+        tenantPrisma.execute((client) =>
+          client.electronicInvoicePaymentDeclaration.findMany({
+            where: { id: paymentDeclarationId },
+            select: { id: true, tenantId: true },
+          }),
+        ),
+      );
+    const [tenantAResult, tenantBResult, noTenantResult] = await Promise.all([
+      readForTenant(tenantA),
+      readForTenant(tenantB),
+      runAsRlsRole((client) =>
+        client.electronicInvoicePaymentDeclaration.findMany({
+          where: { id: paymentDeclarationId },
+        }),
+      ),
+    ]);
+
+    expect(tenantAResult).toEqual([
+      { id: paymentDeclarationId, tenantId: tenantA },
+    ]);
+    expect(tenantBResult).toEqual([]);
+    expect(noTenantResult).toEqual([]);
+
+    await expect(
+      runAsTenant(tenantA, () =>
+        tenantPrisma.execute((client) =>
+          client.electronicInvoicePaymentDeclaration.create({
+            data: {
+              ...declarationData,
+              id: randomUUID(),
+              tenantId: tenantB,
+              billingInvoiceId: invoiceB,
+              idempotencyKey: randomUUID(),
+            },
+          }),
+        ),
+      ),
+    ).rejects.toThrow();
+  });
   it('isolates receipts, invoice allocations, and reversals by tenant', async () => {
     const readFinancialRows = (client: TenantPrismaClient) =>
       Promise.all([

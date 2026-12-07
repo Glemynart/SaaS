@@ -411,6 +411,7 @@ model Tenant {
   fiscalTaxTreatmentSnapshots FiscalTaxTreatmentSnapshot[]
   invoices           Invoice[]
   facturasElectronicas FacturaElectronica[]
+  electronicInvoicePaymentDeclarations ElectronicInvoicePaymentDeclaration[]
   contratos          Contrato[]
   perfilesContractuales PerfilContractual[]
   configuracionesDocumentalesPerfil ConfiguracionDocumentalPerfil[]
@@ -2232,6 +2233,7 @@ model Invoice {
 
   items               InvoiceItem[]
   receiptApplications InvoiceReceiptAllocation[]
+  electronicPaymentDeclarations ElectronicInvoicePaymentDeclaration[]
 
   @@unique([id, tenantId], map: "invoices_id_tenant_key")
   @@index([tenantId])
@@ -2272,6 +2274,34 @@ model InvoiceItem {
   @@map("invoice_items")
 }
 
+model ElectronicInvoicePaymentDeclaration {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  billingInvoiceId String
+  billingInvoice   Invoice @relation(fields: [billingInvoiceId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Cascade, map: "electronic_invoice_payment_declarations_invoice_tenant_fkey")
+
+  revision                     Int
+  paymentForm                  String    @db.VarChar(16)
+  paymentDueDate               DateTime? @db.Date
+  paymentMeans                 String?   @db.VarChar(32)
+  otherPaymentMeansDescription String?   @db.VarChar(250)
+  source                       String    @default("ADMIN_ATTESTATION_OF_SALE_TERMS") @db.VarChar(80)
+  legalReference               String    @default("DIAN_RESOLUTION_227_2025_1.5.1.2.2.1") @db.VarChar(80)
+  technicalReferenceVersion    String    @default("FEV_1.9") @db.VarChar(20)
+  attestedTerms                Boolean   @default(false)
+  actorId                      String
+  actorType                    String    @default("HUMAN") @db.VarChar(16)
+  idempotencyKey               String    @db.Uuid
+
+  @@unique([tenantId, billingInvoiceId, revision], map: "electronic_invoice_payment_declarations_revision_key")
+  @@unique([tenantId, idempotencyKey], map: "electronic_invoice_payment_declarations_idempotency_key")
+  @@index([tenantId, billingInvoiceId, revision], map: "electronic_invoice_payment_declarations_invoice_revision_idx")
+  @@map("electronic_invoice_payment_declarations")
+}
 // =============================================================================
 // ELECTRONIC INVOICE — Agregado fiscal separado de Billing.Invoice
 // =============================================================================
