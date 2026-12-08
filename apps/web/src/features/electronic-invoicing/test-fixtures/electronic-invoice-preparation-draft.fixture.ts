@@ -1,0 +1,208 @@
+import type { ElectronicInvoicePreparationDraftV2 } from '@saas/types';
+
+const resolvedCurrency = {
+  status: 'RESOLVED',
+  applicability: 'PREPARATION_DATE_ONLY',
+  reference: {
+    source: 'SYNTHETIC_CURATED_CATALOG',
+    catalogId: 'DIAN_FE_CURRENCY',
+    catalogVersion: 'synthetic-v1',
+    code: 'COP',
+    label: 'Peso colombiano',
+    validFrom: '2026-01-01',
+  },
+} as const;
+
+const pendingDocumentType = {
+  status: 'PENDING',
+  catalogId: 'DIAN_FE_IDENTIFICATION_TYPE',
+  source: 'SYNTHETIC_UNCURATED_MAPPING',
+  catalogVersion: null,
+  reason: 'ENTRY_NOT_CURATED',
+} as const;
+
+export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePreparationDraftV2 {
+  return {
+    contractVersion: 'electronic-invoice-preparation-draft/v2',
+    status: 'INCOMPLETE',
+    context: {
+      tenantId: 'tenant-synthetic-1',
+      billingInvoiceId: 'invoice-synthetic-1',
+      environment: 'HABILITACION',
+      preparedAt: '2026-12-03T12:00:00.000Z',
+      sourceHash: 'a'.repeat(64),
+      consistency: 'ADVISORY_READ_ONLY_RECHECK_REQUIRED_BEFORE_ISSUANCE',
+    },
+    eligibility: {
+      preflightEvaluation: 'BLOCKED',
+      commercial: { status: 'ELIGIBLE', blockers: [] },
+      accounting: { status: 'COHERENT', blockers: [] },
+      fiscal: { status: 'REQUIRES_REVIEW', conflicts: [] },
+      pendingFiscalConditions: ['DIAN_TAX_RULES_NOT_APPROVED'],
+      pendingOperationalConditions: ['MATIAS_CONTRACT_AND_SANDBOX_NOT_VERIFIED'],
+    },
+    source: {
+      authority: 'BILLING_FROZEN_SOURCE',
+      invoiceNumber: 'SYNTH-001',
+      commercialStatus: 'ISSUED',
+      commercialIssuedAt: '2026-12-03T10:00:00.000Z',
+      commercialDueDate: null,
+      customerId: 'customer-synthetic-1',
+      thirdPartyId: null,
+    },
+    issuer: {
+      source: 'CURRENT_TENANT_MASTER',
+      legalName: 'Empresa Sintética S.A.S.',
+      taxId: '900000000',
+      verificationDigit: '1',
+      address: null,
+      city: null,
+      department: null,
+      municipality: null,
+      documentType: { sourceValue: 'NIT', resolution: pendingDocumentType },
+      profile: { status: 'NOT_CONFIGURED' },
+    },
+    buyer: {
+      authority: 'BILLING_FROZEN_SNAPSHOTS',
+      commercialSnapshot: {
+        customer: { legalName: 'Cliente Sintético', taxId: '900000001' },
+        thirdParty: {
+          legalName: null,
+          documentType: null,
+          personType: null,
+          documentNumber: null,
+          verificationDigit: null,
+        },
+      },
+      currentMasterSuggestions: {
+        customer: null,
+        thirdParty: null,
+        mustNotReplaceCommercialSnapshot: true,
+      },
+      documentType: { sourceValue: null, resolution: pendingDocumentType },
+      personType: {
+        sourceValue: null,
+        resolution: {
+          status: 'PENDING',
+          catalogId: 'DIAN_FE_PERSON_TYPE',
+          source: 'SYNTHETIC_UNCURATED_MAPPING',
+          catalogVersion: null,
+          reason: 'SOURCE_VALUE_MISSING',
+        },
+      },
+    },
+    lines: [
+      {
+        sourceBillingLineId: 'line-synthetic-1',
+        productServiceId: null,
+        description: 'Servicio sintético',
+        unitSnapshots: {
+          commercial: {
+            value: null,
+            source: 'NOT_CAPTURED_HISTORICALLY',
+            capturedAt: null,
+          },
+          fiscal: {
+            code: null,
+            label: null,
+            source: 'NOT_CAPTURED_HISTORICALLY',
+            capturedAt: null,
+          },
+        },
+        quantity: { coefficient: '1', scale: 0 },
+        unitPrice: { coefficient: '123456789', scale: 2 },
+        commercialAmounts: {
+          subtotal: { coefficient: '123456789', scale: 2 },
+          taxes: null,
+          lineTotal: null,
+          lineTotalSource: 'NOT_STORED_ON_BILLING_LINE',
+          taxRate: null,
+          taxRateIsClassification: false,
+        },
+        references: {
+          unitOfMeasure: {
+            status: 'PENDING',
+            catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
+            source: 'SYNTHETIC_UNCURATED_MAPPING',
+            catalogVersion: null,
+            reason: 'ENTRY_NOT_CURATED',
+          },
+          productService: {
+            status: 'PENDING',
+            catalogId: 'DIAN_FE_PRODUCT_SERVICE',
+            source: 'SYNTHETIC_UNCURATED_MAPPING',
+            catalogVersion: null,
+            reason: 'ENTRY_NOT_CURATED',
+          },
+          taxClassification: {
+            status: 'PENDING',
+            catalogId: 'DIAN_FE_TAX_CLASSIFICATION',
+            source: 'SYNTHETIC_UNCURATED_MAPPING',
+            catalogVersion: null,
+            reason: 'ENTRY_NOT_CURATED',
+          },
+        },
+      },
+    ],
+    totals: {
+      subtotal: { coefficient: '123456789', scale: 2 },
+      taxes: null,
+      total: { coefficient: '123456789', scale: 2 },
+      currency: resolvedCurrency,
+      currencyScale: 2,
+      amountsSource: 'BILLING_INVOICE_FROZEN_TOTALS',
+    },
+    payment: {
+      status: 'UNDECLARED',
+      declaration: null,
+      formCatalogResolution: null,
+      means: {
+        status: 'UNRESOLVED',
+        declaration: null,
+        catalogId: 'DIAN_FE_PAYMENT_MEANS',
+        catalogVersion: null,
+        sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
+        candidates: [],
+        reason: 'NO_PAYMENT_DECLARATION',
+      },
+      customerReceiptsConsulted: false,
+      commercialDueDateIsNotFiscalPaymentTerms: true,
+    },
+    dates: {
+      commercialIssuedAt: '2026-12-03T10:00:00.000Z',
+      commercialDueDate: null,
+      preparedAt: '2026-12-03T12:00:00.000Z',
+      fiscalIssueInstant: null,
+      timeZone: null,
+    },
+    references: { documentType: pendingDocumentType, currency: resolvedCurrency },
+    numbering: {
+      status: 'NOT_ALLOCATED',
+      configuredActiveRangeCount: 0,
+      number: null,
+      consecutiveReserved: false,
+    },
+    sourceIntegrity: { status: 'CONSISTENT', issues: [] },
+    pendingRequirements: [
+      {
+        code: 'ISSUER_PROFILE_NOT_CONFIGURED',
+        path: 'issuer.profile',
+        source: 'SYNTHETIC_FIXTURE',
+        reason: 'Synthetic unresolved state.',
+      },
+    ],
+    candidateSnapshotV2: {
+      status: 'NOT_BUILDABLE',
+      snapshot: null,
+      blockers: ['MATIAS_CONTRACT_AND_SANDBOX_NOT_VERIFIED'],
+    },
+    finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+    sideEffects: {
+      databaseWrites: false,
+      ledgerEntriesCreated: false,
+      numberingConsumed: false,
+      transmissionsCreated: false,
+      providerCalls: false,
+    },
+  };
+}

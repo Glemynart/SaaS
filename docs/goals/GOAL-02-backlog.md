@@ -3446,3 +3446,26 @@ identificar cuál fila corresponde al PAT protegido; su expiración individual
 queda pendiente. No se efectuaron escrituras ni transmisiones. La validación
 del laboratorio, este preflight de lectura y las pruebas unitarias no equivalen
 a contrato MATIAS completo, aprobación fiscal ni autorización de emisión.
+
+### Borrador de preparación fiscal v2 — 2026-12-07
+
+En `codex/h2-invoice-snapshot-v2` se integra, de forma tenant-scoped, una
+consulta ADMIN-only que arma un borrador fiscal v2 desde la factura Billing,
+preflight, perfil emisor, ubicación, declaraciones de pago y catálogo DIAN con
+procedencia registrada. La consulta usa la transacción tenant actual en
+`RepeatableRead`; el BFF responde `private, no-store` y la UI ofrece acceso
+desde la factura emitida. El borrador siempre permanece `INCOMPLETE` y
+`NOT_AUTHORIZED`: no escribe, no reserva numeración, no crea transmisiones y
+no llama a MATIAS ni a DIAN.
+
+Billing no congela actualmente el tipo de persona del tercero. Por eso el
+borrador devuelve ese campo histórico como ausente, conserva el maestro actual
+solo como sugerencia y deja `BUYER_PERSON_TYPE_MAPPING` pendiente; no infiere
+un snapshot retroactivo. Los códigos cuya versión o vigencia no queda
+demostrada por el paquete oficial también permanecen sin resolución aprobada.
+
+Validación local de esta rama: 53 pruebas API en cinco suites, 35 pruebas
+Web/BFF en cinco suites, typecheck API/Web, build API/Web, ESLint focalizado y
+Prettier. No se ejecutaron Browser E2E local ni pruebas PostgreSQL/RLS en esta
+rama; permanecen como validaciones integradas requeridas para la entrega. El
+test RLS de facturación ya presente en `main` no fue modificado ni ejecutado.

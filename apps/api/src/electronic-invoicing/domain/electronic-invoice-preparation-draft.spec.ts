@@ -1,0 +1,683 @@
+import { InvoiceStatus } from '@prisma/client';
+import type { ElectronicInvoicePreflightResult } from '../electronic-invoice-preflight.service';
+import { validateElectronicInvoiceSnapshotV2 } from './electronic-invoice-snapshot-v2';
+import {
+  buildElectronicInvoicePreparationDraftV2,
+  type BuildElectronicInvoicePreparationDraftInput,
+} from './electronic-invoice-preparation-draft';
+import { resolveFiscalUnitCandidate } from './fiscal-unit-candidates';
+
+const preflight: ElectronicInvoicePreflightResult = {
+  evaluation: 'LOCAL_CHECKS_PASSED',
+  source: {
+    invoiceId: 'invoice-a',
+    commercialStatus: InvoiceStatus.ISSUED,
+    tenantScoped: true,
+  },
+  commercial: { status: 'ELIGIBLE', blockers: [] },
+  accounting: { status: 'COHERENT', blockers: [] },
+  fiscal: { status: 'NO_CONFLICTS', conflicts: [] },
+  pendingFiscalConditions: ['DIAN_TAX_RULES_NOT_APPROVED'],
+  pendingOperationalConditions: ['MATIAS_CONTRACT_AND_SANDBOX_NOT_VERIFIED'],
+  finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+  consistency: 'ADVISORY_READ_ONLY_RECHECK_REQUIRED_BEFORE_ISSUANCE',
+  businessSideEffects: 'NONE',
+};
+
+function input(
+  overrides: Partial<BuildElectronicInvoicePreparationDraftInput> = {},
+): BuildElectronicInvoicePreparationDraftInput {
+  return {
+    tenantId: 'tenant-a',
+    environment: 'PRODUCCION',
+    preparedAt: new Date('2026-12-03T12:00:00.000Z'),
+    preflight,
+    invoice: {
+      id: 'invoice-a',
+      tenantId: 'tenant-a',
+      number: 'FAC-100',
+      status: InvoiceStatus.ISSUED,
+      commercialIssuedAt: '2026-12-02T14:30:00.000Z',
+      commercialDueDate: '2026-12-16',
+      subtotal: '100.00',
+      taxes: '19.00',
+      total: '119.00',
+      customerId: 'customer-a',
+      thirdPartyId: 'third-party-a',
+      customerLegalNameSnapshot: 'Cliente congelado',
+      customerTaxIdSnapshot: '900000001',
+      thirdPartyLegalNameSnapshot: 'Tercero congelado',
+      thirdPartyDocumentTypeSnapshot: 'NIT',
+      thirdPartyPersonTypeSnapshot: 'JURIDICA',
+      thirdPartyDocumentNumberSnapshot: '900000001',
+      thirdPartyVerificationDigitSnapshot: '1',
+      lines: [
+        {
+          id: 'line-a',
+          productServiceId: 'product-a',
+          description: 'Servicio de prueba',
+          commercialUnitSnapshot: null,
+          commercialUnitSource: null,
+          commercialUnitCapturedAt: null,
+          fiscalUnitCandidateSnapshot: null,
+          fiscalUnitSelectionSource: null,
+          fiscalUnitCapturedAt: null,
+          quantity: '1.250',
+          unitPrice: '80.00',
+          subtotal: '100.00',
+          taxRate: '19.00',
+          taxes: '19.00',
+        },
+      ],
+    },
+    tenant: {
+      legalName: 'Emisor de prueba',
+      displayName: 'Emisor',
+      taxId: '800000001',
+      verificationDigit: '1',
+      address: 'Calle 1',
+      city: 'Bogotá',
+      department: 'Cundinamarca',
+      municipality: {
+        id: 'municipality-a',
+        code: '11001',
+        name: 'Bogotá, D.C.',
+        department: 'Bogotá, D.C.',
+      },
+    },
+    issuerProfile: {
+      id: 'profile-a',
+      environment: 'PRODUCCION',
+      declaredTaxResponsibilities: ['O-13'],
+      activeNumberingRangeCount: 1,
+    },
+    customerMaster: {
+      id: 'customer-a',
+      legalName: 'Cliente actual',
+      taxId: '900000001',
+      address: 'Carrera 2',
+      status: 'ACTIVE',
+    },
+    thirdPartyMaster: {
+      id: 'third-party-a',
+      legalName: 'Tercero actual',
+      commercialName: null,
+      documentType: 'NIT',
+      documentNumber: '900000001',
+      verificationDigit: '1',
+      personType: 'JURIDICA',
+      address: 'Carrera 2',
+      municipality: null,
+    },
+    paymentDeclaration: null,
+    sourceIntegrityIssues: [],
+    ...overrides,
+  };
+}
+
+describe('electronic invoice preparation draft v2', () => {
+  it('preserves frozen Billing facts and exact decimal values without authorizing issuance', () => {
+    const draft = buildElectronicInvoicePreparationDraftV2(input());
+
+    expect(draft).toMatchObject({
+      contractVersion: 'electronic-invoice-preparation-draft/v2',
+      status: 'INCOMPLETE',
+      source: {
+        authority: 'BILLING_FROZEN_SOURCE',
+        invoiceNumber: 'FAC-100',
+        commercialIssuedAt: '2026-12-02T14:30:00.000Z',
+      },
+      buyer: {
+        authority: 'BILLING_FROZEN_SNAPSHOTS',
+        commercialSnapshot: {
+          customer: { legalName: 'Cliente congelado', taxId: '900000001' },
+          thirdParty: { personType: 'JURIDICA' },
+        },
+        currentMasterSuggestions: {
+          customer: { legalName: 'Cliente actual' },
+          mustNotReplaceCommercialSnapshot: true,
+        },
+      },
+      totals: {
+        subtotal: { coefficient: '10000', scale: 2 },
+        taxes: { coefficient: '1900', scale: 2 },
+        total: { coefficient: '11900', scale: 2 },
+      },
+      lines: [
+        {
+          quantity: { coefficient: '1250', scale: 3 },
+          unitPrice: { coefficient: '8000', scale: 2 },
+          commercialAmounts: {
+            subtotal: { coefficient: '10000', scale: 2 },
+            taxes: { coefficient: '1900', scale: 2 },
+            lineTotal: null,
+            taxRateIsClassification: false,
+          },
+        },
+      ],
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+      sideEffects: {
+        databaseWrites: false,
+        ledgerEntriesCreated: false,
+        numberingConsumed: false,
+        transmissionsCreated: false,
+        providerCalls: false,
+      },
+    });
+    expect(draft.status).not.toBe('READY');
+    expect(
+      validateElectronicInvoiceSnapshotV2(draft.candidateSnapshotV2.snapshot),
+    ).toContainEqual({ path: '', code: 'INVALID_FORMAT' });
+  });
+
+  it('does not infer fiscal payment terms from due dates or receipts', () => {
+    const draft = buildElectronicInvoicePreparationDraftV2(input());
+
+    expect(draft.payment).toMatchObject({
+      status: 'UNDECLARED',
+      declaration: null,
+      formCatalogResolution: null,
+      means: {
+        status: 'UNRESOLVED',
+        declaration: null,
+        catalogId: 'DIAN_FE_PAYMENT_MEANS',
+        catalogVersion: null,
+        sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
+        candidates: [],
+        reason: 'NO_PAYMENT_DECLARATION',
+      },
+      customerReceiptsConsulted: false,
+      commercialDueDateIsNotFiscalPaymentTerms: true,
+    });
+    expect(draft.dates).toMatchObject({
+      commercialIssuedAt: '2026-12-02T14:30:00.000Z',
+      commercialDueDate: '2026-12-16',
+      fiscalIssueInstant: null,
+      timeZone: null,
+    });
+  });
+
+  it('keeps unknown unit, product, tax and identity mappings pending', () => {
+    const draft = buildElectronicInvoicePreparationDraftV2(input());
+
+    expect(draft.references.documentType.status).toBe('RESOLVED');
+    expect(draft.references.currency.status).toBe('RESOLVED');
+    expect(draft.issuer.documentType.resolution.status).toBe('PENDING');
+    expect(draft.buyer.documentType.resolution.status).toBe('PENDING');
+    expect(draft.issuer.documentType.resolution).toMatchObject({
+      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+      candidate: { code: '31', label: 'NIT' },
+    });
+    expect(draft.buyer.documentType.resolution).toMatchObject({
+      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+      candidate: { code: '31', label: 'NIT' },
+    });
+    expect(draft.lines[0].references).toMatchObject({
+      unitOfMeasure: {
+        status: 'PENDING',
+        source: 'DIAN_FE_TOOLBOX',
+        catalogVersion: null,
+        reason: 'SOURCE_VALUE_MISSING',
+      },
+      productService: { status: 'PENDING' },
+      taxClassification: { status: 'PENDING' },
+    });
+    expect(draft.pendingRequirements.map(({ code }) => code)).toEqual(
+      expect.arrayContaining([
+        'ISSUER_IDENTIFICATION_TYPE_MAPPING',
+        'ISSUER_MUNICIPALITY_REFERENCE',
+        'ISSUER_TAX_RESPONSIBILITY_MAPPING',
+        'BUYER_PERSON_TYPE_MAPPING',
+        'UNIT_OF_MEASURE_REFERENCE',
+        'PRODUCT_SERVICE_REFERENCE',
+        'TAX_CLASSIFICATION',
+        'PAYMENT_DECLARATION',
+        'PAYMENT_TERMS_MAPPING_NOT_VERIFIED',
+        'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
+        'FISCAL_ISSUE_INSTANT',
+        'FISCAL_TIME_ZONE',
+        'NUMBERING_REVALIDATION',
+      ]),
+    );
+  });
+
+  it('preserves line units and keeps source-backed unit references pending', () => {
+    const resolved = resolveFiscalUnitCandidate('HUR');
+    expect(resolved.status).toBe('UNIQUE');
+    if (resolved.status !== 'UNIQUE') throw new Error('Expected unique HUR');
+
+    const capturedAt = new Date('2026-12-03T09:15:00.000Z');
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        invoice: {
+          ...input().invoice,
+          lines: [
+            {
+              ...input().invoice.lines[0],
+              commercialUnitSnapshot: 'Caja de 12',
+              commercialUnitSource: 'INVOICE_LINE_OVERRIDE',
+              commercialUnitCapturedAt: capturedAt,
+              fiscalUnitCandidateSnapshot: resolved.candidate,
+              fiscalUnitSelectionSource: 'INVOICE_LINE_OVERRIDE',
+              fiscalUnitCapturedAt: capturedAt,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(draft.lines[0].unitSnapshots).toEqual({
+      commercial: {
+        value: 'Caja de 12',
+        source: 'INVOICE_LINE_OVERRIDE',
+        capturedAt: capturedAt.toISOString(),
+      },
+      fiscal: {
+        code: 'HUR',
+        label: resolved.candidate.label,
+        source: 'INVOICE_LINE_OVERRIDE',
+        capturedAt: capturedAt.toISOString(),
+      },
+    });
+    expect(draft.lines[0].references.unitOfMeasure).toMatchObject({
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
+      source: 'DIAN_FE_TOOLBOX',
+      catalogVersion: null,
+      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+      candidate: { code: 'HUR' },
+    });
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+  });
+
+  it.each([
+    ['CC', '13'],
+    ['CE', '22'],
+    ['TI', '12'],
+    ['PA', '41'],
+    ['NIT', '31'],
+    ['PEP', '47'],
+    ['PPT', '48'],
+  ])(
+    'exposes the explicitly curated %s identity crosswalk as a pending DIAN candidate',
+    (internalType, candidateCode) => {
+      const base = input();
+      const draft = buildElectronicInvoicePreparationDraftV2(
+        input({
+          invoice: {
+            ...base.invoice,
+            thirdPartyDocumentTypeSnapshot: internalType,
+          },
+        }),
+      );
+
+      expect(draft.buyer.documentType.resolution).toMatchObject({
+        status: 'PENDING',
+        reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+        candidate: { code: candidateCode },
+      });
+      expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    },
+  );
+
+  it('keeps the internal PEP-tutor type unresolved without a DIAN crosswalk', () => {
+    const base = input();
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        invoice: {
+          ...base.invoice,
+          thirdPartyDocumentTypeSnapshot: 'PC',
+        },
+      }),
+    );
+
+    expect(draft.buyer.documentType.resolution).toMatchObject({
+      status: 'PENDING',
+      reason: 'INTERNAL_MAPPING_NOT_CURATED',
+    });
+    expect(draft.buyer.documentType.resolution).not.toHaveProperty('candidate');
+  });
+
+  it.each([
+    ['JURIDICA', '1'],
+    ['NATURAL', '2'],
+  ])(
+    'keeps the frozen %s party-type crosswalk as an unverified DIAN candidate',
+    (personType, code) => {
+      const base = input();
+      const draft = buildElectronicInvoicePreparationDraftV2(
+        input({
+          invoice: {
+            ...base.invoice,
+            thirdPartyPersonTypeSnapshot: personType,
+          },
+        }),
+      );
+
+      expect(draft.buyer.personType).toMatchObject({
+        sourceValue: personType,
+        resolution: {
+          status: 'PENDING',
+          catalogId: 'DIAN_FE_PERSON_TYPE',
+          reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+          candidate: { code },
+        },
+      });
+      expect(draft.candidateSnapshotV2.status).toBe('NOT_BUILDABLE');
+      expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    },
+  );
+
+  it('does not infer a buyer person type for historical invoices without the snapshot', () => {
+    const base = input();
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        invoice: { ...base.invoice, thirdPartyPersonTypeSnapshot: null },
+      }),
+    );
+
+    expect(draft.buyer.commercialSnapshot.thirdParty.personType).toBeNull();
+    expect(draft.buyer.personType).toMatchObject({
+      sourceValue: null,
+      resolution: {
+        status: 'PENDING',
+        catalogId: 'DIAN_FE_PERSON_TYPE',
+        reason: 'SOURCE_VALUE_MISSING',
+      },
+    });
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+  });
+
+  it('distinguishes absent source values from unknown codes in available tables', () => {
+    const base = input();
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        invoice: {
+          ...base.invoice,
+          thirdPartyDocumentTypeSnapshot: null,
+        },
+        tenant: { ...base.tenant, municipality: null },
+      }),
+    );
+
+    expect(draft.buyer.documentType.resolution).toMatchObject({
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_IDENTIFICATION_TYPE',
+      reason: 'SOURCE_VALUE_MISSING',
+    });
+  });
+
+  it('includes an explicitly attested declaration without resolving codes or authorizing issuance', () => {
+    const declaredAt = new Date('2026-12-03T14:00:00.000Z');
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        paymentDeclaration: {
+          id: 'declaration-1',
+          revision: 1,
+          paymentForm: 'CREDITO',
+          paymentDueDate: new Date('2026-12-20T00:00:00.000Z'),
+          paymentMeans: null,
+          otherPaymentMeansDescription: null,
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+          captureStage: 'AFTER_BILLING_ISSUE',
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+          technicalReferenceVersion: 'FEV_1.9',
+          attestedTerms: true,
+          actorType: 'HUMAN',
+          createdAt: declaredAt,
+        },
+      }),
+    );
+
+    expect(draft.payment).toMatchObject({
+      status: 'TERMS_DECLARED',
+      declaration: {
+        id: 'declaration-1',
+        revision: 1,
+        paymentForm: 'CREDITO',
+        paymentDueDate: '2026-12-20',
+        technicalReferenceVersion: 'FEV_1.9',
+        attestedTermsAtSale: true,
+        actorType: 'HUMAN',
+        declaredAt: declaredAt.toISOString(),
+      },
+      formCatalogResolution: {
+        status: 'PENDING',
+        reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+        candidate: {
+          catalogId: 'DIAN_FE_PAYMENT_FORM',
+          code: '2',
+          label: 'Crédito',
+          sourceCell: 'B6',
+        },
+      },
+      means: {
+        status: 'UNRESOLVED',
+        declaration: null,
+        catalogId: 'DIAN_FE_PAYMENT_MEANS',
+        catalogVersion: null,
+        candidates: [],
+      },
+      customerReceiptsConsulted: false,
+    });
+    expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
+      'PAYMENT_TERMS_MAPPING_NOT_VERIFIED',
+    );
+    expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
+      'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
+    );
+    expect(draft.payment.means.reason).toContain('FAN03');
+    expect(draft.pendingRequirements.map(({ code }) => code)).not.toContain(
+      'PAYMENT_DECLARATION',
+    );
+    expect(draft.candidateSnapshotV2).toMatchObject({
+      status: 'NOT_BUILDABLE',
+      snapshot: null,
+    });
+    expect(Array.isArray(draft.candidateSnapshotV2.blockers)).toBe(true);
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    expect(draft.numbering.consecutiveReserved).toBe(false);
+    expect(draft.sideEffects).toEqual({
+      databaseWrites: false,
+      ledgerEntriesCreated: false,
+      numberingConsumed: false,
+      transmissionsCreated: false,
+      providerCalls: false,
+    });
+  });
+
+  it('preserves a declared legal means without inventing its technical DIAN code', () => {
+    const declaredAt = new Date('2026-12-03T14:30:00.000Z');
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        paymentDeclaration: {
+          id: 'cash-declaration-1',
+          revision: 1,
+          paymentForm: 'CONTADO',
+          paymentDueDate: null,
+          paymentMeans: 'ELECTRONIC_TRANSFER',
+          otherPaymentMeansDescription: null,
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+          captureStage: 'AFTER_BILLING_ISSUE',
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+          technicalReferenceVersion: 'FEV_1.9',
+          attestedTerms: true,
+          actorType: 'HUMAN',
+          createdAt: declaredAt,
+        },
+      }),
+    );
+
+    const means = draft.payment.means;
+    expect(means).toMatchObject({
+      status: 'UNRESOLVED',
+      declaration: {
+        value: 'ELECTRONIC_TRANSFER',
+        otherDescription: null,
+        source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+        legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+        actorType: 'HUMAN',
+        declaredAt: declaredAt.toISOString(),
+        technicalCode: null,
+      },
+      catalogId: 'DIAN_FE_PAYMENT_MEANS',
+      catalogVersion: null,
+      sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
+    });
+    expect(means.candidates?.map(({ code, label }) => [code, label])).toEqual([
+      ['47', 'Transferencia Débito Bancaria'],
+      ['45', 'Transferencia Crédito Bancario'],
+      ['46', 'Transferencia Débito Interbancario'],
+      ['30', 'Transferencia Crédito'],
+      ['31', 'Transferencia Débito'],
+    ]);
+    expect(means.reason).toContain('varios códigos');
+    expect(draft.payment.means.declaration?.technicalCode).toBeNull();
+    expect(draft.payment.formCatalogResolution).toMatchObject({
+      status: 'PENDING',
+      candidate: { code: '1', label: 'Contado', sourceCell: 'B5' },
+    });
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    expect(draft.numbering.consecutiveReserved).toBe(false);
+    expect(draft.sideEffects.providerCalls).toBe(false);
+  });
+
+  it('shows exact source candidates for unambiguous means without emitting a fiscal code', () => {
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        paymentDeclaration: {
+          id: 'cash-declaration-2',
+          revision: 1,
+          paymentForm: 'CONTADO',
+          paymentDueDate: null,
+          paymentMeans: 'CASH',
+          otherPaymentMeansDescription: null,
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+          captureStage: 'AFTER_BILLING_ISSUE',
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+          technicalReferenceVersion: 'FEV_1.9',
+          attestedTerms: true,
+          actorType: 'HUMAN',
+          createdAt: new Date('2026-12-03T15:00:00.000Z'),
+        },
+      }),
+    );
+
+    expect(draft.payment.means).toMatchObject({
+      status: 'UNRESOLVED',
+      declaration: {
+        value: 'CASH',
+        technicalCode: null,
+      },
+    });
+    expect(draft.payment.means.candidates).toHaveLength(1);
+    expect(draft.payment.means.candidates?.[0]).toMatchObject({
+      status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
+      provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
+      code: '10',
+      label: 'Efectivo',
+      sourceCell: 'B3',
+      catalogVersion: null,
+      sourceArchiveSha256:
+        '868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5',
+    });
+    expect(draft.payment.means.reason).toContain('no se emite');
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+  });
+
+  it('retains ZZZ as a candidate for OTHER without rejecting it on length alone', () => {
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        paymentDeclaration: {
+          id: 'other-means-declaration',
+          revision: 1,
+          paymentForm: 'CONTADO',
+          paymentDueDate: null,
+          paymentMeans: 'OTHER',
+          otherPaymentMeansDescription: 'Cheque de prueba',
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+          captureStage: 'AFTER_BILLING_ISSUE',
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+          technicalReferenceVersion: 'FEV_1.9',
+          attestedTerms: true,
+          actorType: 'HUMAN',
+          createdAt: new Date('2026-12-03T15:30:00.000Z'),
+        },
+      }),
+    );
+
+    expect(draft.payment.means).toMatchObject({
+      declaration: {
+        value: 'OTHER',
+        otherDescription: 'Cheque de prueba',
+        technicalCode: null,
+      },
+    });
+    expect(draft.payment.means.candidates).toHaveLength(1);
+    expect(draft.payment.means.candidates?.[0]).toMatchObject({
+      code: 'ZZZ',
+      source: 'DIAN_FE_TOOLBOX',
+    });
+    expect(draft.payment.means.reason).toContain('FAN03');
+    expect(draft.payment.means.reason).toContain('1..3 caracteres');
+    expect(draft.payment.means.reason).toContain('“Otro*”');
+    expect(draft.payment.means.reason).toContain('no se emite');
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    expect(draft.sideEffects).toMatchObject({
+      numberingConsumed: false,
+      transmissionsCreated: false,
+      providerCalls: false,
+    });
+  });
+
+  it('marks incomplete issuer, absent profile, integrity issues and invalid decimals', () => {
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        issuerProfile: null,
+        tenant: {
+          ...input().tenant,
+          address: null,
+          municipality: null,
+        },
+        invoice: {
+          ...input().invoice,
+          total: '119.0',
+        },
+        sourceIntegrityIssues: [
+          {
+            code: 'CUSTOMER_MASTER_NOT_FOUND_IN_TENANT',
+            path: 'buyer.currentMasterSuggestions.customer',
+          },
+        ],
+      }),
+    );
+
+    expect(draft.sourceIntegrity.status).toBe('REQUIRES_REVIEW');
+    expect(draft.issuer.profile).toEqual({ status: 'NOT_CONFIGURED' });
+    expect(draft.pendingRequirements.map(({ code }) => code)).toEqual(
+      expect.arrayContaining([
+        'ISSUER_IDENTITY_FIELDS_REVIEW',
+        'ISSUER_MUNICIPALITY_REFERENCE',
+        'ISSUER_TAX_RESPONSIBILITY_MAPPING',
+        'ISSUER_PROFILE_NOT_CONFIGURED',
+        'SOURCE_DECIMAL_INVALID',
+        'ISSUANCE_PRECONDITIONS',
+      ]),
+    );
+  });
+
+  it('is deterministic for identical source and preparation date, but changes across dates', () => {
+    const first = buildElectronicInvoicePreparationDraftV2(input());
+    const second = buildElectronicInvoicePreparationDraftV2(
+      input({ preparedAt: new Date('2026-12-03T18:00:00.000Z') }),
+    );
+
+    expect(first.context.sourceHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(second.context.sourceHash).toBe(first.context.sourceHash);
+
+    const nextDay = buildElectronicInvoicePreparationDraftV2(
+      input({ preparedAt: new Date('2026-12-04T00:00:00.000Z') }),
+    );
+    expect(nextDay.context.sourceHash).not.toBe(first.context.sourceHash);
+  });
+});
