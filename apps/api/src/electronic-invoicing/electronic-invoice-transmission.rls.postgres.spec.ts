@@ -20,8 +20,11 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
   const invoiceA = `rls-fe-tx-invoice-a-${suffix}`;
   const invoiceB = `rls-fe-tx-invoice-b-${suffix}`;
   const transmissionA = `rls-fe-tx-transmission-a-${suffix}`;
+  const transmissionB = `rls-fe-tx-transmission-b-${suffix}`;
   const attemptA = `rls-fe-tx-attempt-a-${suffix}`;
+  const attemptB = `rls-fe-tx-attempt-b-${suffix}`;
   const resultA = `rls-fe-tx-result-a-${suffix}`;
+  const evidenceA = `rls-fe-tx-evidence-a-${suffix}`;
   const transitionA = `rls-fe-tx-transition-a-${suffix}`;
   const tenantContext = new TenantContextService();
   const prisma = new PrismaService();
@@ -38,6 +41,9 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
     await prisma.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO "${role}"`);
     await prisma.$executeRawUnsafe(
       `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "facturas_electronicas", "transmisiones_facturas_electronicas", "intentos_facturas_electronicas", "resultados_intentos_facturas_electronicas", "transiciones_facturas_electronicas" TO "${role}"`,
+    );
+    await prisma.$executeRawUnsafe(
+      `GRANT SELECT, INSERT ON TABLE "evidencias_intentos_facturas_electronicas" TO "${role}"`,
     );
     await prisma.tenant.createMany({
       data: [tenantData(tenantA), tenantData(tenantB)],
@@ -76,8 +82,26 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
         contractVersion: '1',
       },
     });
+    await prisma.facturaElectronicaTransmision.create({
+      data: {
+        id: transmissionB,
+        tenantId: tenantB,
+        facturaElectronicaId: invoiceB,
+        eventoId: 'issue-event-1',
+        claveIdempotencia: 'b'.repeat(64),
+        versionPayload: '1',
+        hashPayload: payloadHash,
+        payloadCanonico: payload,
+        providerId: 'fake-test',
+        contractVersion: '1',
+      },
+    });
     await prisma.facturaElectronicaTransmision.update({
       where: { id: transmissionA },
+      data: { ultimoIntento: 1 },
+    });
+    await prisma.facturaElectronicaTransmision.update({
+      where: { id: transmissionB },
       data: { ultimoIntento: 1 },
     });
     await prisma.intentoFacturaElectronica.create({
@@ -91,12 +115,38 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
         contractVersion: '1',
       },
     });
+    await prisma.intentoFacturaElectronica.create({
+      data: {
+        id: attemptB,
+        tenantId: tenantB,
+        transmisionId: transmissionB,
+        numeroIntento: 1,
+        tipo: 'ENVIO',
+        providerId: 'fake-test',
+        contractVersion: '1',
+      },
+    });
     await prisma.resultadoIntentoFacturaElectronica.create({
       data: {
         id: resultA,
         tenantId: tenantA,
         intentoId: attemptA,
         estado: 'DESCONOCIDO',
+      },
+    });
+    await prisma.evidenciaIntentoFacturaElectronica.create({
+      data: {
+        id: evidenceA,
+        tenantId: tenantA,
+        intentoId: attemptA,
+        providerDocumentUuid: '44444444-4444-4444-8444-444444444444',
+        artifactId: 'manifest-xml-1',
+        tipo: 'XML',
+        nombreArchivo: 'invoice.xml',
+        contenidoType: 'application/xml',
+        storageKey: `${tenantA}/facturacion-electronica/${transmissionA}/${attemptA}/manifest/manifest-xml-1/${'e'.repeat(64)}`,
+        sha256: 'e'.repeat(64),
+        byteLength: 10,
       },
     });
     await prisma.transicionFacturaElectronica.create({
@@ -115,11 +165,19 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
   });
 
   afterAll(async () => {
+    // Evidence intentionally restricts parent-attempt deletion. Remove only
+    // fixture rows created by this disposable integration spec first.
+    await prisma.evidenciaIntentoFacturaElectronica.deleteMany({
+      where: { tenantId: { in: [tenantA, tenantB] } },
+    });
     await prisma.tenant.deleteMany({
       where: { id: { in: [tenantA, tenantB] } },
     });
     await prisma.$executeRawUnsafe(
       `REVOKE ALL PRIVILEGES ON TABLE "facturas_electronicas", "transmisiones_facturas_electronicas", "intentos_facturas_electronicas", "resultados_intentos_facturas_electronicas", "transiciones_facturas_electronicas" FROM "${role}"`,
+    );
+    await prisma.$executeRawUnsafe(
+      `REVOKE ALL PRIVILEGES ON TABLE "evidencias_intentos_facturas_electronicas" FROM "${role}"`,
     );
     await prisma.$executeRawUnsafe(
       `REVOKE ALL PRIVILEGES ON SCHEMA public FROM "${role}"`,
@@ -134,6 +192,7 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
         transmissions: await client.facturaElectronicaTransmision.findMany(),
         attempts: await client.intentoFacturaElectronica.findMany(),
         results: await client.resultadoIntentoFacturaElectronica.findMany(),
+        evidence: await client.evidenciaIntentoFacturaElectronica.findMany(),
         transitions: await client.transicionFacturaElectronica.findMany(),
       })),
     );
@@ -142,6 +201,7 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
     ]);
     expect(tenantRows.attempts.map(({ id }) => id)).toEqual([attemptA]);
     expect(tenantRows.results.map(({ id }) => id)).toEqual([resultA]);
+    expect(tenantRows.evidence.map(({ id }) => id)).toEqual([evidenceA]);
     expect(tenantRows.transitions.map(({ id }) => id)).toEqual([transitionA]);
 
     const otherTenantRows = await runAsTenant(tenantB, () =>
@@ -149,6 +209,7 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
         transmissions: await client.facturaElectronicaTransmision.findMany(),
         attempts: await client.intentoFacturaElectronica.findMany(),
         results: await client.resultadoIntentoFacturaElectronica.findMany(),
+        evidence: await client.evidenciaIntentoFacturaElectronica.findMany(),
         transitions: await client.transicionFacturaElectronica.findMany(),
       })),
     );
@@ -156,6 +217,7 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
       transmissions: [],
       attempts: [],
       results: [],
+      evidence: [],
       transitions: [],
     });
   });
@@ -181,21 +243,95 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
       ),
     ).rejects.toThrow();
 
+    await expect(
+      runAsTenant(tenantA, () =>
+        tenantPrisma.execute((client) =>
+          client.evidenciaIntentoFacturaElectronica.create({
+            data: {
+              tenantId: tenantB,
+              intentoId: attemptB,
+              providerDocumentUuid: '44444444-4444-4444-8444-444444444444',
+              artifactId: 'cross-tenant-artifact',
+              tipo: 'XML',
+              nombreArchivo: 'other.xml',
+              contenidoType: 'application/xml',
+              storageKey: `${tenantB}/facturacion-electronica/${transmissionB}/${attemptB}/manifest/cross-tenant/${'f'.repeat(64)}`,
+              sha256: 'f'.repeat(64),
+              byteLength: 1,
+            },
+          }),
+        ),
+      ),
+    ).rejects.toThrow();
+
     const unscoped = await runAsRlsRole(async (client) => ({
       transmissions: await client.facturaElectronicaTransmision.findMany(),
       attempts: await client.intentoFacturaElectronica.findMany(),
       results: await client.resultadoIntentoFacturaElectronica.findMany(),
+      evidence: await client.evidenciaIntentoFacturaElectronica.findMany(),
       transitions: await client.transicionFacturaElectronica.findMany(),
     }));
     expect(unscoped).toEqual({
       transmissions: [],
       attempts: [],
       results: [],
+      evidence: [],
       transitions: [],
     });
   });
 
   it('keeps transmission identity, attempts, outcomes, and transitions append-only', async () => {
+    const evidenceOnlyAttemptId = `rls-fe-tx-evidence-only-attempt-${suffix}`;
+    const evidenceOnlyId = `rls-fe-tx-evidence-only-${suffix}`;
+    await prisma.facturaElectronicaTransmision.update({
+      where: { id: transmissionA },
+      data: { ultimoIntento: 2 },
+    });
+    await prisma.intentoFacturaElectronica.create({
+      data: {
+        id: evidenceOnlyAttemptId,
+        tenantId: tenantA,
+        transmisionId: transmissionA,
+        numeroIntento: 2,
+        tipo: 'ENVIO',
+        providerId: 'fake-test',
+        contractVersion: '1',
+      },
+    });
+    await prisma.evidenciaIntentoFacturaElectronica.create({
+      data: {
+        id: evidenceOnlyId,
+        tenantId: tenantA,
+        intentoId: evidenceOnlyAttemptId,
+        providerDocumentUuid: '55555555-5555-4555-8555-555555555555',
+        artifactId: 'evidence-only',
+        tipo: 'XML',
+        nombreArchivo: 'evidence-only.xml',
+        contenidoType: 'application/xml',
+        storageKey: `${tenantA}/facturacion-electronica/evidence-only/${'f'.repeat(64)}`,
+        sha256: 'f'.repeat(64),
+        byteLength: 1,
+      },
+    });
+    const evidenceForeignKey = await prisma.$queryRawUnsafe<
+      Array<{ delete_action: string }>
+    >(
+      `SELECT CASE "confdeltype" WHEN 'r' THEN 'RESTRICT' ELSE 'OTHER' END AS delete_action
+       FROM "pg_constraint"
+       WHERE "conname" = 'evidencias_intento_fe_attempt_tenant_fkey'`,
+    );
+    expect(evidenceForeignKey).toEqual([{ delete_action: 'RESTRICT' }]);
+    await expect(
+      prisma.intentoFacturaElectronica.delete({
+        where: { id: evidenceOnlyAttemptId },
+      }),
+    ).rejects.toThrow();
+    await expect(
+      prisma.evidenciaIntentoFacturaElectronica.findUnique({
+        where: { id: evidenceOnlyId },
+      }),
+    ).resolves.toMatchObject({ id: evidenceOnlyId });
+
     await expect(
       prisma.facturaElectronicaTransmision.update({
         where: { id: transmissionA },
@@ -205,7 +341,7 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
     await expect(
       prisma.facturaElectronicaTransmision.update({
         where: { id: transmissionA },
-        data: { ultimoIntento: 3 },
+        data: { ultimoIntento: 4 },
       }),
     ).rejects.toThrow();
     await expect(
@@ -234,6 +370,25 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
         where: { id: resultA },
       }),
     ).rejects.toThrow();
+    await expect(
+      runAsTenant(tenantA, () =>
+        tenantPrisma.execute((client) =>
+          client.evidenciaIntentoFacturaElectronica.update({
+            where: { id: evidenceA },
+            data: { nombreArchivo: 'changed.xml' },
+          }),
+        ),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      runAsTenant(tenantA, () =>
+        tenantPrisma.execute((client) =>
+          client.evidenciaIntentoFacturaElectronica.delete({
+            where: { id: evidenceA },
+          }),
+        ),
+      ),
+    ).rejects.toThrow();
   });
 
   it('requires a persisted provider result with evidence before terminal state', async () => {
@@ -244,17 +399,17 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
       }),
     ).rejects.toThrow();
 
-    const attemptB = `rls-fe-tx-attempt-b-${suffix}`;
+    const reconciliationAttemptA = `rls-fe-tx-reconciliation-attempt-a-${suffix}`;
     await prisma.facturaElectronicaTransmision.update({
       where: { id: transmissionA },
-      data: { ultimoIntento: 2 },
+      data: { ultimoIntento: 3 },
     });
     await prisma.intentoFacturaElectronica.create({
       data: {
-        id: attemptB,
+        id: reconciliationAttemptA,
         tenantId: tenantA,
         transmisionId: transmissionA,
-        numeroIntento: 2,
+        numeroIntento: 3,
         tipo: 'CONCILIACION',
         providerId: 'fake-test',
         contractVersion: '1',
@@ -264,12 +419,12 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
       data: {
         id: `rls-fe-tx-result-b-${suffix}`,
         tenantId: tenantA,
-        intentoId: attemptB,
+        intentoId: reconciliationAttemptA,
         estado: 'ACEPTADO',
         providerReference: 'provider-reference-test',
         providerAcceptedAt: new Date('2026-10-15T12:00:00.000Z'),
         contenidoTypeEvidencia: 'application/json',
-        storageKeyEvidencia: `${tenantA}/facturacion-electronica/${transmissionA}/${attemptB}/evidence`,
+        storageKeyEvidencia: `${tenantA}/facturacion-electronica/${transmissionA}/${reconciliationAttemptA}/evidence`,
         sha256Evidencia: 'd'.repeat(64),
       },
     });

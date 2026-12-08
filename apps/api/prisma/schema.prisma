@@ -2440,6 +2440,7 @@ model IntentoFacturaElectronica {
 
   resultado    ResultadoIntentoFacturaElectronica?
   transiciones TransicionFacturaElectronica[]
+  evidencias   EvidenciaIntentoFacturaElectronica[]
 
   @@unique([id, tenantId], map: "intentos_fe_id_tenant_key")
   @@unique([id, tenantId, transmisionId], map: "intentos_fe_id_tenant_transmission_key")
@@ -2473,6 +2474,29 @@ model ResultadoIntentoFacturaElectronica {
   @@map("resultados_intentos_facturas_electronicas")
 }
 
+// Provider manifest files are stored as immutable, private, tenant-scoped records.
+model EvidenciaIntentoFacturaElectronica {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+
+  tenantId             String
+  intentoId            String
+  intento              IntentoFacturaElectronica @relation(fields: [intentoId, tenantId], references: [id, tenantId], onDelete: Restrict, map: "evidencias_intento_fe_attempt_tenant_fkey")
+  providerDocumentUuid String                    @db.VarChar(36)
+  artifactId           String                    @db.VarChar(200)
+  tipo                 String                    @db.VarChar(40)
+  nombreArchivo        String                    @db.VarChar(180)
+  contenidoType        String                    @db.VarChar(120)
+  storageKey           String                    @db.VarChar(500)
+  sha256               String                    @db.Char(64)
+  byteLength           Int
+
+  @@unique([id, tenantId], map: "evidencias_intento_fe_id_tenant_key")
+  @@unique([tenantId, intentoId, artifactId], map: "evidencias_intento_fe_artifact_key")
+  @@unique([tenantId, storageKey], map: "evidencias_intento_fe_storage_key")
+  @@index([tenantId, intentoId, createdAt], map: "evidencias_intento_fe_tenant_attempt_idx")
+  @@map("evidencias_intentos_facturas_electronicas")
+}
 model TransicionFacturaElectronica {
   id        String   @id @default(uuid())
   createdAt DateTime @default(now())

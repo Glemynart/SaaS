@@ -24,7 +24,10 @@ import { ElectronicInvoiceProviderNotSentError } from './provider/electronic-inv
 import { transitionElectronicInvoice } from './domain/electronic-invoice';
 
 const MAX_EVIDENCE_BYTES = 20 * 1024 * 1024;
+const MAX_MANIFEST_EVIDENCE_ARTIFACTS = 10;
 const MAX_CANONICAL_PAYLOAD_BYTES = 5 * 1024 * 1024;
+const PROVIDER_DOCUMENT_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ALLOWED_EVIDENCE_TYPES = new Set([
   'application/json',
   'application/pdf',
@@ -65,6 +68,22 @@ export type ExecuteProviderAttemptInput = Readonly<{
   transmissionId: string;
   type: TipoIntentoFacturaElectronica;
   provider: ElectronicInvoiceProviderPort;
+}>;
+
+/** Bytes must come from a separately reviewed, fixed-origin downloader. */
+export type ProviderManifestEvidenceArtifact = Readonly<{
+  artifactId: string;
+  type: string;
+  fileName: string;
+  contentType: string;
+  bytes: Buffer;
+}>;
+
+export type RecordProviderManifestEvidenceInput = Readonly<{
+  transmissionId: string;
+  attemptId: string;
+  documentUuid: string;
+  artifacts: readonly ProviderManifestEvidenceArtifact[];
 }>;
 
 const RECENT_TRANSMISSIONS_LIMIT = 50;
@@ -814,6 +833,290 @@ export class ElectronicInvoiceTransmissionService {
     }
   }
 
+  /**
+   * Appends files already obtained by a separately authorized downloader.
+   * This method never follows manifest URLs, performs HTTP, or exposes storage
+   * keys. Uploads happen before the database transaction; a failed transaction
+   * may leave private orphan objects for a separate, explicit reconciliation.
+   */
+  async recordProviderManifestEvidence(
+    input: RecordProviderManifestEvidenceInput,
+  ) {
+    const artifacts = normalizeManifestEvidenceArtifacts(input.artifacts);
+    const documentUuid = input.documentUuid.trim().toLowerCase();
+    if (
+      !isSafeIdentifier(input.transmissionId) ||
+      !isSafeIdentifier(input.attemptId) ||
+      !PROVIDER_DOCUMENT_UUID_PATTERN.test(documentUuid)
+    ) {
+      throw new BadRequestException(
+        'La identidad del manifiesto de evidencia no es válida.',
+      );
+    }
+
+    const initial = await this.tenantPrisma.execute(async (prisma, context) => {
+      const attempt = await prisma.intentoFacturaElectronica.findFirst({
+        where: {
+          id: input.attemptId,
+          tenantId: context.tenantId,
+          transmisionId: input.transmissionId,
+        },
+        include: { resultado: { select: { providerReference: true } } },
+      });
+      if (!attempt)
+        throw new NotFoundException('Intento de transmisión no encontrado.');
+      assertManifestCanAttach(attempt, documentUuid);
+      const existing = await prisma.evidenciaIntentoFacturaElectronica.findMany(
+        {
+          where: {
+            tenantId: context.tenantId,
+            intentoId: input.attemptId,
+            artifactId: { in: artifacts.map(({ artifactId }) => artifactId) },
+          },
+        },
+      );
+      const existingByArtifactId = new Map(
+        existing.map((evidence) => [evidence.artifactId, evidence]),
+      );
+      for (const artifact of artifacts) {
+        const current = existingByArtifactId.get(artifact.artifactId);
+        if (current) {
+          assertSameManifestEvidence(current, {
+            ...artifact,
+            tenantId: context.tenantId,
+            intentoId: input.attemptId,
+            providerDocumentUuid: documentUuid,
+            storageKey: manifestEvidenceStorageKey({
+              tenantId: context.tenantId,
+              transmissionId: input.transmissionId,
+              attemptId: input.attemptId,
+              artifactId: artifact.artifactId,
+              sha256: artifact.sha256,
+            }),
+          });
+        }
+      }
+      return {
+        tenantId: context.tenantId,
+        existingByArtifactId,
+      };
+    });
+
+    for (const artifact of artifacts) {
+      const storageKey = manifestEvidenceStorageKey({
+        tenantId: initial.tenantId,
+        transmissionId: input.transmissionId,
+        attemptId: input.attemptId,
+        artifactId: artifact.artifactId,
+        sha256: artifact.sha256,
+      });
+      const existing = initial.existingByArtifactId.get(artifact.artifactId);
+      if (existing) {
+        await this.assertStoredManifestEvidence(storageKey, artifact);
+        continue;
+      }
+
+      if (await this.storage.objectExists(storageKey)) {
+        await this.assertStoredManifestEvidence(storageKey, artifact);
+        continue;
+      }
+      const stored = await this.storage.putObject({
+        key: storageKey,
+        body: artifact.bytes,
+        contentType: artifact.contentType,
+      });
+      if (
+        stored.key !== storageKey ||
+        stored.size !== artifact.byteLength ||
+        (stored.contentType !== undefined &&
+          stored.contentType !== artifact.contentType)
+      ) {
+        throw new ConflictException(
+          'El almacenamiento no confirmó la evidencia completa.',
+        );
+      }
+    }
+
+    try {
+      const records = await this.tenantPrisma.execute(
+        async (prisma, context) => {
+          const attempt = await prisma.intentoFacturaElectronica.findFirst({
+            where: {
+              id: input.attemptId,
+              tenantId: context.tenantId,
+              transmisionId: input.transmissionId,
+            },
+            include: { resultado: { select: { providerReference: true } } },
+          });
+          if (!attempt)
+            throw new NotFoundException(
+              'Intento de transmisión no encontrado.',
+            );
+          assertManifestCanAttach(attempt, documentUuid);
+          const existing =
+            await prisma.evidenciaIntentoFacturaElectronica.findMany({
+              where: {
+                tenantId: context.tenantId,
+                intentoId: input.attemptId,
+                artifactId: {
+                  in: artifacts.map(({ artifactId }) => artifactId),
+                },
+              },
+            });
+          const existingByArtifactId = new Map(
+            existing.map((evidence) => [evidence.artifactId, evidence]),
+          );
+          const created: typeof existing = [];
+          const persisted: typeof existing = [];
+          for (const artifact of artifacts) {
+            const expected = {
+              ...artifact,
+              tenantId: context.tenantId,
+              intentoId: input.attemptId,
+              providerDocumentUuid: documentUuid,
+              storageKey: manifestEvidenceStorageKey({
+                tenantId: context.tenantId,
+                transmissionId: input.transmissionId,
+                attemptId: input.attemptId,
+                artifactId: artifact.artifactId,
+                sha256: artifact.sha256,
+              }),
+            };
+            const current = existingByArtifactId.get(artifact.artifactId);
+            if (current) {
+              assertSameManifestEvidence(current, expected);
+              persisted.push(current);
+              continue;
+            }
+            const record =
+              await prisma.evidenciaIntentoFacturaElectronica.create({
+                data: {
+                  id: randomUUID(),
+                  tenantId: expected.tenantId,
+                  intentoId: expected.intentoId,
+                  providerDocumentUuid: expected.providerDocumentUuid,
+                  artifactId: expected.artifactId,
+                  tipo: expected.type,
+                  nombreArchivo: expected.fileName,
+                  contenidoType: expected.contentType,
+                  storageKey: expected.storageKey,
+                  sha256: expected.sha256,
+                  byteLength: expected.byteLength,
+                },
+              });
+            created.push(record);
+            persisted.push(record);
+          }
+
+          if (created.length > 0) {
+            const manifestHash = sha256(
+              artifacts
+                .map(({ artifactId, type, contentType, sha256, byteLength }) =>
+                  JSON.stringify([
+                    artifactId,
+                    type,
+                    contentType,
+                    sha256,
+                    byteLength,
+                  ]),
+                )
+                .sort()
+                .join('\n'),
+            );
+            await this.audit.log(
+              {
+                tenantId: context.tenantId,
+                userId: context.userId,
+                action: 'ELECTRONIC_INVOICE_EVIDENCE_MANIFEST_RECORDED',
+                entityType: 'IntentoFacturaElectronica',
+                entityId: attempt.id,
+                metadata: {
+                  transmissionId: input.transmissionId,
+                  attemptId: attempt.id,
+                  artifactCount: created.length,
+                  manifestHash,
+                },
+              },
+              prisma,
+            );
+          }
+          return { records: persisted, addedCount: created.length };
+        },
+      );
+      return toManifestEvidenceResult(records);
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const committed = await this.tenantPrisma.execute(
+          async (prisma, context) => {
+            const attempt = await prisma.intentoFacturaElectronica.findFirst({
+              where: {
+                id: input.attemptId,
+                tenantId: context.tenantId,
+                transmisionId: input.transmissionId,
+              },
+              include: { resultado: { select: { providerReference: true } } },
+            });
+            if (!attempt)
+              throw new NotFoundException(
+                'Intento de transmisión no encontrado.',
+              );
+            assertManifestCanAttach(attempt, documentUuid);
+            const rows =
+              await prisma.evidenciaIntentoFacturaElectronica.findMany({
+                where: {
+                  tenantId: context.tenantId,
+                  intentoId: input.attemptId,
+                  artifactId: {
+                    in: artifacts.map(({ artifactId }) => artifactId),
+                  },
+                },
+              });
+            const byArtifactId = new Map(
+              rows.map((evidence) => [evidence.artifactId, evidence]),
+            );
+            if (rows.length !== artifacts.length) throw error;
+            for (const artifact of artifacts) {
+              const row = byArtifactId.get(artifact.artifactId);
+              if (!row) throw error;
+              assertSameManifestEvidence(row, {
+                ...artifact,
+                tenantId: context.tenantId,
+                intentoId: input.attemptId,
+                providerDocumentUuid: documentUuid,
+                storageKey: manifestEvidenceStorageKey({
+                  tenantId: context.tenantId,
+                  transmissionId: input.transmissionId,
+                  attemptId: input.attemptId,
+                  artifactId: artifact.artifactId,
+                  sha256: artifact.sha256,
+                }),
+              });
+            }
+            return { records: rows, addedCount: 0 };
+          },
+        );
+        return toManifestEvidenceResult(committed);
+      }
+      throw error;
+    }
+  }
+
+  private async assertStoredManifestEvidence(
+    storageKey: string,
+    artifact: NormalizedManifestEvidenceArtifact,
+  ) {
+    const bytes = await this.storage.getObject(storageKey);
+    const digest = sha256Bytes(bytes);
+    if (bytes.length !== artifact.byteLength || digest !== artifact.sha256) {
+      throw new ConflictException(
+        'La evidencia almacenada no coincide con su checksum.',
+      );
+    }
+  }
+
   /** A thrown provider/network error is safe to retry only if absence was confirmed. */
   async recordFailure(
     transmissionId: string,
@@ -1004,6 +1307,224 @@ export class ElectronicInvoiceTransmissionService {
 
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function sha256Bytes(value: Buffer): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+type NormalizedManifestEvidenceArtifact = Readonly<{
+  artifactId: string;
+  type: string;
+  fileName: string;
+  contentType: string;
+  bytes: Buffer;
+  sha256: string;
+  byteLength: number;
+}>;
+
+function normalizeManifestEvidenceArtifacts(
+  artifacts: readonly ProviderManifestEvidenceArtifact[],
+): NormalizedManifestEvidenceArtifact[] {
+  const untrustedArtifacts: unknown = artifacts;
+  if (
+    !Array.isArray(untrustedArtifacts) ||
+    untrustedArtifacts.length < 1 ||
+    untrustedArtifacts.length > MAX_MANIFEST_EVIDENCE_ARTIFACTS
+  ) {
+    throw new BadRequestException(
+      'La cantidad de archivos de evidencia no está permitida.',
+    );
+  }
+  const artifactValues = untrustedArtifacts as unknown[];
+  const allowedKeys = new Set([
+    'artifactId',
+    'type',
+    'fileName',
+    'contentType',
+    'bytes',
+  ]);
+  const seenArtifactIds = new Set<string>();
+  let totalBytes = 0;
+  const normalized = artifactValues.map((value) => {
+    if (
+      !isRecord(value) ||
+      (Object.getPrototypeOf(value) !== Object.prototype &&
+        Object.getPrototypeOf(value) !== null) ||
+      Reflect.ownKeys(value).some(
+        (key) => typeof key !== 'string' || !allowedKeys.has(key),
+      )
+    ) {
+      throw new BadRequestException(
+        'El manifiesto contiene campos no permitidos.',
+      );
+    }
+
+    const artifactIdValue = value.artifactId;
+    const typeValue = value.type;
+    const fileNameValue = value.fileName;
+    const contentTypeValue = value.contentType;
+    const bytesValue = value.bytes;
+    if (
+      typeof artifactIdValue !== 'string' ||
+      typeof typeValue !== 'string' ||
+      typeof fileNameValue !== 'string' ||
+      typeof contentTypeValue !== 'string' ||
+      !Buffer.isBuffer(bytesValue)
+    ) {
+      throw new BadRequestException(
+        'Los metadatos de un archivo de evidencia no son válidos.',
+      );
+    }
+    const artifactId = artifactIdValue.trim();
+    const type = typeValue.trim().toUpperCase();
+    const fileName = fileNameValue.trim();
+    if (
+      !/^[A-Za-z0-9_-]{1,200}$/.test(artifactId) ||
+      seenArtifactIds.has(artifactId) ||
+      !/^[A-Z0-9 _-]{1,40}$/.test(type) ||
+      !fileName ||
+      fileName.length > 180 ||
+      fileName.includes('/') ||
+      fileName.includes('\\') ||
+      [...fileName].some((character) => {
+        const code = character.charCodeAt(0);
+        return code <= 0x1f || code === 0x7f;
+      })
+    ) {
+      throw new BadRequestException(
+        'Los metadatos de un archivo de evidencia no son válidos.',
+      );
+    }
+    seenArtifactIds.add(artifactId);
+    const bytes = Buffer.from(bytesValue);
+    const content = inspectEvidence({
+      contentType: contentTypeValue,
+      bytes,
+    });
+    totalBytes += bytes.length;
+    if (totalBytes > MAX_EVIDENCE_BYTES) {
+      throw new BadRequestException(
+        'El tamaño total del manifiesto de evidencia excede el límite.',
+      );
+    }
+    return {
+      artifactId,
+      type,
+      fileName,
+      contentType: content.contentType,
+      bytes,
+      sha256: content.sha256,
+      byteLength: bytes.length,
+    };
+  });
+  return normalized;
+}
+
+function isSafeIdentifier(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,200}$/.test(value);
+}
+
+function manifestEvidenceStorageKey(input: {
+  tenantId: string;
+  transmissionId: string;
+  attemptId: string;
+  artifactId: string;
+  sha256: string;
+}): string {
+  if (
+    !isSafeIdentifier(input.tenantId) ||
+    !isSafeIdentifier(input.transmissionId) ||
+    !isSafeIdentifier(input.attemptId) ||
+    !/^[A-Za-z0-9_-]{1,200}$/.test(input.artifactId) ||
+    !/^[a-f0-9]{64}$/.test(input.sha256)
+  ) {
+    throw new BadRequestException('La ruta privada de evidencia no es válida.');
+  }
+  const transmissionKey = sha256(input.transmissionId).slice(0, 32);
+  const attemptKey = sha256(input.attemptId).slice(0, 32);
+  const artifactKey = sha256(input.artifactId).slice(0, 32);
+  return `${input.tenantId}/facturacion-electronica/${transmissionKey}/${attemptKey}/manifest/${artifactKey}/${input.sha256}`;
+}
+
+function assertManifestCanAttach(
+  attempt: {
+    tipo: TipoIntentoFacturaElectronica;
+    resultado: { providerReference: string | null } | null;
+  },
+  documentUuid: string,
+) {
+  if (
+    attempt.tipo !== TipoIntentoFacturaElectronica.CONCILIACION ||
+    !attempt.resultado?.providerReference ||
+    attempt.resultado.providerReference.toLowerCase() !== documentUuid
+  ) {
+    throw new ConflictException(
+      'El manifiesto no corresponde al resultado de conciliación del intento.',
+    );
+  }
+}
+
+function assertSameManifestEvidence(
+  existing: {
+    tenantId: string;
+    intentoId: string;
+    providerDocumentUuid: string;
+    artifactId: string;
+    tipo: string;
+    nombreArchivo: string;
+    contenidoType: string;
+    storageKey: string;
+    sha256: string;
+    byteLength: number;
+  },
+  expected: NormalizedManifestEvidenceArtifact & {
+    tenantId: string;
+    intentoId: string;
+    providerDocumentUuid: string;
+    storageKey: string;
+  },
+) {
+  if (
+    existing.tenantId !== expected.tenantId ||
+    existing.intentoId !== expected.intentoId ||
+    existing.providerDocumentUuid !== expected.providerDocumentUuid ||
+    existing.artifactId !== expected.artifactId ||
+    existing.tipo !== expected.type ||
+    existing.nombreArchivo !== expected.fileName ||
+    existing.contenidoType !== expected.contentType ||
+    existing.storageKey !== expected.storageKey ||
+    existing.sha256 !== expected.sha256 ||
+    existing.byteLength !== expected.byteLength
+  ) {
+    throw new ConflictException(
+      'El identificador de evidencia ya existe con otro contenido o metadatos.',
+    );
+  }
+}
+
+function toManifestEvidenceResult(input: {
+  records: readonly {
+    artifactId: string;
+    tipo: string;
+    nombreArchivo: string;
+    contenidoType: string;
+    sha256: string;
+    byteLength: number;
+  }[];
+  addedCount: number;
+}) {
+  return {
+    addedCount: input.addedCount,
+    files: input.records.map((record) => ({
+      artifactId: record.artifactId,
+      type: record.tipo,
+      fileName: record.nombreArchivo,
+      contentType: record.contenidoType,
+      sha256: record.sha256,
+      byteLength: record.byteLength,
+    })),
+  };
 }
 
 function assertSameTransmission(

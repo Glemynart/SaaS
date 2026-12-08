@@ -319,6 +319,13 @@ describe('MatiasSandboxElectronicInvoiceProvider', () => {
                   file_name: 'invoice.xml',
                   type: 'XML',
                 },
+                {
+                  document_uuid: '44444444-4444-4444-8444-444444444444',
+                  uuid: 'manifest-pdf-1',
+                  file_path: '/private/provider/path/invoice.pdf',
+                  file_name: 'invoice.pdf',
+                  type: 'PDF',
+                },
               ],
             },
           },
@@ -337,9 +344,49 @@ describe('MatiasSandboxElectronicInvoiceProvider', () => {
           type: 'XML',
           fileName: 'invoice.xml',
         },
+        {
+          documentUuid: '44444444-4444-4444-8444-444444444444',
+          artifactId: 'manifest-pdf-1',
+          type: 'PDF',
+          fileName: 'invoice.pdf',
+        },
       ],
     });
     expect(JSON.stringify(result)).not.toContain('attacker.example');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an evidence manifest above the configured entry bound', async () => {
+    const documentUuid = '44444444-4444-4444-8444-444444444444';
+    fetcher
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { success: true, dataRecord: { uuid: documentUuid } },
+          200,
+          true,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            success: true,
+            dataRecords: {
+              data: Array.from({ length: 11 }, (_, index) => ({
+                document_uuid: documentUuid,
+                uuid: `manifest-${index + 1}`,
+                file_name: `invoice-${index + 1}.xml`,
+                type: 'XML',
+              })),
+            },
+          },
+          200,
+          true,
+        ),
+      );
+
+    await expect(
+      provider.listEvidenceManifest(reconciliation),
+    ).resolves.toEqual({ status: 'UNAVAILABLE', files: [] });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
