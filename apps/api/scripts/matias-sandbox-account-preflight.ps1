@@ -250,11 +250,44 @@ function ConvertFrom-MatiasPreflightResponses {
 function Get-SafeErrorMessage {
   param([AllowNull()][string]$Message)
 
-  if ([String]::IsNullOrWhiteSpace($Message) -or
-      $Message -match '(?i)bearer|token=|access_token|authorization') {
-    return 'MATIAS Sandbox preflight failed; details withheld to protect credentials.'
+  $safeMessages = @(
+    'Blocked request outside the authorized MATIAS Sandbox host.',
+    'MATIAS Sandbox request failed before receiving an HTTP response.',
+    'Blocked request outside the documented read-only preflight endpoints.',
+    'MATIAS Sandbox returned a successful response that was not valid JSON.',
+    'MATIAS Sandbox profile response did not report success.',
+    'MATIAS Sandbox token-list response did not match the documented contract.',
+    'MATIAS Sandbox customer-list response did not report success.',
+    'A MATIAS Sandbox response did not match the documented response contract.',
+    'MATIAS Sandbox profile omitted or invalidated the active status.',
+    'MATIAS Sandbox profile omitted its user type.',
+    'MATIAS Sandbox profile omitted its user type name.',
+    'MATIAS Sandbox token listing omitted an expiry date.',
+    'MATIAS Sandbox returned an unknown membership type.',
+    'MATIAS Sandbox returned invalid membership values.',
+    'MATIAS Sandbox developer membership omitted its assigned-quota summary.',
+    'MATIAS Sandbox membership omitted the consumed-document count.',
+    'The encrypted MATIAS Sandbox token file is unavailable or unreadable.',
+    'The encrypted MATIAS Sandbox token file has an invalid format.',
+    'The encrypted MATIAS Sandbox token cannot be decrypted for the current Windows user.',
+    'The decrypted MATIAS Sandbox token is empty.',
+    'The encrypted MATIAS Sandbox token file is unavailable.',
+    'The encrypted MATIAS Sandbox token file must not be a reparse point.',
+    'The encrypted MATIAS Sandbox token file has an invalid size.',
+    'The encrypted MATIAS Sandbox token file is not owned by the current user.',
+    'The encrypted MATIAS Sandbox token file ACL grants access to an unexpected principal.'
+  )
+
+  if ($null -ne $Message -and $safeMessages -contains $Message) {
+    return $Message
   }
-  return $Message
+
+  if ($null -ne $Message -and
+      $Message -match '\AA documented read-only endpoint returned a non-success HTTP status\. Statuses=(?:[1-5][0-9]{2})(?:,[1-5][0-9]{2}){4}\z') {
+    return $Message
+  }
+
+  return 'MATIAS Sandbox preflight failed; details withheld to protect credentials.'
 }
 
 function Read-MatiasCredentialFile {
