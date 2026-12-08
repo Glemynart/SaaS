@@ -1,169 +1,202 @@
 # Validación contractual de MATIAS Sandbox
 
-**Estado:** autenticación y consultas GET históricas verificadas; contrato de
-emisión y compatibilidad real pendientes.
-**Evidencia de cuenta:** preflight autenticado reportado el 2026-12-07, con cinco
-GET allowlisted HTTP 200. El repositorio no conserva token ni respuestas
-privadas completas.
-**Documentación consultada:** 2026-12-08. Las páginas oficiales actuales fueron
-consultadas directamente; no se fija aquí una versión de API que no aparezca en
-las páginas de endpoint consultadas.
-**Alcance:** futura prueba de contrato para factura electrónica sintética. No
-acredita una emisión ejecutada, transmisión a DIAN, aceptación normativa ni
-compatibilidad productiva.
+**Estado al 2026-12-08:** autenticación y seis consultas GET allowlisted
+confirmadas; el contrato de emisión de la cuenta y su compatibilidad efectiva
+siguen sin certificar. No se ejecutó ningún POST, no se descargaron archivos y
+no se transmitió un documento.
 
-## Hechos publicados por el proveedor
+**Alcance:** preparar una única factura sintética de prueba. Este documento no
+certifica DIAN, aplicabilidad tributaria, preparación para producción ni
+autorización para emitir.
 
-- El sandbox usa una cuenta independiente y el host
-  `https://sandbox-api.matias-api.com/api/ubl2.1`. La cuenta requiere verificar
-  su correo. El token persistente se crea después del login; MATIAS advierte que
-  el PAT se muestra una sola vez.
-- La emisión unitaria se hace con `POST /invoice`. La documentación recomienda
-  enviar un `uuid` propio y estable: reintentar el mismo número con el mismo
-  `uuid` no crea otro documento; reutilizar ese `uuid` para otro documento
-  produce conflicto. El documento se puede consultar por `GET /documents/{uuid}`.
-- Un HTTP exitoso no basta para clasificar la factura: se deben interpretar
-  `response.IsValid` y `response.StatusCode`. La documentación describe
-  `DOCUMENT_POSSIBLY_SENT` para resultados ambiguos y exige consultar el estado
-  antes de retransmitir. También describe `StatusCode 98` como procesamiento
-  transitorio, no como rechazo.
-- `X-Sandbox-Force-Status` puede simular rechazo (`ERROR_REJECTED`) y timeout
-  (`ERROR_TIMEOUT`). Las respuestas sandbox incluyen
-  `X-MATIAS-Environment: sandbox`. El proveedor declara que las respuestas
-  DIAN son simuladas y que el sandbox no transmite documentos fiscales reales.
-- La documentación vigente lista `type_document_id=1` para Factura Electrónica
-  de Venta estándar y `type_document_id=7` para Factura Sector Salud. La
-  discrepancia frente al catálogo observado en la comparación histórica no se
-  resuelve por etiqueta: el SaaS no debe activar ninguno como mapping operativo
-  hasta cerrar la procedencia/versionado del catálogo y validar el caso Sandbox.
-- `GET /documents/{uuid}` acepta el UUID de envío o el anti-duplicados; un
-  documento inexistente puede producir HTTP 200 con `dataRecord: null`. Eso no
-  confirma ausencia segura ni autoriza retransmitir. `GET
-/documents/{uuid}/files` devuelve un manifiesto; sus rutas o URL no deben
-  seguirse sin un contrato de descarga verificado.
+## Evidencia autenticada de la cuenta Sandbox
 
-Fuentes oficiales consultadas:
+El preflight PowerShell 5.1 usa el PAT DPAPI en memoria, host fijo, GET
+allowlisted y redirecciones bloqueadas. Su salida fue sanitizada; no se
+conservaron respuestas completas ni campos privados. Las seis solicitudes
+autenticadas del 2026-12-08 respondieron HTTP 200 con la cabecera de entorno
+`sandbox` y respuesta de proveedor exitosa.
 
-- [Quickstart oficial de MATIAS Sandbox](https://docs.matias-api.com/docs/sandbox/quickstart/)
-- [Campos y UUID de documentos](https://docs.matias-api.com/docs/billing-fields/)
-- [Respuestas, conflictos y envíos ambiguos](https://docs.matias-api.com/docs/response-json/)
-- [Endpoint de facturación y tipos documentales](https://docs.matias-api.com/docs/endpoints/invoices-pos/)
-- [Consulta de estado y manifiesto de archivos](https://docs.matias-api.com/docs/endpoints/queries-status/)
+| Consulta de solo lectura           | Resultado sanitizado observado                                                                                                                                           | Lo que no demuestra                                                                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /company`                     | Registro de la empresa propia presente; campos de identidad legal y ubicación presentes.                                                                                 | No confirma que la empresa propia esté autorizada como emisor para el contrato de factura ni publica aquí sus datos.                                             |
+| `GET /resolutions?limit=15&page=1` | 11 registros; la primera página estaba completa. Una resolución de tipo 7 estaba activa, vigente el 2026-12-08, con rango configurado y número inicial dentro del rango. | No se registran número de resolución, prefijo, consecutivo ni rangos privados. La configuración de cuenta no resuelve la discrepancia contractual del proveedor. |
+| `GET /software?page=1`             | Cuatro registros; `type_id` 1–4, todos en `environment_id=2` (pruebas/habilitación); estado de proceso de prueba `INITIAL`.                                              | No confirma que la habilitación de facturación esté terminada. Se omitieron identificadores, PIN, clave técnica, `testsetid` y número inicial.                   |
+| `GET /memberships/summary`         | Membresía Developer; límite 5.000, consumo 0, restante 5.000, no ilimitada, vigencia hasta 2027-12-04.                                                                   | No establece cuántas unidades consume una emisión aceptada, rechazada o ambigua ni su costo monetario.                                                           |
+| `GET /certificate`                 | Registro presente, categoría de extensión P12, no vencido al 2026-12-08.                                                                                                 | No se expone nombre, certificado, contraseña ni identidad titular; no acredita por sí solo habilitación DIAN/Sandbox.                                            |
+| `GET /document-type`               | 15 filas; ID 7 presente e ID 1 ausente.                                                                                                                                  | El catálogo observado de una cuenta no reemplaza un contrato versionado ni certifica el significado fiscal aplicable.                                            |
 
-## Matriz de aceptación pendiente
+La cuenta propia es el escenario inicial elegido porque evita crear una empresa
+cliente o realizar otra escritura remota. La empresa propia sí aparece
+configurada, pero MATIAS aún debe confirmar que puede actuar como emisor sin
+`client_uuid`. Un informe de preflight anterior registró cero clientes Sandbox;
+no se repitió la consulta de clientes en esta fase y no se asume que ese conteo
+continúe vigente.
 
-| Caso                      | Preparación                                                            | Resultado que debe verificarse                                                                                                                   |
-| ------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Guard de entorno          | Configurar exclusivamente el host sandbox                              | La solicitud no puede dirigirse a producción; exigir la cabecera de respuesta `X-MATIAS-Environment: sandbox` antes de aceptar la prueba.        |
-| Autenticación             | Cinco GET autenticados allowlisted respondieron HTTP 200 el 2026-12-07 | Autenticación de lectura confirmada. No se identificó qué PAT protegido corresponde a una fila de tokens ni su vencimiento individual.           |
-| Emisión aceptada simulada | Payload sintético válido y `uuid` estable                              | El adaptador exige `IsValid=true`, `StatusCode=00` y referencia; conserva respuesta privada y no inventa una fecha de aceptación del proveedor.  |
-| Rechazo simulado          | Repetir con `X-Sandbox-Force-Status: ERROR_REJECTED`                   | Se registra rechazo normalizado y sus códigos permitidos, sin marcar la factura como aceptada ni contabilizar otra vez.                          |
-| Timeout ambiguo           | Ejecutar `ERROR_TIMEOUT`                                               | No hay retransmisión automática. Se consulta por el mismo `uuid`/estado y se registra el resultado como pendiente o desconocido hasta conciliar. |
-| Reintento idempotente     | Reenviar el mismo número y `uuid`                                      | Se confirma la conducta publicada y no se crea una identidad de evento distinta en la plataforma.                                                |
-| Colisión de UUID          | Usar el mismo `uuid` para otro documento sintético                     | El conflicto se traduce sin sobrescribir el intento ni la evidencia originales.                                                                  |
-| Evidencia y privacidad    | Recuperar respuesta y archivos de prueba                               | XML/PDF/respuestas se conservan como evidencia privada tenant-scoped; tokens y datos sensibles se excluyen de los logs.                          |
+Se excluyeron `GET /company/settings` (puede crear valores por defecto),
+endpoints de sincronización, cualquier consulta a DIAN y toda operación de
+escritura. La salida no contiene PII, UUID de cuenta ni material secreto.
 
-Al guardar evidencia de ejecución, registrar fecha, versión de documentación,
-versión del adaptador, host efectivo, status HTTP, resultado normalizado,
-referencias y hashes. Eliminar cabeceras de autorización y cualquier secreto.
-Usar únicamente una empresa y documentos sintéticos del sandbox.
+## Fuentes oficiales, versión y procedencia
 
-## Límites y siguiente paso
+Las páginas y recursos se consultaron directamente el 2026-12-08. Los SHA-256
+corresponden al cuerpo HTTP de la fuente pública, calculado en memoria. No se
+guardaron cuerpos de respuesta en el repositorio. `info.version=3.2.0` del
+OpenAPI, la versión OpenAPI `3.0.0` y el pie de página `v3.10.0` observado en
+el sitio documental son identificadores distintos; no se asume equivalencia.
 
-- **Confirmado históricamente:** cinco GET de perfil, tokens, membresías y
-  clientes activos/inactivos respondieron HTTP 200. El resumen sanitizado indica
-  perfil desarrollador activo, dos tokens vigentes, paquete de 5.000
-  operaciones con 0 consumidas, sin cuota asignada a clientes y cero clientes
-  activos/inactivos. No se pudo identificar cuál token listado corresponde al
-  PAT protegido ni su vencimiento individual. Estos GET no prueban emisión.
-- **Contrato no verificado:** no existe request/response de `POST /invoice`
-  obtenido por este repositorio ni confirmación del contrato efectivo de la
-  cuenta Sandbox. No se ejecutó emisión.
-- **Adaptador local:** el cliente de catálogos públicos y el comparador
-  reproducible son solo lectura; el candidato de adaptador usa host fijo
-  Sandbox, credenciales resueltas por tenant y mapper explícito. No se registra
-  en Nest ni se ejecutó contra MATIAS. No hay mapping fiscal operativo aprobado.
-- **Catálogo:** la comparación pública del 2026-12-08 está resumida en
-  [MATIAS-DIAN-PUBLIC-CATALOG-COMPARISON-2026-12-08.md](./MATIAS-DIAN-PUBLIC-CATALOG-COMPARISON-2026-12-08.md).
-  Los diez pares comparados conservan `validity=UNKNOWN` y
-  `mappingSelected=false`; la coincidencia estructural no demuestra vigencia
-  legal ni equivalencia. `type_document_id=1` frente al catálogo interno
-  observado continúa sin habilitarse en el dominio.
-- **Primera cohorte sintética:** se pretende una factura estándar de venta,
-  nunca salud ni POS. Faltan confirmación del emisor Sandbox y configuración
-  fiscal activa de esa cuenta, numeración/autorización de prueba, certificado
-  de prueba aplicable, mapping de tipo documental, códigos y vigencia de unidad,
-  pago e impuestos y compatibilidad del payload completo. El preflight actual
-  reporta cero empresas cliente Sandbox; no hay `client_uuid` sintético, y no
-  está autorizada la creación de subcuentas. Ninguno de estos datos se inferirá
-  desde fixtures genéricos.
-- El `uuid` documentado mejora la estrategia de reintento del proveedor, pero
-  no reemplaza la conciliación interna exigida por ADR-020 ni autoriza repetir
-  una emisión ambigua a ciegas.
-- No conectar ni habilitar el adaptador hasta aprobar el mapper, la resolución
-  segura de credenciales por tenant, la observabilidad del worker y la matriz de
-  contrato. Los archivos locales no realizan una llamada externa.
-- La validación sandbox solo comprobará el contrato publicado por MATIAS. No
-  equivale a aceptación de DIAN ni a validación de producción.
+| Fuente oficial                                                                                        | Versión declarada relevante                                       |  Bytes | SHA-256                                                            |
+| ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | -----: | ------------------------------------------------------------------ |
+| [OpenAPI JSON](https://docs.matias-api.com/openapi.json)                                              | OpenAPI `3.0.0`; `info.version` `3.2.0`                           | 558362 | `2c97979d60d513d472df3956238d1c99b67b90a02560d9a2767394e59185c7c6` |
+| [Colección Postman — página](https://docs.matias-api.com/docs/sandbox/postman/)                       | La página declara 43 solicitudes                                  |  42045 | `d4f9f220312a240c11c91281a3426dd4d2ee906eae299804c3997dfec2370370` |
+| [Colección Postman — JSON](https://docs.matias-api.com/sandbox-quickstart.postman_collection.json)    | Metadatos de colección dicen 23 solicitudes; difiere de la página | 265094 | `9233e4e8a3725669ffe5330e7b9c70e536b672a3b0ab31adf7d980fa3f3fa8b3` |
+| [Quickstart Sandbox](https://docs.matias-api.com/docs/sandbox/quickstart/)                            | Sin versión de API declarada en la página                         | 124643 | `4bc8d5de294f771f3329535c47a189c926d0e8f4c6f77511eae3fb7a1bae46a6` |
+| [Índice de ejemplos de facturación](https://docs.matias-api.com/docs/jsons-billing/invoices/)         | Sin versión declarada                                             |  67332 | `7f032ac9ccc972409830d075440fa7cfaa8a4586a4dfd855141ec5d85ee05d2e` |
+| [Ejemplo de factura](https://docs.matias-api.com/docs/jsons-billing/invoice/)                         | Sin versión declarada                                             |  83162 | `9be5658841999b1824de974ee5c2c3f667eda00f1f9ad33461fb0e889ef723c9` |
+| [Ejemplo de consumidor final](https://docs.matias-api.com/docs/jsons-billing/invoice-final-consumer/) | Sin versión declarada                                             |  74985 | `56074d16f8f7a10672dd81c088b89587f1a709afde710e310386f2dd720ec2b4` |
+| [Campos de facturación](https://docs.matias-api.com/docs/billing-fields/)                             | Sin versión de API declarada; pie documental `v3.10.0` observado  | 395072 | `94dd077dfce3d1d7603cefece748d53283f9466f3e1b5d84f7d297a3c21397d6` |
+| [Facturación y POS](https://docs.matias-api.com/docs/endpoints/invoices-pos/)                         | Sin versión de API declarada                                      | 150520 | `ece4009340b7cf1d2b299acdc0820c61f6d1088e743b4a34600a5cd3b70803d9` |
+| [Resoluciones DIAN](https://docs.matias-api.com/docs/endpoints/dian-resolutions/)                     | Sin versión de API declarada                                      | 148288 | `d68e37d6f1fa6ce745546f5f3d0d0c331376fd0cc44462e26aff7451ede085a3` |
+| [Software DIAN](https://docs.matias-api.com/docs/endpoints/dian-software/)                            | Sin versión de API declarada                                      | 149018 | `1d4021a123fca62f871536b8bbb4cdce9c4234320f7e2830d78ef0c40ac431fa` |
+| [Certificado digital](https://docs.matias-api.com/docs/endpoints/digital-certificate/)                | Sin versión de API declarada                                      | 105736 | `124a4dfdec4f68a1042e3a44a0f01866d40e5dc1b81b4087c666d21359db2049` |
+| [Empresa](https://docs.matias-api.com/docs/endpoints/company/)                                        | Sin versión de API declarada                                      | 240579 | `de6937671b5cf7fa87d6228bdb316fe143554531fba32d76950e8b078e30721b` |
 
-## Primera cohorte preparada — no ejecutable
+La colección Postman se inspeccionó como dato y no se importó ni ejecutó. Su
+página incluye flujo de registro de cuenta productiva, autenticación/PAT y
+solicitudes de escritura; la diferencia 43/23 debe resolverse con MATIAS antes
+de considerarla inventario completo. No utilizar sus variables, scripts ni
+ejemplos como fuente de credenciales o de automatización ejecutable.
 
-| Elemento                             | Escenario sintético                                                              | Estado                                                                                               |
-| ------------------------------------ | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Documento                            | Una factura electrónica de venta estándar; no salud ni POS                       | El tipo publicado `1` requiere cierre de discrepancia de catálogo antes de mapearlo.                 |
-| Emisor y empresa                     | Cuenta Sandbox del desarrollador o una empresa cliente sintética                 | No confirmado que la cuenta principal pueda emitir; actualmente no hay `client_uuid` de cliente.     |
-| Adquirente                           | Un comprador sintético sin datos reales                                          | El proveedor debe confirmar si acepta sus datos de prueba y los campos de identificación requeridos. |
-| Línea                                | Un producto/servicio sintético y cantidad uno                                    | Código y unidad no seleccionados hasta confirmar catálogo/versionado aplicable.                      |
-| Impuestos y pagos                    | Un tratamiento y una forma/medio de pago compatibles con la factura estándar     | No hay mappings fiscales aprobados; la comparación estructural no los autoriza.                      |
-| Resolución, numeración y certificado | Valores de prueba de la cuenta MATIAS Sandbox                                    | Configuración y vigencia requieren confirmación del proveedor.                                       |
-| Importes y totales                   | Decimales derivados del contrato aprobado para el caso                           | No se fija importe ni fórmula sin el contrato de campos y tratamiento tributario.                    |
-| Identidad de operación               | UUID determinista local por tenant, factura, evento e idempotency key            | Implementado y probado localmente; colisión y reintento contra MATIAS no probados.                   |
-| Endpoint y límite                    | Host fijo Sandbox, `POST /invoice`, máximo de una emisión si se autoriza después | Ningún POST se ha ejecutado ni queda autorizado por esta preparación.                                |
-| Evidencia                            | Respuesta privada y manifiesto con metadatos; recuperación múltiple futura       | Adaptador local lee el manifiesto, pero no descarga ni persiste XML/PDF múltiples.                   |
+## Discrepancia del tipo documental
 
-## Autorización mínima pendiente para la primera emisión sintética
+La evidencia actual favorece `type_document_id=7` como candidato experimental
+para factura electrónica estándar:
 
-Antes de ejecutar una prueba, MATIAS debe contestar estas preguntas de contrato
-para la cuenta Sandbox disponible:
+- `billing-fields` identifica el ID API 7 con código DIAN 01 (venta) y dice que
+  se envía el ID de base de datos, no el código DIAN.
+- La documentación de resoluciones dice que el tipo de la resolución y el de
+  emisión deben coincidir, identifica 7 como factura electrónica y advierte
+  que 1 y 3 no sirven para localizar la resolución de emisión.
+- Los ejemplos oficiales de factura y factura con consumidor final usan tipo 7.
+- Los GET de esta cuenta muestran tipo 7 y una resolución 7 activa, mientras
+  que el catálogo de tipos observado no contiene 1.
+- La página `invoices-pos` sigue afirmando que 1 es factura estándar y 7 es
+  salud. Esta contradicción pública no está resuelta por una respuesta
+  contractual de MATIAS para la cuenta/versiones concretas.
 
-1. ¿La cuenta principal puede actuar como emisor para una factura estándar o
-   hace falta una empresa cliente y `client_uuid`? Si se requiere empresa
-   cliente, ¿qué operación documentada la crea y qué autorización/cuota exige?
-2. ¿Qué valor contractual de `type_document_id` debe usarse para una factura
-   electrónica de venta estándar en esta cuenta? La documentación lista `1`,
-   mientras que la tabla pública observada y el catálogo local no coinciden de
-   forma suficiente para aprobar el mapping.
-3. Para la versión de API y configuración de esa cuenta, ¿cuáles son los campos
-   obligatorios y los IDs/códigos esperados para resolución, tipo documental,
-   identificación del comprador, unidad, impuesto, forma/medio de pago y
-   totales? ¿Qué versión de cada catálogo aplica?
-4. ¿Cómo se comporta el mismo UUID de anti-duplicación ante repetición,
-   colisión con contenido distinto, envío concurrente y consulta inmediata?
-   ¿Qué combinación de `HTTP`, `success`, `response.IsValid`, `StatusCode` y
-   referencias es contractual en Sandbox para aceptación, rechazo y proceso
-   pendiente?
-5. ¿Qué endpoint y método permiten obtener cada XML/PDF/AttachedDocument y qué
-   tipos de archivo permite la membresía actual? La documentación describe un
-   manifiesto GET, XML no disponible en plan FREE y una ruta PDF POST; no se ha
-   descargado ningún archivo.
-6. ¿Qué cuota consume exactamente una emisión aceptada, un rechazo de
-   validación, un resultado ambiguo y una consulta de conciliación?
+Por tanto, el ID 7 queda fijado únicamente en el mapper de laboratorio
+`matias-sandbox-first-cohort-v1-experimental`; no se publica ni activa un
+mapping global o de producto. MATIAS debe confirmar por escrito el ID de
+emisión para la cuenta antes de una solicitud real.
 
-Antes de solicitar una autorización de ejecución, confirmar por escrito:
+## Cohorte sintética preparada — solo dry-run
 
-1. Que el escenario se ejecutará en la cuenta MATIAS Sandbox ya existente y que
-   su emisor tiene configuración de habilitación, resolución, certificado de
-   prueba y numeración que el proveedor confirma como válidos.
-2. Qué empresa Sandbox se usará como `client_uuid`; actualmente el resumen
-   histórico registra cero clientes. Si el emisor será la cuenta principal,
-   MATIAS debe confirmar qué endpoint y configuración identifican esa empresa.
-3. Mapping de `type_document_id` y de las referencias fiscales del payload,
-   sustentado por catálogo versionado y respuesta de contrato del proveedor.
-4. Que se autoriza exactamente una emisión sintética al endpoint fijo
-   `POST /invoice`, cuota máxima 1, sin subcuentas, sin datos reales y sin
-   reintentos automáticos; cualquier resultado ambiguo se detiene para
-   conciliación antes de retransmitir.
-5. Qué evidencia de respuesta/XML se puede obtener con la membresía actual.
-   La documentación indica que la descarga XML no está disponible en el plan
-   FREE y que la descarga PDF documentada es POST; estas operaciones no están
-   autorizadas por esta fase.
+Escenario elegido: cuenta propia Developer Sandbox como contexto candidato,
+consumidor final sin objeto `customer`, una línea sintética, cantidad uno,
+COP por omisión documentada (`currency_id` omitido), importe unitario/base
+COP 10.00, y tasa 19%/`tax_id=1` exclusivamente como muestra documental. El
+tratamiento de impuesto no expresa criterio tributario para Dusema ni para un
+cliente real. Pago de contado y medio 10 también son referencias del ejemplo,
+no valores certificados para la cuenta. Unidad 1093, tipo de identificación
+4 y precio de referencia 1 son referencias de muestra, no mappings de
+catálogo aprobados.
+
+El mapper exige resolución tipo 7 coincidente, activa, vigente y con número
+dentro del rango. Para impedir emisión accidental, el fixture solo acepta
+resolución y prefijo sintéticos fijos y claramente no utilizables. El payload
+usa UUID estable derivado de identidad sintética. No contiene comprador,
+correo, adjuntos, credenciales, datos personales ni valores de resolución real.
+El CLI no admite argumentos: no tiene lector de PAT, transporte HTTP, ruta
+POST, reintento ni descarga de evidencia.
+
+Reproducir únicamente en local:
+
+```powershell
+pnpm --filter @saas/api exec ts-node --project tsconfig.json scripts/matias-first-cohort-dry-run.ts
+pnpm --filter @saas/api exec ts-node --project tsconfig.json scripts/matias-first-cohort-v1.spec.ts
+```
+
+Salida del fixture al 2026-12-08: `type_document_id=7`, COP 10.00 + impuesto
+de muestra COP 1.90 = total COP 11.90; pago exacto COP 11.90; correo
+deshabilitado; cero llamadas; SHA-256 del payload
+`43f80dcdc07a80394dff4bad49714c6c2266e63b77e7d00f51ef47baa50c347a`.
+La resolución sintética hace que el payload sea deliberadamente no emitible.
+
+## Matriz de aceptación
+
+| Área                                     | Estado                                      | Evidencia / requisito restante                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Autenticación de lectura                 | PASS                                        | Seis GET allowlisted respondieron HTTP 200 y marcador Sandbox el 2026-12-08. No se identifica ni expone el PAT.                                                                                                                                                                                                                                                                                                                                |
+| Configuración del emisor                 | PARCIAL                                     | Empresa, resolución y certificado presentes; software DIAN en `INITIAL`. MATIAS debe confirmar el emisor, habilitación y preparación efectiva.                                                                                                                                                                                                                                                                                                 |
+| Catálogo de cuenta                       | PASS con límites                            | Tipo 7 presente y 1 ausente en GET; una resolución 7 activa. No acredita contratos ni vigencia legal por sí solo.                                                                                                                                                                                                                                                                                                                              |
+| Contrato documental                      | PARCIAL / CONFLICTO                         | Fuentes favorecen 7; `invoices-pos` contradice. Requiere respuesta contractual de MATIAS.                                                                                                                                                                                                                                                                                                                                                      |
+| Mapper experimental / importes           | PASS local                                  | Validación exacta, BigInt para centavos, rechazo de fracciones de centavo, UUID estable, totales coherentes, schema estricto. No equivale a compatibilidad real.                                                                                                                                                                                                                                                                               |
+| Transporte falso                         | EXISTENTE                                   | Las pruebas de `MatiasSandboxElectronicInvoiceProvider` verifican el host fijo y outcomes con fetch falso. No son aceptación del proveedor.                                                                                                                                                                                                                                                                                                    |
+| Emisión real o simulada                  | NO EJECUTADA                                | Ningún `POST /invoice` se realizó ni queda autorizado en esta preparación.                                                                                                                                                                                                                                                                                                                                                                     |
+| Rechazo / timeout / reintento / colisión | PENDIENTE                                   | No se enviaron Magic Values; la conducta publicada debe validarse en Sandbox después de autorización separada.                                                                                                                                                                                                                                                                                                                                 |
+| Manifiesto                               | PARCIAL                                     | Pruebas locales validan varios metadatos, rechazan manifiestos mayores de 10 entradas y descartan URLs/rutas. No se consultó un manifiesto real.                                                                                                                                                                                                                                                                                               |
+| Evidencia privada múltiple               | IMPLEMENTACIÓN LOCAL; INTEGRACIÓN PENDIENTE | Se añadió un modelo tenant-scoped append-only para runtime, migración con RLS y registro idempotente de varios blobs ya obtenidos por una ruta confiable. Las pruebas cubren hash, aislamiento de intento, auditoría y reintentos. No hay downloader, endpoint de descarga ni archivos reales; el test PostgreSQL/RLS no se ejecutó. Una transacción fallida puede dejar blobs privados huérfanos para una reconciliación explícita posterior. |
+| Aceptación DIAN / producción             | FUERA DE ALCANCE                            | El sandbox simula respuestas; no acredita conformidad ni autorización productiva.                                                                                                                                                                                                                                                                                                                                                              |
+
+## Evidencia, límites y comportamiento de errores
+
+- El cliente actual de MATIAS limita el host al Sandbox, usa `redirect: manual`,
+  requiere `X-MATIAS-Environment: sandbox`, limita cuerpos y no retransmite
+  automáticamente una respuesta incierta. El adaptador no está registrado en
+  Nest ni conectado al flujo productivo.
+- La reconciliación no fabrica `acceptedAt`; solo conserva una hora de
+  aceptación entregada por MATIAS. Un resultado ambiguo se concilia antes de
+  cualquier retransmisión. El UUID remoto no sustituye la idempotencia interna
+  de ADR-020.
+- `listEvidenceManifest` devuelve solo UUID/tipo/nombre saneados y descarta
+  rutas o URL; la lectura se limita a 10 entradas. La prueba local valida
+  varios elementos y que ninguna URL se siga. El nuevo registro permite varios
+  objetos privados por intento de conciliación, los relaciona con el UUID ya
+  guardado en el resultado, limita tamaño/contenido, registra hashes y audita
+  las altas dentro de la transacción tenant. Los blobs se entregan como bytes;
+  el código no hace descargas HTTP. El contrato de descarga del proveedor,
+  autorización de esa operación, lectura posterior y RLS con PostgreSQL real
+  siguen pendientes. Si falla la persistencia tras una carga a storage, el
+  objeto privado puede quedar huérfano; la detección/reparación se mantiene
+  separada y no elimina archivos automáticamente.
+- La página oficial de Postman declara 43 requests y la metadata del JSON 23.
+  No se importó ni ejecutó la colección. No usar su flujo productivo.
+- Las consultas GET no establecen el costo monetario ni la cuota exacta de una
+  emisión. La membresía muestra 5.000 restantes, pero no debe suponerse que una
+  emisión consume exactamente una unidad.
+
+## Autorización y respuestas que faltan antes de una primera emisión
+
+La siguiente autorización operativa debe especificar una sola operación,
+después de resolver estas condiciones de GO/NO-GO con MATIAS:
+
+1. Confirmar que la cuenta propia Developer puede emitir la factura estándar
+   como emisor sin `client_uuid`; no crear una subcuenta. Si exige otra empresa,
+   detenerse y pedir autorización independiente para crearla.
+2. Confirmar por escrito el tipo documental aplicable (`7` frente a la página
+   contradictoria que marca `1`) para la cuenta y versión de API concretas.
+3. Confirmar que el software de facturación pasó de `INITIAL` al estado de
+   habilitación que permite el caso, y que resolución/certificado/numeración
+   son aceptados para esa prueba. No incluir sus valores privados en el repo.
+4. Confirmar por contrato los campos y códigos para consumidor final, unidad,
+   identificación de ítem, impuesto, pagos y totales. El fixture usa valores
+   tomados solo de muestras públicas y no reemplaza esa confirmación.
+5. Confirmar la cuota/costo de emisión aceptada, rechazada y ambigua, y la
+   cuota de conciliación. Si MATIAS no lo aclara, registrar costo/cuota como
+   desconocidos antes de decidir.
+6. Acordar evidencia recuperable: el manifiesto solo se lista; verificar si
+   hay un endpoint GET directo, fijo y documentado para cada artefacto y si la
+   membresía lo permite. No hacer POST de descarga ni seguir URL arbitraria.
+
+Si todas las condiciones se confirman, la solicitud posterior debe autorizar
+exactamente una llamada a
+`POST https://sandbox-api.matias-api.com/api/ubl2.1/invoice`, una sola factura
+sintética, sin datos reales, sin correo ni adjuntos, sin subcuentas y sin
+reintento automático. Debe aceptar que el documento y el posible consecutivo
+queden persistidos en la cuenta Sandbox. Cualquier timeout o respuesta
+ambigua detiene la ejecución y requiere conciliación por el UUID antes de
+considerar otra emisión. El límite de gasto personal de USD 5 se conserva; el
+costo/cuota de MATIAS se marca desconocido hasta confirmación.
+
+**GOAL-02/H2 sigue abierto.** Ni esta preparación, ni los GET, ni las pruebas
+locales equivalen a una emisión probada o a una liberación del producto.

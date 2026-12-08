@@ -12,6 +12,7 @@ export const MATIAS_SANDBOX_API_BASE_URL =
 
 const MAX_REQUEST_BYTES = 5 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_EVIDENCE_MANIFEST_ENTRIES = 10;
 const DEFAULT_TIMEOUT_MS = 12_000;
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -338,7 +339,8 @@ export class MatiasSandboxElectronicInvoiceProvider implements ElectronicInvoice
       !isRecord(manifest.value) ||
       manifest.value.success !== true ||
       !isRecord(manifest.value.dataRecords) ||
-      !Array.isArray(manifest.value.dataRecords.data)
+      !Array.isArray(manifest.value.dataRecords.data) ||
+      manifest.value.dataRecords.data.length > MAX_EVIDENCE_MANIFEST_ENTRIES
     ) {
       return { status: 'UNAVAILABLE', files: [] };
     }

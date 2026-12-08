@@ -29,6 +29,7 @@ describe('ElectronicInvoiceTransmissionService', () => {
   let storage: {
     objectExists: jest.Mock;
     putObject: jest.Mock;
+    getObject: jest.Mock;
     deleteObject: jest.Mock;
   };
   let service: ElectronicInvoiceTransmissionService;
@@ -44,6 +45,7 @@ describe('ElectronicInvoiceTransmissionService', () => {
           Promise.resolve({ key, size: body.length }),
         ),
       deleteObject: jest.fn().mockResolvedValue(undefined),
+      getObject: jest.fn(),
     };
     const tenantPrisma = {
       execute: jest.fn(
@@ -878,6 +880,172 @@ describe('ElectronicInvoiceTransmissionService', () => {
       }),
     );
   });
+
+  it('stores multiple reconciled manifest artifacts privately and idempotently', async () => {
+    const documentUuid = '44444444-4444-4444-8444-444444444444';
+    const xml = Buffer.from('<Invoice/>');
+    const pdf = Buffer.from('%PDF-1.7 synthetic');
+    const blobs = new Map<string, Buffer>();
+    const rows = new Map<
+      string,
+      {
+        id: string;
+        tenantId: string;
+        intentoId: string;
+        providerDocumentUuid: string;
+        artifactId: string;
+        tipo: string;
+        nombreArchivo: string;
+        contenidoType: string;
+        storageKey: string;
+        sha256: string;
+        byteLength: number;
+      }
+    >();
+    const attempt = makeAttempt({
+      tipo: TipoIntentoFacturaElectronica.CONCILIACION,
+      resultado: { providerReference: documentUuid },
+    });
+    prisma.intentoFacturaElectronica.findFirst.mockResolvedValue(attempt);
+    prisma.evidenciaIntentoFacturaElectronica.findMany.mockImplementation(
+      ({ where }: { where: { artifactId: { in: string[] } } }) =>
+        Promise.resolve(
+          [...rows.values()].filter((row) =>
+            where.artifactId.in.includes(row.artifactId),
+          ),
+        ),
+    );
+    prisma.evidenciaIntentoFacturaElectronica.create.mockImplementation(
+      ({
+        data,
+      }: {
+        data: typeof rows extends Map<string, infer T> ? T : never;
+      }) => {
+        rows.set(data.artifactId, data);
+        return Promise.resolve(data);
+      },
+    );
+    storage.objectExists.mockImplementation((key: string) =>
+      Promise.resolve(blobs.has(key)),
+    );
+    storage.getObject.mockImplementation((key: string) => {
+      const blob = blobs.get(key);
+      if (!blob) throw new Error('missing object');
+      return Promise.resolve(blob);
+    });
+    storage.putObject.mockImplementation(
+      ({
+        key,
+        body,
+        contentType,
+      }: {
+        key: string;
+        body: Buffer;
+        contentType: string;
+      }) => {
+        const blob = Buffer.from(body);
+        blobs.set(key, blob);
+        return Promise.resolve({ key, size: blob.length, contentType });
+      },
+    );
+    const input = {
+      transmissionId: 'transmission-a',
+      attemptId: 'attempt-1',
+      documentUuid,
+      artifacts: [
+        {
+          artifactId: 'manifest-xml-1',
+          type: 'XML',
+          fileName: 'invoice.xml',
+          contentType: 'application/xml',
+          bytes: xml,
+        },
+        {
+          artifactId: 'manifest-pdf-1',
+          type: 'PDF',
+          fileName: 'invoice.pdf',
+          contentType: 'application/pdf',
+          bytes: pdf,
+        },
+      ],
+    } as const;
+
+    const first = await service.recordProviderManifestEvidence(input);
+    const retry = await service.recordProviderManifestEvidence(input);
+
+    expect(first.addedCount).toBe(2);
+    expect(first.files).toHaveLength(2);
+    expect(first.files.map(({ artifactId }) => artifactId)).toEqual([
+      'manifest-xml-1',
+      'manifest-pdf-1',
+    ]);
+    expect(first.files[0]).not.toHaveProperty('storageKey');
+    expect(retry).toEqual({ ...first, addedCount: 0 });
+    expect(storage.putObject).toHaveBeenCalledTimes(2);
+    expect(
+      prisma.evidenciaIntentoFacturaElectronica.create,
+    ).toHaveBeenCalledTimes(2);
+    expect(audit.log).toHaveBeenCalledTimes(1);
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'ELECTRONIC_INVOICE_EVIDENCE_MANIFEST_RECORDED',
+        tenantId: 'tenant-a',
+        userId: 'user-a',
+      }),
+      prisma,
+    );
+  });
+
+  it('rejects manifest URL fields instead of fetching them', async () => {
+    const artifact = {
+      artifactId: 'manifest-xml-1',
+      type: 'XML',
+      fileName: 'invoice.xml',
+      contentType: 'application/xml',
+      bytes: Buffer.from('<Invoice/>'),
+      url: 'https://untrusted.example/invoice.xml',
+    };
+
+    await expect(
+      service.recordProviderManifestEvidence({
+        transmissionId: 'transmission-a',
+        attemptId: 'attempt-1',
+        documentUuid: '44444444-4444-4444-8444-444444444444',
+        artifacts: [artifact] as never,
+      }),
+    ).rejects.toThrow('campos no permitidos');
+    expect(storage.putObject).not.toHaveBeenCalled();
+    expect(storage.getObject).not.toHaveBeenCalled();
+  });
+
+  it('rejects a manifest UUID that does not match the reconciled provider reference', async () => {
+    prisma.intentoFacturaElectronica.findFirst.mockResolvedValue(
+      makeAttempt({
+        tipo: TipoIntentoFacturaElectronica.CONCILIACION,
+        resultado: {
+          providerReference: '55555555-5555-4555-8555-555555555555',
+        },
+      }),
+    );
+
+    await expect(
+      service.recordProviderManifestEvidence({
+        transmissionId: 'transmission-a',
+        attemptId: 'attempt-1',
+        documentUuid: '44444444-4444-4444-8444-444444444444',
+        artifacts: [
+          {
+            artifactId: 'manifest-xml-1',
+            type: 'XML',
+            fileName: 'invoice.xml',
+            contentType: 'application/xml',
+            bytes: Buffer.from('<Invoice/>'),
+          },
+        ],
+      }),
+    ).rejects.toThrow('no corresponde al resultado');
+    expect(storage.putObject).not.toHaveBeenCalled();
+  });
 });
 
 function registerInput() {
@@ -958,6 +1126,10 @@ function createPrismaMock() {
     },
     resultadoIntentoFacturaElectronica: {
       findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn(),
+    },
+    evidenciaIntentoFacturaElectronica: {
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
     },
     transicionFacturaElectronica: { create: jest.fn() },
