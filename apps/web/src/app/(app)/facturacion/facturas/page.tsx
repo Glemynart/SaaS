@@ -448,6 +448,7 @@ export default function FacturasPage() {
                         variant="ghost"
                         size="sm"
                         className="text-xs text-success"
+                        aria-label={`Emitir factura ${inv.numero}`}
                         onClick={() =>
                           updateStatusMutation.mutate({ id: inv.id, status: 'ISSUED' })
                         }
@@ -458,6 +459,7 @@ export default function FacturasPage() {
                         variant="ghost"
                         size="sm"
                         className="text-xs text-destructive"
+                        aria-label={`Cancelar factura ${inv.numero}`}
                         onClick={() => cancelInvoice(inv.id)}
                       >
                         <XCircle className="size-3.5" /> Cancelar
@@ -470,6 +472,7 @@ export default function FacturasPage() {
                       size="sm"
                       className="text-xs text-destructive"
                       disabled={updateStatusMutation.isPending}
+                      aria-label={`Cancelar factura ${inv.numero}`}
                       onClick={() => cancelInvoice(inv.id)}
                     >
                       <XCircle className="size-3.5" /> Cancelar
