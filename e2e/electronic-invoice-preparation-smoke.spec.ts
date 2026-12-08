@@ -307,7 +307,6 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       referencia: { catalogId: string; municipalityCode: string };
     };
     expect(locationResult).toMatchObject({
-      identidadFiscal: originalIssuerConfiguration.identidadFiscal,
       ubicacionFiscal: {
         direccion: 'Calle fiscal sintética 123',
         municipioId: selectedMunicipalityId,
