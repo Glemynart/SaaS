@@ -20,7 +20,8 @@ export type ElectronicInvoiceProviderOutcome =
   | Readonly<{
       status: 'ACCEPTED';
       providerReference: string;
-      acceptedAt: string;
+      /** Provider timestamp when the contract returns one; never synthesize it. */
+      acceptedAt?: string;
       evidence?: ElectronicInvoiceProviderEvidence;
     }>
   | Readonly<{
@@ -86,5 +87,25 @@ export class ElectronicInvoiceIdempotencyConflictError extends Error {
   constructor() {
     super('La clave de idempotencia ya se usó con otro evento o contenido.');
     this.name = 'ElectronicInvoiceIdempotencyConflictError';
+  }
+}
+
+/**
+ * A provider adapter may throw this only when it can prove that no invoice
+ * request was accepted (for example, tenant credentials/mapping were missing
+ * before HTTP, or the provider returned its documented pre-validation 422).
+ * Network errors and untrusted responses must never use this error.
+ */
+export type ElectronicInvoiceProviderNotSentCode =
+  | 'PROVIDER_CREDENTIALS_UNAVAILABLE'
+  | 'PROVIDER_MAPPING_UNAVAILABLE'
+  | 'PROVIDER_REQUEST_REJECTED';
+
+export class ElectronicInvoiceProviderNotSentError extends Error {
+  constructor(readonly code: ElectronicInvoiceProviderNotSentCode) {
+    super(
+      'El proveedor confirmó que el documento no fue recibido para emisión.',
+    );
+    this.name = 'ElectronicInvoiceProviderNotSentError';
   }
 }

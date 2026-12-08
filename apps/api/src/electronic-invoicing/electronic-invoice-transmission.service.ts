@@ -20,6 +20,7 @@ import type {
   ElectronicInvoiceReconciliation,
   ElectronicInvoiceSubmission,
 } from './provider/electronic-invoice-provider.port';
+import { ElectronicInvoiceProviderNotSentError } from './provider/electronic-invoice-provider.port';
 import { transitionElectronicInvoice } from './domain/electronic-invoice';
 
 const MAX_EVIDENCE_BYTES = 20 * 1024 * 1024;
@@ -593,7 +594,14 @@ export class ElectronicInvoiceTransmissionService {
       } else {
         outcome = await input.provider.reconcile(attempt.reconciliation!);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof ElectronicInvoiceProviderNotSentError) {
+        return this.recordFailure(input.transmissionId, attempt.attemptId, {
+          code: error.code,
+          receiptConfirmedAbsent:
+            input.type === TipoIntentoFacturaElectronica.ENVIO,
+        });
+      }
       // Provider/network exceptions may occur after the provider received the
       // request. Never copy the raw exception because it can contain secrets.
       return this.recordFailure(input.transmissionId, attempt.attemptId, {
@@ -708,13 +716,12 @@ export class ElectronicInvoiceTransmissionService {
 
         const invoice = attempt.transmision.facturaElectronica;
         const providerAcceptedAt =
-          outcome.status === 'ACCEPTED'
+          outcome.status === 'ACCEPTED' && outcome.acceptedAt !== undefined
             ? parseProviderDate(outcome.acceptedAt)
             : null;
         const hasEvidence = Boolean(evidenceKey);
         const acceptanceEvidenceComplete =
           hasEvidence &&
-          providerAcceptedAt !== null &&
           normalizeProviderReference(
             outcome.status === 'ACCEPTED'
               ? outcome.providerReference
@@ -1080,13 +1087,17 @@ function isElectronicInvoiceProviderOutcome(
   if (value.acceptedAt !== undefined && typeof value.acceptedAt !== 'string') {
     return false;
   }
+  if (
+    typeof value.acceptedAt === 'string' &&
+    parseProviderDate(value.acceptedAt) === null
+  ) {
+    return false;
+  }
 
   if (value.status === 'ACCEPTED') {
     if (
       typeof value.providerReference !== 'string' ||
-      !normalizeProviderReference(value.providerReference) ||
-      typeof value.acceptedAt !== 'string' ||
-      parseProviderDate(value.acceptedAt) === null
+      !normalizeProviderReference(value.providerReference)
     ) {
       return false;
     }
@@ -1235,7 +1246,7 @@ function assertSameOutcome(
   const providerReference =
     'providerReference' in outcome ? (outcome.providerReference ?? null) : null;
   const acceptedAt =
-    outcome.status === 'ACCEPTED'
+    outcome.status === 'ACCEPTED' && outcome.acceptedAt !== undefined
       ? parseProviderDate(outcome.acceptedAt)
       : null;
   const issues =

@@ -13,6 +13,7 @@ import {
   type StartedTransmissionAttempt,
 } from './electronic-invoice-transmission.service';
 import type { ElectronicInvoiceProviderPort } from './provider/electronic-invoice-provider.port';
+import { ElectronicInvoiceProviderNotSentError } from './provider/electronic-invoice-provider.port';
 
 const canonicalPayload = '{"version":1,"total":"119.00"}';
 
@@ -464,6 +465,82 @@ describe('ElectronicInvoiceTransmissionService', () => {
     },
   );
 
+  it.each([
+    [TipoIntentoFacturaElectronica.ENVIO, true],
+    [TipoIntentoFacturaElectronica.CONCILIACION, false],
+  ])(
+    'records a typed pre-HTTP failure as confirmed absent for %s only when it is a send',
+    async (type, expectedAbsent) => {
+      const started: StartedTransmissionAttempt = {
+        attemptId: 'attempt-preflight',
+        attemptNumber: 1,
+        type,
+        providerId: 'matias-sandbox',
+        contractVersion: 'matias-sandbox-contract-v1',
+        ...(type === TipoIntentoFacturaElectronica.ENVIO
+          ? {
+              submission: {
+                tenantId: 'tenant-a',
+                invoiceId: 'invoice-a',
+                eventId: 'issue-event-1',
+                idempotencyKey: 'stable-key',
+                payloadVersion: '1',
+                payloadHash: 'payload-hash',
+                canonicalPayload,
+              },
+            }
+          : {
+              reconciliation: {
+                tenantId: 'tenant-a',
+                invoiceId: 'invoice-a',
+                eventId: 'issue-event-1',
+                idempotencyKey: 'stable-key',
+              },
+            }),
+      };
+      jest.spyOn(service, 'startAttempt').mockResolvedValue(started);
+      const recordFailure = jest
+        .spyOn(service, 'recordFailure')
+        .mockResolvedValue({ id: 'failure-preflight' } as never);
+      const provider = {
+        providerId: 'matias-sandbox',
+        contractVersion: 'matias-sandbox-contract-v1',
+        submit: jest
+          .fn()
+          .mockRejectedValue(
+            new ElectronicInvoiceProviderNotSentError(
+              'PROVIDER_MAPPING_UNAVAILABLE',
+            ),
+          ),
+        reconcile: jest
+          .fn()
+          .mockRejectedValue(
+            new ElectronicInvoiceProviderNotSentError(
+              'PROVIDER_CREDENTIALS_UNAVAILABLE',
+            ),
+          ),
+      } as unknown as ElectronicInvoiceProviderPort;
+
+      await service.executeProviderAttempt({
+        transmissionId: 'transmission-a',
+        type,
+        provider,
+      });
+
+      expect(recordFailure).toHaveBeenCalledWith(
+        'transmission-a',
+        'attempt-preflight',
+        {
+          code:
+            type === TipoIntentoFacturaElectronica.ENVIO
+              ? 'PROVIDER_MAPPING_UNAVAILABLE'
+              : 'PROVIDER_CREDENTIALS_UNAVAILABLE',
+          receiptConfirmedAbsent: expectedAbsent,
+        },
+      );
+    },
+  );
+
   it('runs an explicit reconciliation without issuing another send', async () => {
     const started: StartedTransmissionAttempt = {
       attemptId: 'attempt-2',
@@ -764,7 +841,7 @@ describe('ElectronicInvoiceTransmissionService', () => {
       id: 'result-2',
       estado: EstadoResultadoIntentoFacturaElectronica.ACEPTADO,
       providerReference: 'matias-ref-2',
-      providerAcceptedAt: new Date('2026-11-05T12:00:00.000Z'),
+      providerAcceptedAt: null,
       sha256Evidencia: evidenceHash,
       issues: null,
     });
@@ -772,7 +849,6 @@ describe('ElectronicInvoiceTransmissionService', () => {
     await service.recordOutcome('transmission-a', 'attempt-1', {
       status: 'ACCEPTED',
       providerReference: 'matias-ref-2',
-      acceptedAt: '2026-11-05T12:00:00.000Z',
       evidence: { contentType: 'application/pdf', bytes: evidence },
     });
 
@@ -792,6 +868,7 @@ describe('ElectronicInvoiceTransmissionService', () => {
             expect.stringContaining(evidenceHash),
           ),
           sha256Evidencia: evidenceHash,
+          providerAcceptedAt: null,
         }),
       }),
     );
