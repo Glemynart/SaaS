@@ -39,11 +39,19 @@ async function main() {
         (SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
             AND NOT rolinherit AND NOT rolreplication AND NOT rolbypassrls
           FROM pg_catalog.pg_roles WHERE rolname = 'saas_audit_log_function_owner') AS function_owner_is_limited,
+        (SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole
+            AND NOT rolinherit AND NOT rolreplication AND NOT rolbypassrls
+          FROM pg_catalog.pg_roles WHERE rolname = 'saas_fiscal_snapshot_function_owner') AS fiscal_snapshot_function_owner_is_limited,
         EXISTS (
           SELECT 1 FROM pg_catalog.pg_auth_members AS membership
           WHERE membership.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'saas_audit_log_function_owner')
              OR membership.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'saas_audit_log_function_owner')
-        ) AS function_owner_has_members
+        ) AS function_owner_has_members,
+        EXISTS (
+          SELECT 1 FROM pg_catalog.pg_auth_members AS membership
+          WHERE membership.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'saas_fiscal_snapshot_function_owner')
+             OR membership.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'saas_fiscal_snapshot_function_owner')
+        ) AS fiscal_snapshot_function_owner_has_members
       FROM pg_catalog.pg_roles AS r
       WHERE r.rolname = current_user
     `;
@@ -69,7 +77,9 @@ async function main() {
       identity.bootstrap_is_no_login === true &&
       identity.migrator_is_limited === true &&
       identity.function_owner_is_limited === true &&
-      identity.function_owner_has_members === false;
+      identity.function_owner_has_members === false &&
+      identity.fiscal_snapshot_function_owner_is_limited === true &&
+      identity.fiscal_snapshot_function_owner_has_members === false;
     if (!expected) {
       process.stderr.write('Runtime role privilege contract failed.\n');
       process.exitCode = 1;
@@ -96,7 +106,7 @@ async function main() {
     await assertDmlDenied(prisma, 'DELETE FROM public."_prisma_migrations" WHERE false', 'execute');
     await assertDmlDenied(prisma, 'TRUNCATE TABLE public."_prisma_migrations"', 'execute');
     process.stdout.write(
-      'PASS: authenticated staging_runtime has no elevated roles or DDL, and cannot access _prisma_migrations.\n',
+      'PASS: authenticated staging_runtime has no elevated roles or DDL, both function-owner roles are limited and unassigned, and _prisma_migrations is inaccessible.\n',
     );
   } finally {
     await prisma.$disconnect().catch(() => undefined);

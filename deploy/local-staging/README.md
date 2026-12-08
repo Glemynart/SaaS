@@ -30,13 +30,14 @@ scheduler.
   cannot reach these ports; use the internal E2E routes for validation.
 - The one-shot bootstrap process starts with the disposable Postgres
   initialization identity, preinstalls migration extensions, creates the
-  `saas_audit_log_function_owner` role, creates distinct migrator/runtime roles,
-  and grants the migrator temporary `SET`-only membership in the function owner.
+  `saas_audit_log_function_owner` and `saas_fiscal_snapshot_function_owner`
+  roles, creates distinct migrator/runtime roles, and grants the migrator
+  temporary `SET`-only membership in both function owners.
   The migrator owns the disposable database/schema and runs migrations. A
   separate one-shot step provisions and verifies the synthetic AuditLog key.
-  A bootstrap-only step revokes the temporary migrator membership before the
-  PostgreSQL RLS suite; after that suite passes, the finalizer verifies the
-  membership is absent and sets the initialization role to `NOLOGIN`. It
+  A bootstrap-only step revokes both temporary migrator memberships before the
+  PostgreSQL RLS suite; after that suite passes, the finalizer verifies both
+  are absent and sets the initialization role to `NOLOGIN`. It
   necessarily remains a PostgreSQL superuser: PostgreSQL does not permit
   changing the SUPERUSER attribute of the cluster's bootstrap superuser. No
   runtime service mounts its credential or connects as that role; the API and
@@ -129,9 +130,9 @@ private Compose DNS URL `http://api:4000` for server-side requests.
 
 The runtime-role check asserts the authenticated runtime identity, that the
 bootstrap superuser has LOGIN disabled, limited migrator and function-owner
-roles, absence of role memberships for runtime, absence of schema/database
-CREATE, denial of all table operations on `_prisma_migrations`, and denial of
-CREATE/ALTER/DROP.
+roles with no remaining memberships, absence of role memberships for runtime,
+absence of schema/database CREATE, denial of all table operations on
+`_prisma_migrations`, and denial of CREATE/ALTER/DROP.
 
 Run the real browser suite from a test container sharing only the API
 container's already-isolated namespaces. It reaches the disposable database

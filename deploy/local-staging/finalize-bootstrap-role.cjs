@@ -22,10 +22,10 @@ async function main() {
             JOIN pg_catalog.pg_roles AS member ON member.oid = membership.member
             JOIN pg_catalog.pg_roles AS granted ON granted.oid = membership.roleid
             WHERE member.rolname = 'staging_migrator'
-              AND granted.rolname = 'saas_audit_log_function_owner'
-              AND membership.set_option
-              AND NOT membership.inherit_option
-              AND NOT membership.admin_option
+              AND granted.rolname IN (
+                'saas_audit_log_function_owner',
+                'saas_fiscal_snapshot_function_owner'
+              )
           ) AS migrator_function_owner_membership_exists,
           EXISTS (
             SELECT 1 FROM audit_private.audit_log_signing_keys

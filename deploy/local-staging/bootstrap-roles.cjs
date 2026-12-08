@@ -27,7 +27,7 @@ async function main() {
           migrator_password text := current_setting('dusema.staging.migrator_password');
           runtime_password text := current_setting('dusema.staging.runtime_password');
         BEGIN
-          IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname IN ('staging_migrator', 'staging_runtime', 'saas_audit_log_function_owner')) THEN
+          IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname IN ('staging_migrator', 'staging_runtime', 'saas_audit_log_function_owner', 'saas_fiscal_snapshot_function_owner')) THEN
             RAISE EXCEPTION 'staging roles already exist';
           END IF;
           EXECUTE format(
@@ -39,6 +39,7 @@ async function main() {
             runtime_password
           );
           CREATE ROLE saas_audit_log_function_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT NOBYPASSRLS;
+          CREATE ROLE saas_fiscal_snapshot_function_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT NOBYPASSRLS;
         END
         $roles$
       `;
@@ -47,6 +48,9 @@ async function main() {
       );
       await tx.$executeRawUnsafe(
         'GRANT saas_audit_log_function_owner TO staging_migrator WITH INHERIT FALSE, SET TRUE, ADMIN FALSE',
+      );
+      await tx.$executeRawUnsafe(
+        'GRANT saas_fiscal_snapshot_function_owner TO staging_migrator WITH INHERIT FALSE, SET TRUE, ADMIN FALSE',
       );
       await tx.$executeRawUnsafe(
         'ALTER DATABASE dusema_release_control_disposable OWNER TO staging_migrator',
