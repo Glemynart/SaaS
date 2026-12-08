@@ -33,6 +33,7 @@ async function registerAndSignIn(page: Page, suffix: string) {
   expect(registrationResponse.status()).toBe(201);
   const registration = (await registrationResponse.json()) as {
     tenant: { id: string };
+    user: { id: string };
   };
 
   await expect(page).toHaveURL(/\/login\?registered=1$/);
@@ -260,6 +261,7 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
   const registrationA = await registerAndSignIn(page, suffixA);
   const accountingFixtureA = await seedBillingLedgerFixture(
     registrationA.tenant.id,
+    registrationA.user.id,
     `9${suffixA}`,
     `Cliente ${suffixA}`,
   );
@@ -354,6 +356,7 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
     const registrationB = await registerAndSignIn(pageB, suffixB);
     accountingFixtureB = await seedBillingLedgerFixture(
       registrationB.tenant.id,
+      registrationB.user.id,
       `9${suffixB}`,
       `Cliente ${suffixB}`,
     );
