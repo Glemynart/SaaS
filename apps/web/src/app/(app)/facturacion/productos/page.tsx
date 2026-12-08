@@ -141,23 +141,26 @@ export default function ProductosPage() {
       {showForm && (
         <div className="mb-6 rounded-xl border bg-surface p-5 shadow-sm grid gap-3 sm:grid-cols-4">
           <div className="sm:col-span-2">
-            <Label>Nombre</Label>
+            <Label htmlFor="product-name">Nombre</Label>
             <Input
+              id="product-name"
               value={form.nombre}
               onChange={(e) => setForm({ ...form, nombre: e.target.value })}
             />
           </div>
           <div>
-            <Label>Precio</Label>
+            <Label htmlFor="product-price">Precio</Label>
             <Input
+              id="product-price"
               type="number"
               value={form.precio}
               onChange={(e) => setForm({ ...form, precio: Number(e.target.value) })}
             />
           </div>
           <div>
-            <Label>Unidad comercial</Label>
+            <Label htmlFor="product-commercial-unit">Unidad comercial</Label>
             <Input
+              id="product-commercial-unit"
               value={form.unidadComercial}
               onChange={(e) => setForm({ ...form, unidadComercial: e.target.value })}
               placeholder="Ej. Caja de 6"
@@ -165,8 +168,9 @@ export default function ProductosPage() {
             />
           </div>
           <div>
-            <Label>IVA configurado</Label>
+            <Label htmlFor="product-tax-rate">IVA configurado</Label>
             <select
+              id="product-tax-rate"
               value={form.impuesto}
               onChange={(e) =>
                 setForm({

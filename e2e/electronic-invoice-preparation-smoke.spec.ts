@@ -73,11 +73,10 @@ async function createAndIssueInvoice(
 
   await page.goto('/facturacion/productos');
   await page.getByRole('button', { name: 'Nuevo' }).click();
-  const productInputs = page.locator('input');
-  await productInputs.nth(0).fill(productName);
-  await productInputs.nth(1).fill('125000');
+  await page.getByLabel('Nombre', { exact: true }).fill(productName);
+  await page.getByLabel('Precio', { exact: true }).fill('125000');
   await page.getByLabel('IVA configurado').selectOption('19');
-  await page.getByLabel('Unidad comercial del producto o servicio').fill('Caja de 6 unidades');
+  await page.getByLabel('Unidad comercial', { exact: true }).fill('Caja de 6 unidades');
   await page.getByRole('textbox', { name: /Buscar unidad fiscal candidata DIAN/i }).fill('HUR');
   const fiscalUnit = page.getByRole('combobox', { name: 'Unidad fiscal candidata DIAN' });
   await expect(fiscalUnit.getByRole('option', { name: /^HUR — / })).toBeAttached();
