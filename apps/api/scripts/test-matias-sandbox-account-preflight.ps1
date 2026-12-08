@@ -498,6 +498,17 @@ Assert-Case 'authorization-bearing error is sanitized' {
   Assert-True ($message -like 'MATIAS Sandbox preflight failed*') 'Sensitive error was not replaced.'
 }
 
+Assert-Case 'unrecognized errors are sanitized even without credential keywords' {
+  $message = Get-SafeErrorMessage -Message ('Unexpected failure: ' + $script:TestToken)
+  Assert-True (-not $message.Contains($script:TestToken)) 'Credential canary leaked from an unrecognized error.'
+  Assert-True ($message -like 'MATIAS Sandbox preflight failed*') 'Unrecognized error was not replaced.'
+}
+
+Assert-Case 'safe endpoint status summary remains diagnosable' {
+  $message = Get-SafeErrorMessage -Message 'A documented read-only endpoint returned a non-success HTTP status. Statuses=401,200,200,200,200'
+  Assert-True ($message -like '*Statuses=401,200,200,200,200') 'Safe HTTP status summary was not preserved.'
+}
+
 Assert-Case 'safe summary output excludes credential canary' {
   $summary = Invoke-SyntheticPreflight -Responses (New-SyntheticResponses)
   $serialized = ConvertTo-Json -InputObject $summary -Depth 10 -Compress
