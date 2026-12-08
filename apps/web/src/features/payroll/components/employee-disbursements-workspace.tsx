@@ -34,7 +34,7 @@ import {
   useReverseEmployeeDisbursement,
   useVerifyEmployeeDisbursement,
 } from '../hooks/use-employee-disbursements';
-import { payrollApi } from '../services/payroll-api';
+import { isDefinitivePayrollRejection, payrollApi } from '../services/payroll-api';
 import type {
   DisbursementObligation,
   EmployeeDisbursement,
@@ -175,6 +175,11 @@ export function EmployeeDisbursementsWorkspace() {
       toast.success('Desembolso declarado. Adjunta el soporte para solicitar su revisión.');
       setSelected({ ...selected, sourceId: created.sourceId });
     } catch (error) {
+      if (isDefinitivePayrollRejection(error)) {
+        // A 4xx response confirms the API rejected this request; unlock the form
+        // so the operator can correct the input and submit with a new key.
+        setCreateAttempt(null);
+      }
       toast.error(error instanceof Error ? error.message : 'No se pudo confirmar el registro.');
     }
   }
@@ -549,8 +554,8 @@ export function EmployeeDisbursementsWorkspace() {
                     {createAttempt && (
                       <p className="text-xs text-warning">
                         No se confirmó el resultado. Reintenta con los mismos datos y la misma clave
-                        para evitar duplicados. Si prefieres editar, consulta primero el historial
-                        para descartar que se haya registrado.
+                        para evitar duplicados. No cambies los datos ni registres otro desembolso
+                        hasta resolver este intento.
                       </p>
                     )}
                     <div className="flex flex-wrap gap-2">
@@ -566,16 +571,6 @@ export function EmployeeDisbursementsWorkspace() {
                         )}
                         {createAttempt ? 'Reintentar registro' : 'Registrar declaración'}
                       </Button>
-                      {createAttempt && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="min-h-11"
-                          onClick={() => setCreateAttempt(null)}
-                        >
-                          Consultar y editar
-                        </Button>
-                      )}
                     </div>
                   </form>
                 )}
