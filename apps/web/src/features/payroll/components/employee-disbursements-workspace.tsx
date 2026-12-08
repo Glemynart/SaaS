@@ -24,6 +24,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
+  clampDisbursementPage,
   useAttachEmployeeDisbursementSupport,
   useCancelEmployeeDisbursement,
   useCreateEmployeeDisbursement,
@@ -147,6 +148,13 @@ export function EmployeeDisbursementsWorkspace() {
     setPage(1);
     setSelected((current) => (current?.sourceType === sourceType ? current : null));
   }, [sourceType]);
+
+  useEffect(() => {
+    if (pending.data) {
+      const validPage = clampDisbursementPage(pendingPage, pending.data.meta.totalPages);
+      if (validPage !== pendingPage) setPendingPage(validPage);
+    }
+  }, [pending.data, pendingPage]);
 
   useEffect(() => {
     if (!selected && obligations.data?.data[0]) {

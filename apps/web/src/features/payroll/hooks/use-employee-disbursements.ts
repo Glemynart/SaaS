@@ -11,6 +11,10 @@ const disbursementKeys = {
     [...disbursementKeys.all, 'summary', sourceType, sourceId] as const,
 };
 
+export function clampDisbursementPage(page: number, totalPages: number) {
+  return Math.min(Math.max(1, page), Math.max(1, totalPages));
+}
+
 export function useDisbursementObligations(
   sourceType: EmployeeDisbursementSourceType,
   page: number,
