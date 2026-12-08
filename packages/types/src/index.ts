@@ -8,3 +8,4 @@ export * from './employee';
 export * from './colombia-dane-departments';
 export * from './fiscal-unit-candidate';
 export * from './electronic-invoice-payment-terms';
+export * from './electronic-invoice-preflight';

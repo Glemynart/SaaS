@@ -141,8 +141,8 @@ services:
       postgres-rls-integration:
         condition: service_completed_successfully
     restart: 'no'
-    mem_limit: 768m
-    cpus: 0.50
+    mem_limit: 1536m
+    cpus: 1.00
     logging: *bounded_logs
 
   mail-sink:

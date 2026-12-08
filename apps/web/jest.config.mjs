@@ -1,13 +1,13 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const currentDir = path.dirname(fileURLToPath(import.meta.url));
-const apiDir = path.resolve(currentDir, '../api');
+const currentDir = path.dirname(fileURLToPath(import.meta.url)).replaceAll('\\', '/');
+const apiDir = path.resolve(currentDir, '../api').replaceAll('\\', '/');
 
 const config = {
   rootDir: currentDir,
   testEnvironment: 'node',
-  testMatch: ['<rootDir>/src/**/*.spec.ts', '<rootDir>/src/**/*.spec.tsx'],
+  testMatch: ['**/src/**/*.spec.ts', '**/src/**/*.spec.tsx'],
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
   },

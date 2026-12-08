@@ -12,6 +12,8 @@ import { ElectronicInvoiceIssuerLocationController } from './electronic-invoice-
 import { ElectronicInvoiceIssuerLocationService } from './electronic-invoice-issuer-location.service';
 import { ElectronicInvoicePaymentDeclarationController } from './electronic-invoice-payment-declaration.controller';
 import { ElectronicInvoicePaymentDeclarationService } from './electronic-invoice-payment-declaration.service';
+import { ElectronicInvoicePreflightController } from './electronic-invoice-preflight.controller';
+import { ElectronicInvoicePreflightService } from './electronic-invoice-preflight.service';
 
 @Module({
   imports: [AuditModule, TenantsModule],
@@ -21,6 +23,7 @@ import { ElectronicInvoicePaymentDeclarationService } from './electronic-invoice
     ElectronicInvoiceUnitCatalogController,
     ElectronicInvoiceIssuerLocationController,
     ElectronicInvoicePaymentDeclarationController,
+    ElectronicInvoicePreflightController,
   ],
   providers: [
     ElectronicInvoiceConfigurationService,
@@ -29,6 +32,7 @@ import { ElectronicInvoicePaymentDeclarationService } from './electronic-invoice
     TaxAuthorityCapabilityService,
     ElectronicInvoiceIssuerLocationService,
     ElectronicInvoicePaymentDeclarationService,
+    ElectronicInvoicePreflightService,
   ],
   exports: [
     ElectronicInvoiceConfigurationService,

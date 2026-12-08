@@ -3335,9 +3335,11 @@ y no se modificó la credencial.
 
 La lectura de la credencial se corrigió para el formato textual protegido que
 produce `ConvertFrom-SecureString | Set-Content`. El harness sintético de
-roundtrip y casos negativos pasó 37/37 en Windows PowerShell 5.1 y 37/37 en
-PowerShell 7.6.9, con `RemoteSigned`; no se leyó ni registró el valor del
-archivo autorizado.
+roundtrip y casos negativos pasó 39/39 en Windows PowerShell 5.1.26100.9818 y
+39/39 en PowerShell 7.6.9, con `RemoteSigned`. También se reprodujo con un
+canario sintético que el lector binario anterior no acepta el texto cifrado que
+genera `ConvertFrom-SecureString`. No se leyó ni registró el valor del archivo
+autorizado.
 
 El preflight autenticado se ejecutó con consultas GET únicamente al host
 Sandbox autorizado. Las cinco rutas allowlisted respondieron HTTP 200:
@@ -3396,3 +3398,51 @@ siguen pendientes. CI y Browser E2E deben validar la migración y persistencia
 contra sus bases efímeras antes de integrar la rama. Este cambio no enlaza el
 registro de Billing con una factura electrónica ni habilita preparación o
 transmisión fiscal.
+
+### Preflight local de factura interna para preparación fiscal — 2026-12-07
+
+En `codex/h2-fiscal-preparation-draft` se añade un vínculo opcional,
+tenant-scoped y sin backfill entre el documento fiscal y su factura Billing.
+Un endpoint ADMIN-only de lectura evalúa snapshots comerciales, coherencia del
+comprobante Ledger y conflictos en el historial fiscal ya vinculado. La UI y
+el BFF mantienen la respuesta privada y sin caché. El resultado es siempre
+informativo: no autoriza emisión, no reserva numeración, no modifica datos ni
+contacta a MATIAS/DIAN. El vínculo restringe eliminación y cambios de tenant
+de la factura origen.
+
+Las validaciones locales pasan: 32 pruebas API focalizadas, 113 pruebas Web en
+27 suites, typecheck API/Web, build de tipos y de los tres paquetes, ESLint y
+Prettier focalizados, y `prisma validate`. El laboratorio Compose de propiedad
+explícita se ejecutó en una red Docker interna, sin publicar puertos y con una
+base PostgreSQL 17.11 nueva. Pasaron las dos suites PostgreSQL/RLS: 19 pruebas,
+incluidos aislamiento por tenant, relación compuesta con Billing y rechazo de
+enlaces/cambios cruzados. El verificador autenticó el runtime como
+`staging_runtime` y confirmó la falta de DDL, membresías elevadas y acceso a
+`_prisma_migrations`.
+
+El smoke de Playwright se ejecutó dentro de la misma red interna: 1 prueba
+Chromium aprobada. Registró y autenticó una empresa sintética, creó cliente,
+producto y facturas, guardó y recargó condiciones declaradas, consultó el
+preflight por UI/BFF/API, emitió y canceló facturas y comprobó los saldos y el
+reverso contable. No se publicó artefacto. Esta evidencia no valida el
+port-forwarding de Docker Desktop hacia Windows ni sustituye CI/Browser E2E de
+GitHub.
+
+El seed del catálogo terminó por falta de heap con el límite de 768 MiB; se
+reprodujo y pasó con 1.5 GiB. El límite local queda fijado en 1536 MiB y 1 CPU.
+Todos los contenedores, redes y volúmenes con el ID de proyecto del laboratorio
+se retiraron y se verificó que quedaran cero. Persiste una carpeta temporal
+local del laboratorio, que solo contiene archivos de Compose y credenciales
+sintéticas; la limpieza recursiva fue rechazada por la revisión automática y
+no se reintentó.
+
+El preflight autenticado MATIAS Sandbox se ejecutó con el archivo DPAPI local
+sin mostrar ni persistir el token. Las cinco rutas GET permitidas devolvieron
+HTTP 200; perfil activo de tipo desarrollador; membresía vigente hasta
+2027-12-04, cuota 5.000, consumo 0 y 5.000 disponibles; las consultas
+devolvieron cero empresas cliente activas y cero inactivas. El endpoint de
+tokens informó dos tokens vigentes y fechas de expiración, pero no permite
+identificar cuál fila corresponde al PAT protegido; su expiración individual
+queda pendiente. No se efectuaron escrituras ni transmisiones. La validación
+del laboratorio, este preflight de lectura y las pruebas unitarias no equivalen
+a contrato MATIAS completo, aprobación fiscal ni autorización de emisión.
