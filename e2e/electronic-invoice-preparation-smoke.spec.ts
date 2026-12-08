@@ -259,24 +259,23 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
   try {
     const originalIssuerConfiguration = await readIssuerConfiguration(page);
     await page.goto('/facturacion/electronica');
-    await expect(page.getByRole('heading', { name: 'Ubicación fiscal declarada' })).toBeVisible();
-    await page.getByLabel('Dirección fiscal declarada').fill('Calle fiscal sintética 123');
-    await page.getByLabel('Buscar municipio').fill('Medellín');
-    const municipality = page.getByRole('option', { name: '05001 — Medellín — Antioquia' });
+    await expect(page.getByRole('heading', { name: 'Ubicación fiscal del emisor' })).toBeVisible();
+    await page.getByLabel('Dirección fiscal').fill('Calle fiscal sintética 123');
+    const municipality = page.getByRole('option', { name: 'Medellín — Antioquia' });
     await expect(municipality).toBeAttached();
     await page
-      .getByRole('combobox', { name: 'Municipio' })
-      .selectOption({ label: '05001 — Medellín — Antioquia' });
+      .getByRole('combobox', { name: 'Municipio fiscal' })
+      .selectOption({ label: 'Medellín — Antioquia' });
     const selectedMunicipalityId = await page
-      .getByRole('combobox', { name: 'Municipio' })
+      .getByRole('combobox', { name: 'Municipio fiscal' })
       .inputValue();
     expect(
       selectedMunicipalityId,
       `Selected municipality ID was ${selectedMunicipalityId}`,
     ).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     await page
-      .getByRole('region', { name: 'Ubicación fiscal declarada' })
-      .getByLabel('Motivo del cambio')
+      .getByRole('region', { name: 'Ubicación fiscal del emisor' })
+      .getByLabel('Motivo de actualización de ubicación fiscal')
       .fill('Actualización desde fuente empresarial sintética');
     const locationResponsePromise = page.waitForResponse(
       (response) =>
@@ -335,9 +334,7 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       departamento: 'Antioquia',
     });
     await expect(
-      page
-        .getByRole('status')
-        .filter({ hasText: 'La ubicación declarada del emisor fue guardada.' }),
+      page.getByRole('status').filter({ hasText: 'Ubicación fiscal guardada y auditada.' }),
     ).toBeVisible();
 
     const invoiceA = await createAndIssueInvoice(page, suffixA, {

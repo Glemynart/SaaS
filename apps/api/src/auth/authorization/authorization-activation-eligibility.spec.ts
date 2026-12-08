@@ -22,7 +22,7 @@ describe('AuthorizationActivationEligibilityEvaluator', () => {
 
     expect(eligibility).toEqual({
       eligible: true,
-      operationCount: 251,
+      operationCount: 252,
       checks: {
         noLegacyInferred: true,
         noOperationsWithoutPolicy: true,

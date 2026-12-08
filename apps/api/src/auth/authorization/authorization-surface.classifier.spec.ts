@@ -23,7 +23,7 @@ describe('AuthorizationSurfaceClassifier', () => {
   it('classifies the complete current HTTP surface without ambiguity', () => {
     const operations = classifier.classifyModuleGraph(AppModule);
 
-    expect(operations).toHaveLength(251);
+    expect(operations).toHaveLength(252);
     expect(new Set(operations.map(({ operationId }) => operationId)).size).toBe(
       operations.length,
     );
@@ -44,6 +44,21 @@ describe('AuthorizationSurfaceClassifier', () => {
       policy: AuthorizationPolicyKind.UNAUTHENTICATED,
       requiresAuthentication: false,
       requiresActiveTenant: false,
+      status: AuthorizationClassificationStatus.CLASSIFIED,
+    });
+    expect(
+      operations.find(
+        ({ operationId }) =>
+          operationId === 'ElectronicInvoicePreparationController.buildDraft',
+      ),
+    ).toMatchObject({
+      requestMethod: 'GET',
+      controllerPath: 'electronic-invoicing',
+      operationPath: 'invoices/:invoiceId/preparation-draft',
+      policy: AuthorizationPolicyKind.RBAC,
+      roles: [UserRole.ADMIN],
+      requiresAuthentication: true,
+      requiresActiveTenant: true,
       status: AuthorizationClassificationStatus.CLASSIFIED,
     });
     expect(
@@ -383,11 +398,11 @@ describe('AuthorizationSurfaceClassifier', () => {
     expect(countBy(operations, 'policy')).toEqual({
       [AuthorizationPolicyKind.UNAUTHENTICATED]: 12,
       [AuthorizationPolicyKind.AUTHENTICATED]: 77,
-      [AuthorizationPolicyKind.RBAC]: 162,
+      [AuthorizationPolicyKind.RBAC]: 163,
     });
     expect(countBy(operations, 'source')).toEqual({
       [AuthorizationClassificationSource.EXPLICIT]: 89,
-      [AuthorizationClassificationSource.EXISTING_RBAC]: 162,
+      [AuthorizationClassificationSource.EXISTING_RBAC]: 163,
     });
     expect(
       operations.filter(
