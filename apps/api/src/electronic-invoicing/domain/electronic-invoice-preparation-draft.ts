@@ -1,0 +1,919 @@
+import { createHash } from 'node:crypto';
+import type { InvoiceStatus } from '@prisma/client';
+import type {
+  ElectronicInvoicePreparationDraftV2,
+  FiscalPaymentCaptureStageV1,
+  FiscalPaymentDeclarationSourceV1,
+  FiscalCatalogCandidateV2,
+  FiscalPaymentMeansDeclaration,
+  PreparationPendingCodeV2,
+  PreparationPendingRequirementV2,
+  PreparationSourceIntegrityCodeV2,
+  PreparationSourceIntegrityIssueV2,
+} from '@saas/types';
+import type { ElectronicInvoicePreflightResult } from '../electronic-invoice-preflight.service';
+import type { FiscalDecimalV2 } from './electronic-invoice-snapshot-v2';
+import {
+  FISCAL_CATALOGS_V2,
+  findFiscalCatalogCandidates,
+  resolveFiscalCatalogReference,
+  type FiscalCatalogId,
+  type FiscalCatalogResolution,
+} from './fiscal-catalog-registry-v2';
+import { isFiscalUnitCandidateSnapshot } from './fiscal-unit-candidates';
+import { DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2 } from './dian-fe-toolbox-v1_9-2026_2';
+
+export type { ElectronicInvoicePreparationDraftV2 } from '@saas/types';
+export type PreparationPendingCode = PreparationPendingCodeV2;
+export type PreparationPendingRequirement = PreparationPendingRequirementV2;
+export type PreparationSourceIntegrityCode = PreparationSourceIntegrityCodeV2;
+export type PreparationSourceIntegrityIssue = PreparationSourceIntegrityIssueV2;
+
+export interface PreparationInvoiceLineSource {
+  readonly id: string;
+  readonly productServiceId: string | null;
+  readonly description: string;
+  readonly commercialUnitSnapshot: string | null;
+  readonly commercialUnitSource:
+    | 'PRODUCT_DEFAULT'
+    | 'INVOICE_LINE_OVERRIDE'
+    | 'NOT_SELECTED'
+    | null;
+  readonly commercialUnitCapturedAt: Date | null;
+  readonly fiscalUnitCandidateSnapshot: unknown;
+  readonly fiscalUnitSelectionSource:
+    | 'PRODUCT_DEFAULT'
+    | 'INVOICE_LINE_OVERRIDE'
+    | 'NOT_SELECTED'
+    | null;
+  readonly fiscalUnitCapturedAt: Date | null;
+  readonly quantity: string;
+  readonly unitPrice: string;
+  readonly subtotal: string;
+  readonly taxRate: string | null;
+  readonly taxes: string | null;
+}
+
+export interface PreparationInvoiceSource {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly number: string;
+  readonly status: InvoiceStatus;
+  readonly commercialIssuedAt: string;
+  readonly commercialDueDate: string | null;
+  readonly subtotal: string;
+  readonly taxes: string;
+  readonly total: string;
+  readonly customerId: string;
+  readonly thirdPartyId: string | null;
+  readonly customerLegalNameSnapshot: string | null;
+  readonly customerTaxIdSnapshot: string | null;
+  readonly thirdPartyLegalNameSnapshot: string | null;
+  readonly thirdPartyDocumentTypeSnapshot: string | null;
+  readonly thirdPartyPersonTypeSnapshot: string | null;
+  readonly thirdPartyDocumentNumberSnapshot: string | null;
+  readonly thirdPartyVerificationDigitSnapshot: string | null;
+  readonly lines: readonly PreparationInvoiceLineSource[];
+}
+
+export interface PreparationTenantSource {
+  readonly legalName: string;
+  readonly displayName: string;
+  readonly taxId: string;
+  readonly verificationDigit: string;
+  readonly address: string | null;
+  readonly city: string | null;
+  readonly department: string | null;
+  readonly municipality: {
+    readonly id: string;
+    readonly code: string;
+    readonly name: string;
+    readonly department: string;
+  } | null;
+}
+
+export interface PreparationIssuerProfileSource {
+  readonly id: string;
+  readonly environment: 'HABILITACION' | 'PRODUCCION';
+  readonly declaredTaxResponsibilities: readonly string[];
+  readonly activeNumberingRangeCount: number;
+}
+
+export interface PreparationCustomerMasterSource {
+  readonly id: string;
+  readonly legalName: string;
+  readonly taxId: string;
+  readonly address: string | null;
+  readonly status: string;
+}
+
+export interface PreparationThirdPartyMasterSource {
+  readonly id: string;
+  readonly legalName: string | null;
+  readonly commercialName: string | null;
+  readonly documentType: string;
+  readonly documentNumber: string;
+  readonly verificationDigit: string | null;
+  readonly personType: string;
+  readonly address: string | null;
+  readonly municipality: {
+    readonly id: string;
+    readonly code: string;
+    readonly name: string;
+    readonly department: string;
+  } | null;
+}
+
+export interface PreparationPaymentDeclarationSource {
+  readonly id: string;
+  readonly revision: number;
+  readonly paymentForm: 'CONTADO' | 'CREDITO';
+  readonly paymentDueDate: Date | null;
+  readonly paymentMeans: FiscalPaymentMeansDeclaration | null;
+  readonly otherPaymentMeansDescription: string | null;
+  readonly source: FiscalPaymentDeclarationSourceV1;
+  readonly captureStage: FiscalPaymentCaptureStageV1;
+  readonly legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1';
+  readonly technicalReferenceVersion: 'FEV_1.9';
+  readonly attestedTerms: true;
+  readonly actorType: 'HUMAN';
+  readonly createdAt: Date;
+}
+
+export interface BuildElectronicInvoicePreparationDraftInput {
+  readonly tenantId: string;
+  readonly environment: 'HABILITACION' | 'PRODUCCION';
+  readonly preparedAt: Date;
+  readonly preflight: ElectronicInvoicePreflightResult;
+  readonly invoice: PreparationInvoiceSource;
+  readonly tenant: PreparationTenantSource;
+  readonly issuerProfile: PreparationIssuerProfileSource | null;
+  readonly customerMaster: PreparationCustomerMasterSource | null;
+  readonly thirdPartyMaster: PreparationThirdPartyMasterSource | null;
+  readonly paymentDeclaration: PreparationPaymentDeclarationSource | null;
+  readonly sourceIntegrityIssues: readonly PreparationSourceIntegrityIssue[];
+}
+
+const INTERNAL_TO_DIAN_IDENTIFICATION_CANDIDATE: Readonly<
+  Record<string, string>
+> = {
+  CC: '13',
+  CE: '22',
+  TI: '12',
+  PA: '41',
+  NIT: '31',
+  PEP: '47',
+  PPT: '48',
+};
+
+const INTERNAL_TO_DIAN_PERSON_TYPE_CANDIDATE: Readonly<Record<string, string>> =
+  {
+    JURIDICA: '1',
+    NATURAL: '2',
+  };
+
+export function buildElectronicInvoicePreparationDraftV2(
+  input: BuildElectronicInvoicePreparationDraftInput,
+): ElectronicInvoicePreparationDraftV2 {
+  const preparedAt = input.preparedAt.toISOString();
+  const preparationDate = preparedAt.slice(0, 10);
+  const documentType = resolveFiscalCatalogReference(
+    'DIAN_FE_DOCUMENT_TYPE',
+    '01',
+    preparationDate,
+  );
+  const currency = resolveFiscalCatalogReference(
+    'DIAN_FE_CURRENCY',
+    'COP',
+    preparationDate,
+  );
+  const paymentFormCatalogResolution = input.paymentDeclaration
+    ? resolveFiscalCatalogReference(
+        'DIAN_FE_PAYMENT_FORM',
+        input.paymentDeclaration.paymentForm === 'CONTADO' ? '1' : '2',
+        preparationDate,
+      )
+    : null;
+  const paymentMeansEvidence = resolvePaymentMeansCandidateEvidence(
+    input.paymentDeclaration,
+  );
+  const issuerDocumentType = resolveFiscalCatalogReference(
+    'DIAN_FE_IDENTIFICATION_TYPE',
+    INTERNAL_TO_DIAN_IDENTIFICATION_CANDIDATE.NIT,
+    preparationDate,
+  );
+  const buyerDocumentType = resolveInternalIdentificationTypeCandidate(
+    input.invoice.thirdPartyDocumentTypeSnapshot,
+    preparationDate,
+  );
+  const buyerPersonType = resolveInternalPersonTypeCandidate(
+    input.invoice.thirdPartyPersonTypeSnapshot,
+    preparationDate,
+  );
+  const issuerMunicipality = input.tenant.municipality
+    ? resolveFiscalCatalogReference(
+        'DIAN_FE_MUNICIPALITY',
+        input.tenant.municipality.code,
+        preparationDate,
+      )
+    : pendingResolution('DIAN_FE_MUNICIPALITY', preparationDate);
+
+  const declaredTaxResponsibilities = (
+    input.issuerProfile?.declaredTaxResponsibilities ?? []
+  ).map((sourceValue) => ({
+    sourceValue,
+    resolution: resolveFiscalCatalogReference(
+      'DIAN_FE_TAX_RESPONSIBILITY',
+      sourceValue,
+      preparationDate,
+    ),
+  }));
+
+  const pendingRequirements: PreparationPendingRequirement[] = [];
+  const addPending = (
+    code: PreparationPendingCode,
+    path: string,
+    source: string,
+    reason: string,
+    catalogId?: FiscalCatalogId,
+  ) => {
+    pendingRequirements.push({
+      code,
+      path,
+      source,
+      reason,
+      ...(catalogId ? { catalogId } : {}),
+    });
+  };
+
+  for (const issue of input.sourceIntegrityIssues) {
+    addPending(
+      'ISSUANCE_PRECONDITIONS',
+      issue.path,
+      'TENANT_SCOPED_SOURCE_CHECK',
+      issue.code,
+    );
+  }
+
+  if (
+    !input.tenant.legalName.trim() ||
+    !input.tenant.taxId.trim() ||
+    !input.tenant.verificationDigit.trim() ||
+    !input.tenant.address?.trim() ||
+    !input.tenant.municipality
+  ) {
+    addPending(
+      'ISSUER_IDENTITY_FIELDS_REVIEW',
+      'issuer',
+      'CURRENT_TENANT_MASTER',
+      'One or more issuer identity fields used by the fiscal snapshot are absent; required fields need explicit review.',
+    );
+  }
+
+  if (!input.issuerProfile) {
+    addPending(
+      'ISSUER_PROFILE_NOT_CONFIGURED',
+      'issuer.profile',
+      'TENANT_ELECTRONIC_INVOICE_PROFILE',
+      'No profile exists for the selected electronic-invoice environment.',
+    );
+  }
+
+  addPending(
+    'ISSUER_IDENTIFICATION_TYPE_MAPPING',
+    'issuer.documentType',
+    'TENANT_MASTER_NIT',
+    'The tenant NIT maps to DIAN candidate code 31, but the toolbox table identity and effective date are not independently verified.',
+    'DIAN_FE_IDENTIFICATION_TYPE',
+  );
+  addPending(
+    'ISSUER_MUNICIPALITY_REFERENCE',
+    'issuer.municipality',
+    'DANE_MUNICIPALITY_CATALOG',
+    input.tenant.municipality
+      ? 'The stored municipality catalog has no verified versioned fiscal mapping.'
+      : 'No issuer municipality is configured in the current tenant master.',
+    'DIAN_FE_MUNICIPALITY',
+  );
+  if (declaredTaxResponsibilities.length === 0) {
+    addPending(
+      'ISSUER_TAX_RESPONSIBILITY_MAPPING',
+      'issuer.profile.declaredTaxResponsibilities',
+      'ISSUER_PROFILE_DECLARATION',
+      'No tax responsibility declarations are available to review and map.',
+      'DIAN_FE_TAX_RESPONSIBILITY',
+    );
+  }
+  for (const [index] of declaredTaxResponsibilities.entries()) {
+    addPending(
+      'ISSUER_TAX_RESPONSIBILITY_MAPPING',
+      'issuer.profile.declaredTaxResponsibilities[' + index + ']',
+      'ISSUER_PROFILE_DECLARATION',
+      'A declared string is not a verified, versioned fiscal catalog mapping.',
+      'DIAN_FE_TAX_RESPONSIBILITY',
+    );
+  }
+  addPending(
+    'BUYER_IDENTIFICATION_TYPE_MAPPING',
+    'buyer.commercialSnapshot.thirdParty.documentType',
+    'BILLING_FROZEN_SNAPSHOT',
+    input.invoice.thirdPartyDocumentTypeSnapshot
+      ? buyerDocumentType.status === 'PENDING' &&
+        buyerDocumentType.reason === 'CATALOG_VALIDITY_NOT_VERIFIED'
+        ? 'The frozen internal document type maps to a DIAN table candidate, but the toolbox table identity and effective date are not independently verified.'
+        : 'The frozen internal document type has no curated DIAN identification mapping.'
+      : 'The frozen buyer document type is absent.',
+    'DIAN_FE_IDENTIFICATION_TYPE',
+  );
+  addPending(
+    'BUYER_PERSON_TYPE_MAPPING',
+    'buyer.commercialSnapshot.thirdParty.personType',
+    'BILLING_FROZEN_SNAPSHOT',
+    input.invoice.thirdPartyPersonTypeSnapshot
+      ? buyerPersonType.status === 'PENDING' &&
+        buyerPersonType.reason === 'CATALOG_VALIDITY_NOT_VERIFIED'
+        ? 'The frozen internal person type maps to a source-backed DIAN candidate, but the table identity and effective date are not independently verified.'
+        : 'The frozen internal person type has no curated DIAN mapping.'
+      : 'This historical Billing invoice has no frozen buyer person type.',
+    'DIAN_FE_PERSON_TYPE',
+  );
+
+  for (const [index] of input.invoice.lines.entries()) {
+    addPending(
+      'UNIT_OF_MEASURE_REFERENCE',
+      'lines[' + index + '].unitOfMeasure',
+      'BILLING_INVOICE_ITEM',
+      'InvoiceItem does not freeze a fiscal unit code.',
+      'DIAN_FE_UNIT_OF_MEASURE',
+    );
+    addPending(
+      'PRODUCT_SERVICE_REFERENCE',
+      'lines[' + index + '].productService',
+      'BILLING_INVOICE_ITEM',
+      'Billing lines do not freeze a versioned fiscal product/service code; current ProductService data is not substituted.',
+      'DIAN_FE_PRODUCT_SERVICE',
+    );
+    addPending(
+      'TAX_CLASSIFICATION',
+      'lines[' + index + '].taxTreatment',
+      'BILLING_INVOICE_ITEM',
+      'A stored tax percentage or zero amount is not a fiscal classification.',
+      'DIAN_FE_TAX_CLASSIFICATION',
+    );
+  }
+  if (!input.paymentDeclaration) {
+    addPending(
+      'PAYMENT_DECLARATION',
+      'payment',
+      'BILLING_INVOICE',
+      'No hay una declaración explícita de las condiciones acordadas en la venta; la fecha comercial y los recaudos no se usan para inferirla.',
+    );
+  }
+  addPending(
+    'PAYMENT_TERMS_MAPPING_NOT_VERIFIED',
+    'payment.declaration',
+    input.paymentDeclaration?.technicalReferenceVersion ?? 'DIAN_FE_ANNEX_1.9',
+    'La tabla DIAN aporta candidatos DAN02 1/2, pero el control de cambios no acredita una versión individual ni su vigencia; la representación técnica del plazo sigue pendiente y no se emite código.',
+  );
+  addPending(
+    'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
+    'payment.means',
+    input.paymentDeclaration?.technicalReferenceVersion ?? 'DIAN_FE_ANNEX_1.9',
+    paymentMeansEvidence.reason,
+    'DIAN_FE_PAYMENT_MEANS',
+  );
+  addPending(
+    'FISCAL_ISSUE_INSTANT',
+    'dates.fiscalIssueInstant',
+    'FUTURE_ISSUANCE_TRANSACTION',
+    'The commercial issue timestamp and preparation timestamp do not define the future fiscal issue instant.',
+  );
+  addPending(
+    'FISCAL_TIME_ZONE',
+    'dates.timeZone',
+    'TENANT_CONFIGURATION',
+    'No tenant fiscal IANA time zone is configured or approved.',
+  );
+  addPending(
+    'NUMBERING_REVALIDATION',
+    'numbering',
+    'FUTURE_ISSUANCE_TRANSACTION',
+    'The configured range is informational only and must be revalidated and reserved atomically at issuance.',
+  );
+  addPending(
+    'ISSUANCE_PRECONDITIONS',
+    'eligibility.pendingConditions',
+    'PREFLIGHT_AND_OPERATION',
+    'The advisory preflight and operational conditions must be rechecked before any future issuance.',
+  );
+
+  for (const [index, line] of input.invoice.lines.entries()) {
+    if (
+      !parseFiscalDecimal(line.quantity, 3) ||
+      !parseFiscalDecimal(line.unitPrice, 2) ||
+      !parseFiscalDecimal(line.subtotal, 2) ||
+      (line.taxes !== null && !parseFiscalDecimal(line.taxes, 2)) ||
+      (line.taxRate !== null && !parseFiscalDecimal(line.taxRate, 2))
+    ) {
+      addPending(
+        'SOURCE_DECIMAL_INVALID',
+        'lines[' + index + '].commercialAmounts',
+        'BILLING_INVOICE_ITEM',
+        'A persisted decimal could not be represented without precision loss.',
+      );
+    }
+  }
+  if (
+    !parseFiscalDecimal(input.invoice.subtotal, 2) ||
+    !parseFiscalDecimal(input.invoice.taxes, 2) ||
+    !parseFiscalDecimal(input.invoice.total, 2)
+  ) {
+    addPending(
+      'SOURCE_DECIMAL_INVALID',
+      'totals',
+      'BILLING_INVOICE',
+      'A persisted decimal could not be represented without precision loss.',
+    );
+  }
+
+  const sourceHash = hashSource({
+    contractVersion: 'electronic-invoice-preparation-draft/v2',
+    tenantId: input.tenantId,
+    environment: input.environment,
+    preparedAsOfDate: preparationDate,
+    invoice: input.invoice,
+    tenant: input.tenant,
+    issuerProfile: input.issuerProfile,
+    customerMaster: input.customerMaster,
+    thirdPartyMaster: input.thirdPartyMaster,
+    paymentDeclaration: input.paymentDeclaration,
+    sourceIntegrityIssues: input.sourceIntegrityIssues,
+    catalogSource: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2,
+    catalogManifest: FISCAL_CATALOGS_V2.map(
+      ({
+        id,
+        source,
+        version,
+        validFrom,
+        validTo,
+        sourceWorkbookPath,
+        sourceWorkbookSha256,
+        worksheet,
+        controlChangeEvidence,
+        entries,
+      }) => ({
+        id,
+        source,
+        version,
+        validFrom,
+        validTo: validTo ?? null,
+        sourceWorkbookPath: sourceWorkbookPath ?? null,
+        sourceWorkbookSha256: sourceWorkbookSha256 ?? null,
+        worksheet: worksheet ?? null,
+        controlChangeEvidence: controlChangeEvidence ?? null,
+        entries,
+      }),
+    ),
+    paymentCatalogEvidence: {
+      paymentFormCatalogResolution,
+      paymentMeansEvidence,
+    },
+    catalogReferences: {
+      documentType,
+      currency,
+      issuerDocumentType,
+      buyerDocumentType,
+      issuerMunicipality,
+      declaredTaxResponsibilities,
+    },
+  });
+
+  const activeRangeCount = input.issuerProfile?.activeNumberingRangeCount ?? 0;
+  const buyerDocumentTypeResolution = buyerDocumentType;
+  const lineDrafts = input.invoice.lines.map((line) => {
+    const fiscalUnitCandidate = isFiscalUnitCandidateSnapshot(
+      line.fiscalUnitCandidateSnapshot,
+    )
+      ? line.fiscalUnitCandidateSnapshot
+      : null;
+
+    return {
+      sourceBillingLineId: line.id,
+      productServiceId: line.productServiceId,
+      description: line.description,
+      unitSnapshots: {
+        commercial: {
+          value: line.commercialUnitSnapshot,
+          source:
+            line.commercialUnitSource ?? ('NOT_CAPTURED_HISTORICALLY' as const),
+          capturedAt: line.commercialUnitCapturedAt?.toISOString() ?? null,
+        },
+        fiscal: {
+          code: fiscalUnitCandidate?.code ?? null,
+          label: fiscalUnitCandidate?.label ?? null,
+          source:
+            line.fiscalUnitSelectionSource ??
+            ('NOT_CAPTURED_HISTORICALLY' as const),
+          capturedAt: line.fiscalUnitCapturedAt?.toISOString() ?? null,
+        },
+      },
+      quantity: parseFiscalDecimal(line.quantity, 3),
+      unitPrice: parseFiscalDecimal(line.unitPrice, 2),
+      commercialAmounts: {
+        subtotal: parseFiscalDecimal(line.subtotal, 2),
+        taxes: line.taxes === null ? null : parseFiscalDecimal(line.taxes, 2),
+        lineTotal: null,
+        lineTotalSource: 'NOT_STORED_ON_BILLING_LINE' as const,
+        taxRate:
+          line.taxRate === null ? null : parseFiscalDecimal(line.taxRate, 2),
+        taxRateIsClassification: false as const,
+      },
+      references: {
+        unitOfMeasure: resolveFiscalUnitCandidateSnapshot(
+          fiscalUnitCandidate,
+          line.fiscalUnitCandidateSnapshot,
+          preparationDate,
+        ),
+        productService: pendingResolution(
+          'DIAN_FE_PRODUCT_SERVICE',
+          preparationDate,
+        ),
+        taxClassification: pendingResolution(
+          'DIAN_FE_TAX_CLASSIFICATION',
+          preparationDate,
+        ),
+      },
+    };
+  });
+
+  const blockers = [
+    ...pendingRequirements.map((requirement) => requirement.code),
+    ...input.preflight.commercial.blockers,
+    ...input.preflight.accounting.blockers,
+    ...input.preflight.fiscal.conflicts,
+    ...input.preflight.pendingFiscalConditions,
+    ...input.preflight.pendingOperationalConditions,
+    ...input.sourceIntegrityIssues.map((issue) => issue.code),
+  ];
+
+  return {
+    contractVersion: 'electronic-invoice-preparation-draft/v2',
+    status: 'INCOMPLETE',
+    context: {
+      tenantId: input.tenantId,
+      billingInvoiceId: input.invoice.id,
+      environment: input.environment,
+      preparedAt,
+      sourceHash,
+      consistency: 'ADVISORY_READ_ONLY_RECHECK_REQUIRED_BEFORE_ISSUANCE',
+    },
+    eligibility: {
+      preflightEvaluation: input.preflight.evaluation,
+      commercial: input.preflight.commercial,
+      accounting: input.preflight.accounting,
+      fiscal: input.preflight.fiscal,
+      pendingFiscalConditions: input.preflight.pendingFiscalConditions,
+      pendingOperationalConditions:
+        input.preflight.pendingOperationalConditions,
+    },
+    source: {
+      authority: 'BILLING_FROZEN_SOURCE',
+      invoiceNumber: input.invoice.number,
+      commercialStatus: input.invoice.status,
+      commercialIssuedAt: input.invoice.commercialIssuedAt,
+      commercialDueDate: input.invoice.commercialDueDate,
+      customerId: input.invoice.customerId,
+      thirdPartyId: input.invoice.thirdPartyId,
+    },
+    issuer: {
+      source: 'CURRENT_TENANT_MASTER',
+      legalName: input.tenant.legalName,
+      taxId: input.tenant.taxId,
+      verificationDigit: input.tenant.verificationDigit,
+      address: input.tenant.address,
+      city: input.tenant.city,
+      department: input.tenant.department,
+      municipality: input.tenant.municipality,
+      documentType: {
+        sourceValue: 'NIT',
+        resolution: issuerDocumentType,
+      },
+      profile: input.issuerProfile
+        ? {
+            status: 'DECLARED_NOT_VERIFIED',
+            id: input.issuerProfile.id,
+            environment: input.issuerProfile.environment,
+            declaredTaxResponsibilities,
+            activeNumberingRangeCount: activeRangeCount,
+          }
+        : { status: 'NOT_CONFIGURED' },
+    },
+    buyer: {
+      authority: 'BILLING_FROZEN_SNAPSHOTS',
+      commercialSnapshot: {
+        customer: {
+          legalName: input.invoice.customerLegalNameSnapshot,
+          taxId: input.invoice.customerTaxIdSnapshot,
+        },
+        thirdParty: {
+          legalName: input.invoice.thirdPartyLegalNameSnapshot,
+          documentType: input.invoice.thirdPartyDocumentTypeSnapshot,
+          personType: input.invoice.thirdPartyPersonTypeSnapshot,
+          documentNumber: input.invoice.thirdPartyDocumentNumberSnapshot,
+          verificationDigit: input.invoice.thirdPartyVerificationDigitSnapshot,
+        },
+      },
+      currentMasterSuggestions: {
+        customer: input.customerMaster,
+        thirdParty: input.thirdPartyMaster,
+        mustNotReplaceCommercialSnapshot: true,
+      },
+      documentType: {
+        sourceValue: input.invoice.thirdPartyDocumentTypeSnapshot,
+        resolution: buyerDocumentTypeResolution,
+      },
+      personType: {
+        sourceValue: input.invoice.thirdPartyPersonTypeSnapshot,
+        resolution: buyerPersonType,
+      },
+    },
+    lines: lineDrafts,
+    totals: {
+      subtotal: parseFiscalDecimal(input.invoice.subtotal, 2),
+      taxes: parseFiscalDecimal(input.invoice.taxes, 2),
+      total: parseFiscalDecimal(input.invoice.total, 2),
+      currency,
+      currencyScale: 2,
+      amountsSource: 'BILLING_INVOICE_FROZEN_TOTALS',
+    },
+    payment: {
+      status: input.paymentDeclaration ? 'TERMS_DECLARED' : 'UNDECLARED',
+      declaration: input.paymentDeclaration
+        ? {
+            id: input.paymentDeclaration.id,
+            revision: input.paymentDeclaration.revision,
+            paymentForm: input.paymentDeclaration.paymentForm,
+            paymentDueDate:
+              input.paymentDeclaration.paymentDueDate
+                ?.toISOString()
+                .slice(0, 10) ?? null,
+            source: input.paymentDeclaration.source,
+            captureStage: input.paymentDeclaration.captureStage,
+            legalReference: input.paymentDeclaration.legalReference,
+            technicalReferenceVersion:
+              input.paymentDeclaration.technicalReferenceVersion,
+            attestedTermsAtSale: input.paymentDeclaration.attestedTerms,
+            actorType: input.paymentDeclaration.actorType,
+            declaredAt: input.paymentDeclaration.createdAt.toISOString(),
+            capturedAt: input.paymentDeclaration.createdAt.toISOString(),
+          }
+        : null,
+      formCatalogResolution: paymentFormCatalogResolution,
+      means: {
+        status: 'UNRESOLVED',
+        declaration:
+          input.paymentDeclaration?.paymentMeans === null ||
+          input.paymentDeclaration?.paymentMeans === undefined
+            ? null
+            : {
+                value: input.paymentDeclaration.paymentMeans,
+                otherDescription:
+                  input.paymentDeclaration.otherPaymentMeansDescription,
+                source: input.paymentDeclaration.source,
+                captureStage: input.paymentDeclaration.captureStage,
+                legalReference: input.paymentDeclaration.legalReference,
+                actorType: input.paymentDeclaration.actorType,
+                declaredAt: input.paymentDeclaration.createdAt.toISOString(),
+                capturedAt: input.paymentDeclaration.createdAt.toISOString(),
+                technicalCode: null,
+              },
+        catalogId: 'DIAN_FE_PAYMENT_MEANS',
+        catalogVersion: null,
+        sourceReleaseLabel: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.packageLabel,
+        candidates: paymentMeansEvidence.candidates,
+        reason: paymentMeansEvidence.reason,
+      },
+      customerReceiptsConsulted: false,
+      commercialDueDateIsNotFiscalPaymentTerms: true,
+    },
+    dates: {
+      commercialIssuedAt: input.invoice.commercialIssuedAt,
+      commercialDueDate: input.invoice.commercialDueDate,
+      preparedAt,
+      fiscalIssueInstant: null,
+      timeZone: null,
+    },
+    references: { documentType, currency },
+    numbering: {
+      status: 'NOT_ALLOCATED',
+      configuredActiveRangeCount: activeRangeCount,
+      number: null,
+      consecutiveReserved: false,
+    },
+    sourceIntegrity: {
+      status: input.sourceIntegrityIssues.length
+        ? 'REQUIRES_REVIEW'
+        : 'CONSISTENT',
+      issues: input.sourceIntegrityIssues,
+    },
+    pendingRequirements,
+    candidateSnapshotV2: {
+      status: 'NOT_BUILDABLE',
+      snapshot: null,
+      blockers: [...new Set(blockers)].sort(),
+    },
+    finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+    sideEffects: {
+      databaseWrites: false,
+      ledgerEntriesCreated: false,
+      numberingConsumed: false,
+      transmissionsCreated: false,
+      providerCalls: false,
+    },
+  };
+}
+
+function resolvePaymentMeansCandidateEvidence(
+  declaration: PreparationPaymentDeclarationSource | null,
+): {
+  readonly candidates: readonly FiscalCatalogCandidateV2[];
+  readonly reason: string;
+} {
+  const catalogId = 'DIAN_FE_PAYMENT_MEANS';
+  const byCode = (code: string) =>
+    findFiscalCatalogCandidates(catalogId, (entry) => entry.code === code);
+
+  if (!declaration) {
+    return { candidates: [], reason: 'NO_PAYMENT_DECLARATION' };
+  }
+
+  if (!declaration.paymentMeans) {
+    return {
+      candidates: [],
+      reason:
+        declaration.paymentForm === 'CREDITO'
+          ? 'La Resolución 227 limita el requisito de declarar el medio a contado, pero FAN03 del Anexo exige PaymentMeansCode; esa diferencia no está reconciliada y no se inventa un código.'
+          : 'No se declaró un medio para la forma contado.',
+    };
+  }
+
+  switch (declaration.paymentMeans) {
+    case 'CASH':
+      return {
+        candidates: byCode('10'),
+        reason:
+          'Coincidencia literal Efectivo (código 10); no se emite porque la tabla no acredita versión individual ni vigencia.',
+      };
+    case 'CREDIT_CARD':
+      return {
+        candidates: byCode('48'),
+        reason:
+          'Coincidencia literal Tarjeta Crédito (código 48); no se emite porque la tabla no acredita versión individual ni vigencia.',
+      };
+    case 'DEBIT_CARD':
+      return {
+        candidates: byCode('49'),
+        reason:
+          'Coincidencia literal Tarjeta Débito (código 49); no se emite porque la tabla no acredita versión individual ni vigencia.',
+      };
+    case 'ELECTRONIC_TRANSFER':
+      return {
+        candidates: findFiscalCatalogCandidates(catalogId, (entry) =>
+          entry.label.toLowerCase().includes('transferencia'),
+        ),
+        reason:
+          'La categoría semántica coincide con varios códigos de transferencia de la tabla; no existe una equivalencia unívoca aprobada.',
+      };
+    case 'OTHER':
+      return {
+        candidates: byCode('ZZZ'),
+        reason:
+          'FAN03 del Anexo Técnico FEV 1.9 permite 1..3 caracteres, por lo que ZZZ cumple la longitud. La fila fuente dice “Otro*” y no aclara el asterisco; la vigencia efectiva de la tabla no está establecida. Se conserva como candidato y no se emite.',
+      };
+  }
+}
+
+function pendingResolution(
+  catalogId: FiscalCatalogId,
+  asOfDate: string,
+): FiscalCatalogResolution {
+  const catalog = FISCAL_CATALOGS_V2.find(
+    (candidate) => candidate.id === catalogId,
+  );
+  if (catalog && catalog.entries.length > 0) {
+    return {
+      status: 'PENDING',
+      catalogId,
+      source: catalog.source,
+      catalogVersion: catalog.version,
+      reason: 'SOURCE_VALUE_MISSING',
+    };
+  }
+  const descriptor = resolveFiscalCatalogReference(catalogId, '', asOfDate);
+  return descriptor.status === 'PENDING'
+    ? descriptor
+    : {
+        status: 'PENDING',
+        catalogId,
+        source: descriptor.reference.source,
+        catalogVersion: descriptor.reference.catalogVersion,
+        reason: 'ENTRY_NOT_CURATED',
+      };
+}
+
+function resolveFiscalUnitCandidateSnapshot(
+  candidate: FiscalCatalogCandidateV2 | null,
+  persistedSnapshot: unknown,
+  asOfDate: string,
+): FiscalCatalogResolution {
+  if (!candidate) {
+    const result = pendingResolution('DIAN_FE_UNIT_OF_MEASURE', asOfDate);
+    if (persistedSnapshot === null) return result;
+    return {
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
+      source: 'DIAN_FE_TOOLBOX',
+      catalogVersion: null,
+      reason: 'ENTRY_NOT_CURATED',
+    };
+  }
+
+  return {
+    status: 'PENDING',
+    catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
+    source: candidate.source,
+    catalogVersion: null,
+    reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+    candidate,
+  };
+}
+
+function resolveInternalIdentificationTypeCandidate(
+  internalType: string | null,
+  asOfDate: string,
+): FiscalCatalogResolution {
+  if (!internalType) {
+    return pendingResolution('DIAN_FE_IDENTIFICATION_TYPE', asOfDate);
+  }
+
+  const candidateCode = INTERNAL_TO_DIAN_IDENTIFICATION_CANDIDATE[internalType];
+  if (!candidateCode) {
+    return {
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_IDENTIFICATION_TYPE',
+      source: 'INTERNAL_DOCUMENT_TYPE',
+      catalogVersion: null,
+      reason: 'INTERNAL_MAPPING_NOT_CURATED',
+    };
+  }
+
+  return resolveFiscalCatalogReference(
+    'DIAN_FE_IDENTIFICATION_TYPE',
+    candidateCode,
+    asOfDate,
+  );
+}
+
+function resolveInternalPersonTypeCandidate(
+  internalType: string | null,
+  asOfDate: string,
+): FiscalCatalogResolution {
+  if (!internalType) {
+    return pendingResolution('DIAN_FE_PERSON_TYPE', asOfDate);
+  }
+
+  const candidateCode = INTERNAL_TO_DIAN_PERSON_TYPE_CANDIDATE[internalType];
+  if (!candidateCode) {
+    return {
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_PERSON_TYPE',
+      source: 'INTERNAL_PERSON_TYPE',
+      catalogVersion: null,
+      reason: 'INTERNAL_MAPPING_NOT_CURATED',
+    };
+  }
+
+  return resolveFiscalCatalogReference(
+    'DIAN_FE_PERSON_TYPE',
+    candidateCode,
+    asOfDate,
+  );
+}
+
+function parseFiscalDecimal(
+  value: string,
+  expectedScale: number,
+): FiscalDecimalV2 | null {
+  const match = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?$/.exec(value);
+  if (!match) return null;
+  const fraction = match[3] ?? '';
+  if (fraction.length !== expectedScale) return null;
+  const coefficient = BigInt(match[1] + match[2] + fraction).toString();
+  return { coefficient, scale: expectedScale };
+}
+
+function hashSource(value: unknown): string {
+  return createHash('sha256')
+    .update(JSON.stringify(value), 'utf8')
+    .digest('hex');
+}

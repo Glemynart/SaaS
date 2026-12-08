@@ -294,6 +294,14 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
             inv.status === 'DRAFT' ? 'BORRADOR' : inv.status === 'ISSUED' ? 'EMITIDA' : 'ANULADA'
           }
         />
+        {inv.status === 'ISSUED' && me?.user.rol === 'ADMIN' && me.user.tenantId && me.user.id && (
+          <Link
+            href={`/facturacion/electronica/preparacion/${encodeURIComponent(inv.id)}`}
+            className="ml-auto rounded-md border px-3 py-2 text-sm underline-offset-4 hover:underline"
+          >
+            Preparación fiscal
+          </Link>
+        )}
       </div>
       <div className="mb-6 rounded-lg border bg-surface/50 p-5 grid gap-3 sm:grid-cols-3">
         <div>

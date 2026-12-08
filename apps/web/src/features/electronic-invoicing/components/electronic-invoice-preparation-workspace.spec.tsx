@@ -1,0 +1,217 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { useState } from 'react';
+import type { PrivateIdentityReadState } from '@/features/auth/private-identity-read-state';
+import type { AuthUser } from '@/types/auth';
+import { ElectronicInvoicePreparationWorkspace } from './electronic-invoice-preparation-workspace';
+import { useElectronicInvoicePreparationDraft } from '../hooks/use-electronic-invoice-preparation';
+import { electronicInvoicePreparationDraftFixture } from '../test-fixtures/electronic-invoice-preparation-draft.fixture';
+import { ElectronicInvoicePreparationApiError } from '../services/electronic-invoice-preparation-api';
+
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({ href, children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
+    <a href={href as string} {...props}>
+      {children}
+    </a>
+  ),
+}));
+jest.mock('react', () => ({
+  ...jest.requireActual<typeof import('react')>('react'),
+  useState: jest.fn(),
+}));
+jest.mock('../hooks/use-electronic-invoice-preparation', () => ({
+  useElectronicInvoicePreparationDraft: jest.fn(),
+}));
+
+const preparationQuery = jest.mocked(useElectronicInvoicePreparationDraft);
+const workspaceState = jest.mocked(useState);
+const admin: AuthUser = {
+  id: 'admin-synthetic-1',
+  email: 'admin@example.test',
+  rol: 'ADMIN',
+  tenantId: 'tenant-synthetic-1',
+};
+
+function renderWorkspace(input: { user?: AuthUser; identityState?: PrivateIdentityReadState }) {
+  return renderToStaticMarkup(
+    <ElectronicInvoicePreparationWorkspace
+      invoiceId="invoice-synthetic-1"
+      user={input.user}
+      identityState={input.identityState ?? 'ready'}
+    />,
+  );
+}
+
+describe('electronic invoice preparation administrative workspace', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    workspaceState.mockReturnValue(['', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: undefined,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+  });
+
+  it('does not request or render private invoice data while identity is loading', () => {
+    const markup = renderWorkspace({ user: admin, identityState: 'loading' });
+
+    expect(markup).toContain('Verificando la sesión y la empresa activa');
+    expect(markup).not.toContain('Factura interna SYNTH-001');
+    expect(preparationQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+
+  it('denies a non-admin user before rendering invoice details', () => {
+    const markup = renderWorkspace({
+      user: { ...admin, id: 'operator-1', rol: 'OPERADOR' },
+    });
+
+    expect(markup).toContain('únicamente para usuarios administradores');
+    expect(markup).not.toContain('Factura interna SYNTH-001');
+    expect(preparationQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+
+  it('requires an explicit environment and does not choose a fiscal environment by default', () => {
+    const markup = renderWorkspace({ user: admin });
+    const queryInput = jest.mocked(preparationQuery).mock.calls[0][0];
+
+    expect(markup).toContain('Seleccione un ambiente');
+    expect(markup).toContain('No se asignará un ambiente por defecto');
+    expect(markup).not.toContain('Factura interna SYNTH-001');
+    expect(queryInput.environment).toBe('');
+  });
+
+  it('shows exact decimal amounts, unresolved fiscal references, and read-only authorization', () => {
+    const draft = electronicInvoicePreparationDraftFixture();
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: draft,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderToStaticMarkup(
+      <ElectronicInvoicePreparationWorkspace
+        invoiceId="invoice-synthetic-1"
+        user={admin}
+        identityState="ready"
+      />,
+    );
+
+    expect(markup).toContain('Estado de preparación: <strong>INCOMPLETE</strong>');
+    expect(markup).toContain('<strong>NOT_AUTHORIZED</strong>');
+    expect(markup).toContain('1.234.567,89');
+    expect(markup).toContain('No disponible');
+    expect(markup).toContain('Las reglas tributarias aplicables todavía no están aprobadas.');
+    expect(markup).toContain('El contrato y el sandbox del proveedor no están verificados.');
+    expect(markup).toMatch(/<button\b[^>]*disabled=""/i);
+    expect(markup).not.toContain('Emitir factura fiscal');
+    expect(markup).toContain('Tipo de persona congelado');
+    expect(markup).toContain('No informado en la factura');
+    expect(markup).toContain('Candidato de tipo de persona');
+    expect(draft.sideEffects.providerCalls).toBe(false);
+  });
+
+  it('explains a known Billing totals blocker instead of using a generic message', () => {
+    const sourceDraft = electronicInvoicePreparationDraftFixture();
+    const draft = {
+      ...sourceDraft,
+      eligibility: {
+        ...sourceDraft.eligibility,
+        commercial: {
+          status: 'BLOCKED' as const,
+          blockers: ['SOURCE_TOTALS_INCONSISTENT' as const],
+        },
+      },
+    };
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: draft,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderWorkspace({ user: admin });
+
+    expect(markup).toContain('Los totales de la factura interna no son consistentes.');
+    expect(markup).not.toContain('Condición local que requiere revisión.');
+  });
+
+  it('explains buyer master mismatches without replacing or echoing identity values', () => {
+    const sourceDraft = electronicInvoicePreparationDraftFixture();
+    const draft = {
+      ...sourceDraft,
+      sourceIntegrity: {
+        status: 'REQUIRES_REVIEW' as const,
+        issues: [
+          {
+            code: 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT' as const,
+            path: 'buyer.currentMasterSuggestions.customer.taxId',
+          },
+        ],
+      },
+    };
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: draft,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderWorkspace({ user: admin });
+
+    expect(markup).toContain('Revisión de integridad del origen de la factura');
+    expect(markup).toContain('El maestro actual difiere del dato congelado en la factura.');
+    expect(markup).toContain('Campo: Identificación del cliente.');
+    expect(markup).toContain('Los datos congelados de Billing se conservaron');
+    expect(markup).not.toContain('900000002');
+  });
+
+  it('shows a safe retry state without exposing internal error details', () => {
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: undefined,
+      error: new ElectronicInvoicePreparationApiError(500, 'error seguro'),
+      isError: true,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderWorkspace({ user: admin });
+
+    expect(markup).toContain('No se pudo obtener la preparación fiscal.');
+    expect(markup).toContain('Reintentar consulta');
+    expect(markup).not.toContain('stack');
+  });
+
+  it('hides a previously loaded draft when the server revokes access', () => {
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: electronicInvoicePreparationDraftFixture(),
+      error: new ElectronicInvoicePreparationApiError(403, 'Sin permiso'),
+      isError: true,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderWorkspace({ user: admin });
+
+    expect(markup).toContain('Acceso no autorizado.');
+    expect(markup).not.toContain('Factura interna SYNTH-001');
+    expect(markup).not.toContain('1.234.567,89');
+  });
+});

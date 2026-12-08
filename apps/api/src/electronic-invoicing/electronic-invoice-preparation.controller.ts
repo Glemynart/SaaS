@@ -1,0 +1,24 @@
+import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import { UserRole } from '@prisma/client';
+import { Roles } from '../auth/decorators/roles.decorator';
+import { ActiveTenantGuard } from '../auth/guards/active-tenant.guard';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { ElectronicInvoicePreparationService } from './electronic-invoice-preparation.service';
+
+@UseGuards(JwtAuthGuard, ActiveTenantGuard, RolesGuard)
+@Controller('electronic-invoicing')
+export class ElectronicInvoicePreparationController {
+  constructor(
+    private readonly preparation: ElectronicInvoicePreparationService,
+  ) {}
+
+  @Roles(UserRole.ADMIN)
+  @Get('invoices/:invoiceId/preparation-draft')
+  buildDraft(
+    @Param('invoiceId') invoiceId: string,
+    @Query('environment') environment: string | undefined,
+  ) {
+    return this.preparation.buildDraft(invoiceId, environment);
+  }
+}
