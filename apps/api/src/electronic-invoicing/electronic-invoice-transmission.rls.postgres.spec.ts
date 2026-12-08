@@ -213,13 +213,13 @@ describe('electronic invoice transmission PostgreSQL RLS and immutability', () =
         transitions: await client.transicionFacturaElectronica.findMany(),
       })),
     );
-    expect(otherTenantRows).toEqual({
-      transmissions: [],
-      attempts: [],
-      results: [],
-      evidence: [],
-      transitions: [],
-    });
+    expect(otherTenantRows.transmissions.map(({ id }) => id)).toEqual([
+      transmissionB,
+    ]);
+    expect(otherTenantRows.attempts.map(({ id }) => id)).toEqual([attemptB]);
+    expect(otherTenantRows.results).toEqual([]);
+    expect(otherTenantRows.evidence).toEqual([]);
+    expect(otherTenantRows.transitions).toEqual([]);
   });
 
   it('rejects cross-tenant inserts and hides rows when tenant context is absent', async () => {

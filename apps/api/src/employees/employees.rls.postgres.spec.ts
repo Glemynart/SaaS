@@ -248,6 +248,7 @@ describe('empleados PostgreSQL RLS', () => {
       { tableName: 'document_templates' },
       { tableName: 'electronic_invoice_issuer_locations' },
       { tableName: 'electronic_invoice_payment_declarations' },
+      { tableName: 'evidencias_intentos_facturas_electronicas' },
       { tableName: 'empleados' },
       { tableName: 'employee_disbursement_reversals' },
       { tableName: 'employee_disbursements' },
