@@ -230,6 +230,15 @@ async function readIssuerConfiguration(page: Page) {
       telefono: string | null;
       email: string | null;
     };
+  }>;
+}
+
+async function readIssuerLocation(page: Page) {
+  return page.evaluate(async () => {
+    const response = await fetch('/api/electronic-invoicing/issuer-location');
+    if (!response.ok) throw new Error('No se pudo leer la ubicación fiscal sintética.');
+    return response.json();
+  }) as Promise<{
     ubicacionFiscal: {
       direccion: string;
       municipioId: string;
@@ -325,7 +334,8 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
     expect(issuerConfigurationAfterLocation.identidadFiscal).toEqual(
       originalIssuerConfiguration.identidadFiscal,
     );
-    expect(issuerConfigurationAfterLocation.ubicacionFiscal).toMatchObject({
+    const issuerLocationAfterUpdate = await readIssuerLocation(page);
+    expect(issuerLocationAfterUpdate.ubicacionFiscal).toMatchObject({
       direccion: 'Calle fiscal sintética 123',
       municipioCodigo: '05001',
       municipioNombre: 'Medellín',
@@ -349,7 +359,8 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
     );
     const tenantBConfiguration = await readIssuerConfiguration(pageB);
     expect(tenantBConfiguration.identidadFiscal.nit).toBe(`8${suffixB}`);
-    expect(tenantBConfiguration.ubicacionFiscal).toBeNull();
+    const tenantBIssuerLocation = await readIssuerLocation(pageB);
+    expect(tenantBIssuerLocation.ubicacionFiscal).toBeNull();
     const invoiceB = await createAndIssueInvoice(pageB, suffixB);
 
     const fiscalMutations: string[] = [];
