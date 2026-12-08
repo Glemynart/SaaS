@@ -2234,6 +2234,7 @@ model Invoice {
   items               InvoiceItem[]
   receiptApplications InvoiceReceiptAllocation[]
   electronicPaymentDeclarations ElectronicInvoicePaymentDeclaration[]
+  electronicInvoices  FacturaElectronica[]
 
   @@unique([id, tenantId], map: "invoices_id_tenant_key")
   @@index([tenantId])
@@ -2314,6 +2315,11 @@ model FacturaElectronica {
   tenantId String
   tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
+  // Optional source link: legacy electronic invoices remain unlinked unless
+  // the association is explicitly established by a future authorized flow.
+  billingInvoiceId String?
+  billingInvoice   Invoice? @relation(fields: [billingInvoiceId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict, map: "facturas_electronicas_billing_invoice_tenant_fkey")
+
   estado             EstadoFacturaElectronica @default(BORRADOR)
   moneda             String                   @default("COP") @db.Char(3)
   emisorSnapshot     Json?
@@ -2337,6 +2343,7 @@ model FacturaElectronica {
   // in the SQL migration because Prisma does not model CHECK/trigger clauses.
   @@unique([id, tenantId], map: "facturas_electronicas_id_tenant_key")
   @@unique([tenantId, prefijo, numero], map: "facturas_electronicas_tenant_number_key")
+  @@index([tenantId, billingInvoiceId], map: "facturas_electronicas_tenant_billing_invoice_idx")
   @@index([tenantId, estado, createdAt], map: "facturas_electronicas_tenant_status_created_idx")
   @@map("facturas_electronicas")
 }

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { ConfigService } from '@nestjs/config';
 import { AuditService } from '../../audit/audit.service';
+import { resolveSecretEnvironment } from '../../config/secret-files';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TenantContextBoundary } from '../../tenant-context/tenant-context.boundary';
 import { TenantContextService } from '../../tenant-context/tenant-context.service';
@@ -16,12 +18,21 @@ describe('electronic invoice PostgreSQL RLS', () => {
   const tenantB = `rls-fe-b-${suffix}`;
   const invoiceA = `rls-fe-invoice-a-${suffix}`;
   const invoiceB = `rls-fe-invoice-b-${suffix}`;
+  const billingInvoiceA = `rls-fe-billing-a-${suffix}`;
+  const billingInvoiceB = `rls-fe-billing-b-${suffix}`;
+  const customerA = `rls-fe-customer-a-${suffix}`;
+  const customerB = `rls-fe-customer-b-${suffix}`;
   const profileA = `rls-fe-profile-a-${suffix}`;
   const profileB = `rls-fe-profile-b-${suffix}`;
   const rangeA = `rls-fe-range-a-${suffix}`;
   const rangeB = `rls-fe-range-b-${suffix}`;
   const tenantContext = new TenantContextService();
-  const prisma = new PrismaService();
+  const prisma = new PrismaService({
+    get: (key: string) =>
+      key === 'databaseUrl'
+        ? resolveSecretEnvironment('DATABASE_URL')
+        : undefined,
+  } as ConfigService);
   const tenantPrisma = new TenantPrismaService(
     { $transaction: runAsRlsRole } as unknown as PrismaService,
     new TenantContextBoundary(tenantContext),
@@ -42,11 +53,52 @@ describe('electronic invoice PostgreSQL RLS', () => {
     await prisma.$executeRawUnsafe(
       `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "facturas_electronicas", "lineas_facturas_electronicas", "perfiles_emisor_electronicos", "rangos_numeracion_electronica" TO "${role}"`,
     );
+    await prisma.$executeRawUnsafe(
+      `GRANT SELECT ON TABLE "invoices" TO "${role}"`,
+    );
 
     await prisma.tenant.createMany({
       data: [
         tenantData(tenantA, `91${suffix.slice(0, 9)}`),
         tenantData(tenantB, `92${suffix.slice(0, 9)}`),
+      ],
+    });
+    await prisma.customer.createMany({
+      data: [
+        {
+          id: customerA,
+          tenantId: tenantA,
+          razonSocial: 'Cliente de prueba A',
+          nit: `93${suffix.slice(0, 9)}`,
+        },
+        {
+          id: customerB,
+          tenantId: tenantB,
+          razonSocial: 'Cliente de prueba B',
+          nit: `94${suffix.slice(0, 9)}`,
+        },
+      ],
+    });
+    await prisma.invoice.createMany({
+      data: [
+        {
+          id: billingInvoiceA,
+          tenantId: tenantA,
+          customerId: customerA,
+          numero: `RLS-A-${suffix}`,
+          subtotal: 100,
+          impuestos: 19,
+          total: 119,
+        },
+        {
+          id: billingInvoiceB,
+          tenantId: tenantB,
+          customerId: customerB,
+          numero: `RLS-B-${suffix}`,
+          subtotal: 100,
+          impuestos: 19,
+          total: 119,
+        },
       ],
     });
     await prisma.perfilEmisorElectronico.createMany({
@@ -63,8 +115,8 @@ describe('electronic invoice PostgreSQL RLS', () => {
     });
     await prisma.facturaElectronica.createMany({
       data: [
-        { id: invoiceA, tenantId: tenantA },
-        { id: invoiceB, tenantId: tenantB },
+        { id: invoiceA, tenantId: tenantA, billingInvoiceId: billingInvoiceA },
+        { id: invoiceB, tenantId: tenantB, billingInvoiceId: billingInvoiceB },
       ],
     });
     await prisma.lineaFacturaElectronica.createMany({
@@ -73,17 +125,19 @@ describe('electronic invoice PostgreSQL RLS', () => {
   });
 
   afterAll(async () => {
-    await prisma.tenant.deleteMany({
-      where: { id: { in: [tenantA, tenantB] } },
-    });
-    await prisma.$executeRawUnsafe(
-      `REVOKE ALL PRIVILEGES ON TABLE "facturas_electronicas", "lineas_facturas_electronicas", "perfiles_emisor_electronicos", "rangos_numeracion_electronica" FROM "${role}"`,
-    );
-    await prisma.$executeRawUnsafe(
-      `REVOKE ALL PRIVILEGES ON SCHEMA public FROM "${role}"`,
-    );
-    await prisma.$executeRawUnsafe(`DROP ROLE IF EXISTS "${role}"`);
-    await prisma.$disconnect();
+    try {
+      // Numbered invoices are immutable; the disposable database owns these
+      // test fixtures and its teardown removes them after the suite finishes.
+      await prisma.$executeRawUnsafe(
+        `REVOKE ALL PRIVILEGES ON TABLE "facturas_electronicas", "lineas_facturas_electronicas", "perfiles_emisor_electronicos", "rangos_numeracion_electronica", "invoices" FROM "${role}"`,
+      );
+      await prisma.$executeRawUnsafe(
+        `REVOKE ALL PRIVILEGES ON SCHEMA public FROM "${role}"`,
+      );
+      await prisma.$executeRawUnsafe(`DROP ROLE IF EXISTS "${role}"`);
+    } finally {
+      await prisma.$disconnect();
+    }
   });
 
   it('isolates root documents and lines by tenant, including nested reads', async () => {
@@ -105,6 +159,58 @@ describe('electronic invoice PostgreSQL RLS', () => {
         ),
       ),
     ).resolves.toBeNull();
+  });
+
+  it('keeps the Billing source relation tenant-scoped and rejects cross-tenant links', async () => {
+    const linked = await runAsTenant(tenantA, () =>
+      tenantPrisma.execute((client) =>
+        client.facturaElectronica.findMany({
+          select: {
+            id: true,
+            billingInvoice: { select: { id: true, tenantId: true } },
+          },
+        }),
+      ),
+    );
+
+    expect(linked).toEqual([
+      {
+        id: invoiceA,
+        billingInvoice: { id: billingInvoiceA, tenantId: tenantA },
+      },
+    ]);
+
+    await expect(
+      runAsTenant(tenantA, () =>
+        tenantPrisma.execute((client) =>
+          client.facturaElectronica.create({
+            data: {
+              id: `rls-fe-cross-link-${suffix}`,
+              tenantId: tenantA,
+              billingInvoiceId: billingInvoiceB,
+            },
+          }),
+        ),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('prevents a Billing tenant change from moving the linked fiscal record', async () => {
+    await expect(
+      prisma.invoice.update({
+        where: { id: billingInvoiceA },
+        data: { tenantId: tenantB },
+      }),
+    ).rejects.toThrow();
+
+    const fiscalInvoice = await prisma.facturaElectronica.findUniqueOrThrow({
+      where: { id: invoiceA },
+      select: { tenantId: true, billingInvoiceId: true },
+    });
+    expect(fiscalInvoice).toEqual({
+      tenantId: tenantA,
+      billingInvoiceId: billingInvoiceA,
+    });
   });
 
   it('denies cross-tenant inserts and hides rows without tenant context', async () => {

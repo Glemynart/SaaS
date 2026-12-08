@@ -241,6 +241,26 @@ test('crea y emite una factura desde la interfaz y conserva sus valores', async 
     await expect(page.getByText('Contabilización interna')).toBeVisible();
     await expect(page.getByText(/Débitos.*Créditos/)).toBeVisible();
     await expect(page.getByText('Impuestos según tasas congeladas en las líneas')).toBeVisible();
+    const expectedPreflightPath = '/api/electronic-invoicing/invoices/' + invoice.id + '/preflight';
+    const preflightResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === expectedPreflightPath &&
+        response.request().method() === 'GET',
+    );
+    await page.getByRole('button', { name: 'Consultar revisión', exact: true }).click();
+    const preflightResponse = await preflightResponsePromise;
+    expect(preflightResponse.status()).toBe(200);
+    const preflightResult = (await preflightResponse.json()) as {
+      source: { invoiceId: string; tenantScoped: boolean };
+      finalIssuanceAuthorization: string;
+      businessSideEffects: string;
+    };
+    expect(preflightResult).toMatchObject({
+      source: { invoiceId: invoice.id, tenantScoped: true },
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+      businessSideEffects: 'NONE',
+    });
+    await expect(page.getByText(/no autoriza la emisión/i)).toBeVisible();
 
     await page.getByLabel(`Aplicar a ${invoiceNumber} (COP)`).fill('20000');
     await page.getByLabel(`Aplicar a ${secondInvoiceNumber} (COP)`).fill('30000');
