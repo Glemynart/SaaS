@@ -274,7 +274,6 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       `Selected municipality ID was ${selectedMunicipalityId}`,
     ).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     await page
-      .getByRole('region', { name: 'Ubicación fiscal del emisor' })
       .getByLabel('Motivo de actualización de ubicación fiscal')
       .fill('Actualización desde fuente empresarial sintética');
     const locationResponsePromise = page.waitForResponse(
