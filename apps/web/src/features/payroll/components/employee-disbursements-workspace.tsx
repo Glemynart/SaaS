@@ -36,6 +36,7 @@ import {
   useVerifyEmployeeDisbursement,
 } from '../hooks/use-employee-disbursements';
 import { isDefinitivePayrollRejection, payrollApi } from '../services/payroll-api';
+import { takeSelectedSupportFile } from './employee-disbursement-file-input';
 import type {
   DisbursementObligation,
   EmployeeDisbursement,
@@ -793,7 +794,10 @@ function PaymentHistoryCard({
                 type="file"
                 accept="application/pdf,image/jpeg,image/png,image/webp"
                 disabled={busy}
-                onChange={(event) => onAttach(event.currentTarget.files?.[0])}
+                onChange={(event) => {
+                  const file = takeSelectedSupportFile(event.currentTarget);
+                  void onAttach(file);
+                }}
               />
             </label>
           )}
