@@ -3469,3 +3469,35 @@ Web/BFF en cinco suites, typecheck API/Web, build API/Web, ESLint focalizado y
 Prettier. No se ejecutaron Browser E2E local ni pruebas PostgreSQL/RLS en esta
 rama; permanecen como validaciones integradas requeridas para la entrega. El
 test RLS de facturación ya presente en `main` no fue modificado ni ejecutado.
+
+### Desembolsos N2D.4 y preparación de release del API — 2026-12-09
+
+La sección histórica de N2D.4 más arriba refleja el estado a la fecha de cada
+anotación. Su mención de PR #394 abierto quedó superada: PR #394 se fusionó el
+2026-12-06 (merge ca254b07), PR #395 el 2026-11-17 (merge 2be8c6bd) y PR #422
+el 2026-12-09 (merge e64aa0f5). El candidato local de #422 coincide en árbol
+con main. CI y Browser E2E post-merge terminaron SUCCESS; las pruebas
+PostgreSQL del candidato fueron 13/13 RLS AuditLog y 14/14 desembolsos, y el
+servicio obtuvo 18/18 pruebas, según la validación de #422. El Preview Vercel
+de PR figuró Ready; esto no demuestra el release operativo del API de VPS.
+
+N2D.4 queda integrada en código y sus checks de PR pasaron; pero
+no disponible como flujo operativo hasta instalar API/esquema compatibles.
+La observación de VPS del 2026-12-09 mostró que la API llamada staging comparte
+la red externa de PostgreSQL/Redis productivos y reporta la base oficina_nitida;
+allí estaban las 62 migraciones de la revisión 629375cf y faltaba la migración
+employee_disbursements_verified. Main e64aa0f5 tiene 132 migraciones (70
+incrementales). El rol runtime observado aún tenía DML sobre
+\_prisma_migrations. No se migró ni se modificó configuración remota.
+
+El release permanece NO-GO hasta contar con destino staging realmente aislado,
+roles verificados con conexiones autenticadas, corrección de privilegios en ese
+destino, restore actual probado de DB y uploads, imagen reproducible arm64
+identificada por digest, validación de upgrade sobre PostgreSQL descartable,
+E2E sobre API compatible y rollback/recuperación demostrados. El laboratorio
+local existente no se reanudó por mezcla de rutas de worktree/config y guard de
+propiedad; su API aparecía reiniciando y PostgreSQL detenido. Se preservaron
+sus volúmenes y archivos. La advertencia del bootstrap redundante sigue
+documentada y no cuenta como prueba aprobada.
+
+Ver el [informe de preparación del release operativo del API](GOAL-02-api-release-readiness-2026-12-09.md) para la evidencia, las 70 migraciones, las limitaciones y la secuencia de gates. MATIAS continúa NO-GO para la primera emisión y el worktree PILA permanece intocable.
