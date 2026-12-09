@@ -104,7 +104,7 @@ jobs:
             -c 'GRANT INSERT ON TABLE public.users, public.tax_authority_evidence, public.tax_authority_designations, public.tax_capability_grants, public.tax_capability_grant_capabilities TO saas_ci_fixture'
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
-            -c 'GRANT SELECT (id) ON TABLE public.users, public.tax_authority_evidence, public.tax_authority_designations, public.tax_capability_grants, public.tax_capability_grant_capabilities TO saas_ci_fixture'
+            -c 'GRANT SELECT (id) ON TABLE public.users, public.tax_authority_evidence, public.tax_authority_designations, public.tax_capability_grants TO saas_ci_fixture'
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
             -c 'GRANT UPDATE (rol) ON TABLE public.users TO saas_ci_fixture'

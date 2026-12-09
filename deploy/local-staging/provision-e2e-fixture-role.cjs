@@ -12,6 +12,9 @@ const FIXTURE_TABLES = [
   'public.tax_capability_grants',
   'public.tax_capability_grant_capabilities',
 ];
+const FIXTURE_ID_TABLES = FIXTURE_TABLES.filter(
+  (table) => table !== 'public.tax_capability_grant_capabilities',
+);
 
 function requiredSecret(name) {
   return resolveSecretEnvironment(name, { required: true });
@@ -52,7 +55,7 @@ async function main() {
         throw new Error('Disposable E2E fixture role already exists.');
       }
 
-      await tx.$executeRaw`
+      await tx.$queryRaw`
         SELECT set_config('dusema.staging.e2e_fixture_password', ${fixturePassword}, true)
       `;
       await tx.$executeRaw`
@@ -71,13 +74,15 @@ async function main() {
       await tx.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO ${ROLE}`);
       await tx.$executeRawUnsafe(`GRANT INSERT ON TABLE ${FIXTURE_TABLES.join(', ')} TO ${ROLE}`);
       await tx.$executeRawUnsafe(
-        `GRANT SELECT (id) ON TABLE ${FIXTURE_TABLES.join(', ')} TO ${ROLE}`,
+        `GRANT SELECT (id) ON TABLE ${FIXTURE_ID_TABLES.join(', ')} TO ${ROLE}`,
       );
       await tx.$executeRawUnsafe(`GRANT UPDATE (rol) ON TABLE public.users TO ${ROLE}`);
 
       const fixtureTableNames = FIXTURE_TABLES.map((table) => table.split('.')[1]);
-      const fixtureTableSql = FIXTURE_TABLES.map((table) => `'${table}'`).join(', ');
       const fixtureTableNamesSql = fixtureTableNames.map((table) => `'${table}'`).join(', ');
+      const fixtureIdTableSql = FIXTURE_ID_TABLES.map((table) => `'${table}'`).join(', ');
+      const fixtureIdTableNames = FIXTURE_ID_TABLES.map((table) => table.split('.')[1]);
+      const fixtureIdTableNamesSql = fixtureIdTableNames.map((table) => `'${table}'`).join(', ');
       const [privileges] = await tx.$queryRawUnsafe(`
         SELECT
           role.rolsuper AS is_superuser,
@@ -99,7 +104,9 @@ async function main() {
           pg_catalog.has_table_privilege('${ROLE}', 'public.users', 'DELETE') AS can_delete_users,
           pg_catalog.has_table_privilege('${ROLE}', 'public._prisma_migrations', 'SELECT') AS can_read_migrations,
           privileges.table_level_grant_count,
-          privileges.table_level_grants_are_exact
+          privileges.table_level_grants_are_exact,
+          privileges.column_level_grant_count,
+          privileges.column_level_grants_are_exact
         FROM pg_catalog.pg_roles AS role
         CROSS JOIN LATERAL (
           SELECT
@@ -119,12 +126,12 @@ async function main() {
              FROM information_schema.column_privileges
              WHERE grantee = '${ROLE}') AS column_level_grant_count,
             (SELECT pg_catalog.bool_and(
-               (privilege_type = 'SELECT' AND column_name = 'id' AND table_name = ANY(ARRAY[${fixtureTableNamesSql}]::text[])) OR
+               (privilege_type = 'SELECT' AND column_name = 'id' AND table_name = ANY(ARRAY[${fixtureIdTableNamesSql}]::text[])) OR
                (privilege_type = 'UPDATE' AND table_name = 'users' AND column_name = 'rol')
              )
              FROM information_schema.column_privileges
              WHERE grantee = '${ROLE}') AS column_level_grants_are_exact
-          FROM unnest(ARRAY[${fixtureTableSql}]::text[]) AS fixture_tables(table_name)
+          FROM unnest(ARRAY[${fixtureIdTableSql}]::text[]) AS fixture_tables(table_name)
         ) AS privileges
         WHERE role.rolname = '${ROLE}'
       `);
@@ -151,7 +158,7 @@ async function main() {
         privileges.can_read_migrations ||
         privileges.table_level_grant_count !== FIXTURE_TABLES.length ||
         !privileges.table_level_grants_are_exact ||
-        privileges.column_level_grant_count !== FIXTURE_TABLES.length + 1 ||
+        privileges.column_level_grant_count !== FIXTURE_ID_TABLES.length + 1 ||
         !privileges.column_level_grants_are_exact
       ) {
         throw new Error('Disposable E2E fixture role has unexpected privileges.');
