@@ -281,50 +281,69 @@ recorrer bootstrap o migraciones.
 
 ## Túnel y uso desde el computador
 
-El Compose de demo fija API, Web y Mail Sink a puertos de loopback del host
-(`127.0.0.1:4000`, `127.0.0.1:3310` y `127.0.0.1:8025`). Los contenedores
-instalados desde el SHA anterior fueron creados sin bindings publicados; por
-eso no se debe volver a depender de sus IP privadas. Después de validar el
-candidato y verificar que esos puertos están libres, recrear solo los tres
-servicios Dusema para aplicar los bindings ya declarados. `--no-deps` es
-obligatorio aquí: evita recorrer API → PostgreSQL/bootstrap/migrator y no cambia
-la base, sus volúmenes ni la red:
+El Compose declara API, Web y Mail Sink en loopback (`127.0.0.1:4000`,
+`127.0.0.1:3310` y `127.0.0.1:8025`) y PostgreSQL sin puertos publicados. Sin
+embargo, el 9 de diciembre de 2026 se recrearon únicamente esos tres servicios
+con `--no-deps --no-build --force-recreate` y se comprobó que la publicación no
+quedó activa: `HostConfig.PortBindings` mostró las direcciones esperadas, pero
+`NetworkSettings.Ports` quedó en `null`, `docker port` no mostró mappings, `ss`
+no encontró listeners y las consultas HTTP al loopback devolvieron `000`. Los
+contenedores se mantuvieron saludables y sus endpoints dentro de las redes
+privadas devolvieron HTTP `200`. No cambiar el daemon Docker, firewall, Caddy,
+DNS ni servicios compartidos para forzar el mapping.
+
+Mientras el host no active y verifique los mappings, conserva el túnel SSH a
+las IP privadas actuales de los contenedores. Obtén las direcciones de cada
+sesión; no reutilices IPs guardadas antes de recrear un contenedor:
 
 ```bash
-ROOT=/home/ubuntu/dusema-dev-clean
-SRC="$ROOT/source"
-DEMO=(docker compose --project-name dusema-dev-clean-demo --env-file "$ROOT/config/demo.env" \
-  --file "$SRC/deploy/local-staging/compose.yaml" \
-  --file "$SRC/deploy/vps-dev/compose.demo.yaml")
-ss -lnt '( sport = :3310 or sport = :4000 or sport = :8025 )'
-"${DEMO[@]}" --profile demo up --detach --no-build --no-deps --force-recreate api web mail-sink
-for service in api web mail-sink; do
-  id="$("${DEMO[@]}" ps --all --quiet "$service")"
+OWNER=dusema-dev-clean
+PROJECT=dusema-dev-clean-demo
+for service in web api mail-sink; do
+  id="$(docker ps --quiet \
+    --filter "label=com.dusema.owner=$OWNER" \
+    --filter "label=com.docker.compose.project=$PROJECT" \
+    --filter "label=com.docker.compose.service=$service")"
   test -n "$id" || { printf 'Dusema service missing: %s\n' "$service" >&2; exit 1; }
-  docker inspect --format '{{.Name}} {{json .NetworkSettings.Ports}}' "$id"
+  docker inspect --format '{{.Name}} {{range $name, $network := .NetworkSettings.Networks}}{{$name}}={{$network.IPAddress}} {{end}}' "$id"
 done
-curl --fail --silent --output /dev/null --write-out 'API readiness HTTP %{http_code}\n' http://127.0.0.1:4000/readiness
-curl --fail --silent --output /dev/null --write-out 'Web login HTTP %{http_code}\n' http://127.0.0.1:3310/login
-curl --fail --silent --output /dev/null --write-out 'Mail Sink HTTP %{http_code}\n' http://127.0.0.1:8025/health
 ```
 
-Los mappings deben mostrar `HostIp=127.0.0.1`; PostgreSQL debe seguir sin
-publicar puertos. En PowerShell local, desde `Descargas`, abrir el túnel con
-destinos de loopback estables:
+Usa Web y API desde la red `dusema-dev-clean-demo-frontend`, y Mail Sink desde
+`dusema-dev-clean-demo-mail`. Antes de abrir el túnel, confirma desde el VPS:
+
+```bash
+curl --fail --silent --output /dev/null --write-out 'API HTTP %{http_code}\n' http://<API_FRONTEND_IP>:4000/readiness
+curl --fail --silent --output /dev/null --write-out 'Web HTTP %{http_code}\n' http://<WEB_FRONTEND_IP>:3000/login
+curl --fail --silent --output /dev/null --write-out 'Mail Sink HTTP %{http_code}\n' http://<MAIL_NETWORK_IP>:8025/health
+```
+
+Luego, en PowerShell local desde `Descargas`, sustituye los tres destinos por
+las IPs recién observadas y abre el túnel privado:
 
 ```powershell
 ssh -N -o ExitOnForwardFailure=yes -i .\de-pronto.key `
-  -L 127.0.0.1:3310:127.0.0.1:3310 `
-  -L 127.0.0.1:4000:127.0.0.1:4000 `
-  -L 127.0.0.1:8025:127.0.0.1:8025 `
+  -L 127.0.0.1:3310:<WEB_FRONTEND_IP>:3000 `
+  -L 127.0.0.1:4000:<API_FRONTEND_IP>:4000 `
+  -L 127.0.0.1:8025:<MAIL_NETWORK_IP>:8025 `
   ubuntu@157.137.228.201
 ```
 
-Con el túnel activo, abrir `http://127.0.0.1:3310`; el navegador usa API por el
-puerto local 4000. Mail Sink queda en `http://127.0.0.1:8025`. PostgreSQL no se
-reenvía ni se publica. Los puertos locales deben estar libres antes de abrir el
-túnel. Si una comprobación falla, detenerse y no cambiar Caddy, DNS, firewall ni
-servicios compartidos.
+Con el túnel activo, abrir `http://127.0.0.1:3310`; el navegador llega a la API
+por el puerto local 4000. Mail Sink queda en `http://127.0.0.1:8025`. PostgreSQL
+no se reenvía ni se publica. Los puertos locales deben estar libres antes de
+abrir el túnel. Los bindings de loopback solo pueden usarse después de que
+`docker inspect` muestre mappings efectivos, `ss` vea listeners en loopback y
+las tres consultas HTTP locales respondan `200`.
+
+El checkout y las imágenes de la demo persistente aún corresponden a
+`5d2cf3a1bbf2430edc81f8eb9daabb77aca34441`; la instalación del nuevo launcher
+está pendiente de resolver la migración de privilegios descrita abajo. No
+ejecutar el antiguo `docker compose start` para reiniciarla: se observó que
+recorre dependencias y puede reintentar el materializador one-shot. Mantener la
+instancia actual en ejecución hasta que el launcher y la migración compatibles
+puedan actualizarse juntos. Para validar el arreglo del launcher, usar el
+proyecto descartable independiente.
 
 ## Parar, iniciar y actualizar
 
