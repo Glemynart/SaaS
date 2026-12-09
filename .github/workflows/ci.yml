@@ -185,6 +185,9 @@ jobs:
       - name: Validate clean VPS deployment Compose contracts
         run: node deploy/vps-dev/verify-compose-contract.cjs
 
+      - name: Test E2E fixture role column privilege model
+        run: node --test deploy/local-staging/provision-e2e-fixture-role.spec.cjs
+
       - name: Syntax-check Dusema VPS operator scripts
         run: |
           for script in \
