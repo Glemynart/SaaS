@@ -1,6 +1,6 @@
 # Backlog de GOAL-02 — Evolución Financiera y Cumplimiento Electrónico
 
-Actualizado: 2026-11-17. GOAL-02 es el único Goal activo; GOAL-01 está pausado,
+Actualizado: 2026-12-09. GOAL-02 es el único Goal activo; GOAL-01 está pausado,
 no cerrado. Este backlog conserva el resultado completo de GOAL-02 y prioriza
 primero flujos financieros internos que puedan mostrarse a futuros clientes.
 
@@ -3469,3 +3469,93 @@ Web/BFF en cinco suites, typecheck API/Web, build API/Web, ESLint focalizado y
 Prettier. No se ejecutaron Browser E2E local ni pruebas PostgreSQL/RLS en esta
 rama; permanecen como validaciones integradas requeridas para la entrega. El
 test RLS de facturación ya presente en `main` no fue modificado ni ejecutado.
+
+### Desembolsos N2D.4 y preparación de release del API — 2026-12-09
+
+La sección histórica de N2D.4 más arriba refleja el estado a la fecha de cada
+anotación. Su mención de PR #394 abierto quedó superada: PR #394 se fusionó el
+2026-12-06 (merge ca254b07), PR #395 el 2026-11-17 (merge 2be8c6bd) y PR #422
+el 2026-12-09 (merge e64aa0f5). El candidato local de #422 coincide en árbol
+con main. CI y Browser E2E post-merge terminaron SUCCESS; las pruebas
+PostgreSQL del candidato fueron 13/13 RLS AuditLog y 14/14 desembolsos, y el
+servicio obtuvo 18/18 pruebas, según la validación de #422. El Preview Vercel
+de PR figuró Ready; esto no demuestra el release operativo del API de VPS.
+
+N2D.4 queda integrada en código y sus checks de PR pasaron; pero
+no disponible como flujo operativo hasta instalar API/esquema compatibles.
+La observación de VPS del 2026-12-09 mostró que la API llamada staging comparte
+la red externa de PostgreSQL/Redis productivos y reporta la base oficina_nitida;
+allí estaban las 62 migraciones de la revisión 629375cf y faltaba la migración
+employee_disbursements_verified. Main e64aa0f5 tiene 132 migraciones (70
+incrementales). El rol runtime observado aún tenía DML sobre
+\_prisma_migrations. No se migró ni se modificó configuración remota.
+
+El dictamen de NO-GO y sus puertas reflejan la estrategia anterior de actualizar
+el entorno histórico. La decisión posterior de instalación limpia, registrada
+en la sección siguiente, reemplaza esas puertas: el stack compartido no se
+actualiza; se prepara un proyecto nuevo y aislado con todas las migraciones del
+SHA elegido. El laboratorio local existente no se reanudó por mezcla de rutas
+de worktree/config y guard de propiedad; su API aparecía reiniciando y
+PostgreSQL detenido. Se preservaron sus volúmenes y archivos. La advertencia del
+bootstrap redundante sigue documentada y no cuenta como prueba aprobada.
+
+Ver el [informe de desembolsos integrados y preparación de instancia limpia Dusema](GOAL-02-api-release-readiness-2026-12-09.md) para la evidencia histórica del entorno anterior, el plan de esquema limpio y la autorización remota mínima. MATIAS continúa NO-GO para la primera emisión y el worktree PILA permanece intocable.
+
+### Estrategia de instancia limpia Dusema precomercial — 2026-12-09
+
+El propietario confirma que Dusema aún no tiene clientes activos ni datos reales
+de clientes; los registros existentes son sintéticos/de prueba y las
+interrupciones temporales son aceptables. Se abandona como requisito de release
+la reconstrucción histórica de las 62 migraciones del entorno previo. El
+procedimiento objetivo crea una base PostgreSQL nueva y vacía, con volumen,
+redes y credenciales propios; ejecuta todas las migraciones presentes en un SHA
+fijado de `main` mediante un migrator separado; arranca la API con runtime de
+mínimo privilegio y carga solo datos sintéticos. No hay backfill y no se
+modifican migraciones versionadas.
+
+La observación del 2026-12-09 sigue siendo razón para aislar el nuevo proyecto:
+la API llamada staging está en la red externa `la-oficina-nitida_laoficina` y
+reportó `oficina_nitida`/`saas_api_runtime`; ese stack no es destino del nuevo
+esquema. No se deben tocar PostgreSQL, Redis, Caddy, redes, volúmenes,
+credenciales ni otros recursos del proyecto `la-oficina-nitida`. El inventario
+de diferencias (62 aplicadas frente a 132 en `main@e64aa0f5`) es histórico y ya
+no constituye una puerta de upgrade.
+
+El VPS ARM64 existente es el candidato para build nativo y ejecución en su
+almacén Docker local, sin GHCR ni servicios contratados. El diseño usa una
+base/red DB privada, migrator y runtime separados, puertos de la nueva UI/API
+solo en loopback para túnel SSH, uploads privados propios y SMTP/R2/MATIAS/DIAN
+desactivados o locales. El código aún no se obtuvo ni construyó en el VPS; no
+se crearon redes, volúmenes, credenciales ni contenedores.
+
+El propietario autorizó expresamente la instalación limpia precomercial en el
+VPS existente: proyecto y recursos nuevos etiquetados, credenciales sintéticas
+exclusivas, build ARM64 local, PostgreSQL nuevo, migraciones del SHA actual de
+`main`, fixtures sintéticos, API/Web por loopback y pruebas integradas. Antes de
+la primera escritura aún deben comprobarse el acceso read-only al SHA, la
+capacidad actual y las colisiones. La autorización excluye todo recurso de
+`la-oficina-nitida`, exposición pública, Caddy/DNS, GHCR y servicios contratados.
+Vercel se mantiene conectado con despliegues automáticos; el dato del 6 de
+diciembre es almacenamiento, no factura. MATIAS conserva su NO-GO específico;
+PILA no se modifica.
+
+### Paquete ejecutable para instancia limpia precomercial — 2026-12-09
+
+La autorización explícita para crear una instancia nueva e independiente de
+Dusema en el VPS ARM64 existente ya fue concedida por el propietario. El
+paquete local en `deploy/vps-dev/` implementa Compose separado para demo y
+validación descartable, imágenes `linux/arm64`, redes/volúmenes con etiquetas
+de propietario y SHA, loopback-only, secretos file-backed, verificadores de
+roles/migraciones, mail sink local y fixtures sintéticos explícitos. CI añade
+un test de configuración que rechaza publicaciones de puertos, redes externas,
+identidades/etiquetas ausentes y recursos compartidos entre ambos proyectos.
+
+El paquete todavía necesita pasar revisión, integrarse en `main` y volver a
+superar el preflight no sensible del host inmediatamente antes de escribir.
+Ningún recurso remoto ha sido creado/modificado por este incremento. No se
+toca `la-oficina-nitida`, Vercel se mantiene conectado con sus despliegues
+automáticos, no hay publicación GHCR ni servicio nuevo contratado y el costo
+incremental previsto es USD 0 sobre la VM existente; la factura OCI no fue
+consultada. El SHA de instalación se fijará al `main` resultante del PR, y el
+backlog no considera la instancia aceptada hasta verificar migraciones por
+manifest exacto, roles, RLS, Browser E2E, Chromium/PDF y acceso por túnel.

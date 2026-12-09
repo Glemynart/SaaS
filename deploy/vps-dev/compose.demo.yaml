@@ -1,0 +1,305 @@
+x-vps-bounded-logs: &vps_bounded_logs
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
+x-vps-demo-owner-labels: &vps_demo_owner_labels
+  com.dusema.owner: dusema-dev-clean
+  com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+
+services:
+  secret-materializer:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_demo_owner_labels
+
+  postgres:
+    image: postgres:17.11-bookworm
+    platform: linux/arm64
+    labels: *vps_demo_owner_labels
+
+  database-role-bootstrap:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_demo_owner_labels
+
+  migrator:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_demo_owner_labels
+
+  catalog-seed:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_demo_owner_labels
+    depends_on: !override
+      migrator:
+        condition: service_completed_successfully
+
+  mail-sink:
+    image: node:22.16.0-bookworm-slim
+    platform: linux/arm64
+    ports: !override
+      - '127.0.0.1:${DUSEMA_MAIL_SINK_PORT:-8025}:8025'
+    labels:
+      <<: *vps_demo_owner_labels
+
+  api:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    environment:
+      NODE_ENV: production
+      FRONTEND_URL: ${DUSEMA_FRONTEND_URL:?Set DUSEMA_FRONTEND_URL}
+      BACKEND_URL: http://api:4000
+      ALLOWED_ORIGINS: ${DUSEMA_ALLOWED_ORIGINS:?Set DUSEMA_ALLOWED_ORIGINS}
+      STORAGE_PROVIDER: local
+      STORAGE_LOCAL_ROOT: /app/uploads
+      REQUIRE_REAL_EMAIL: 'false'
+      EMAIL_FAKE_STAGING_SMTP: 'true'
+      EMAIL_FROM: no-reply@example.test
+      EMAIL_FROM_NAME: Dusema Development
+      EMAIL_SMTP_HOST: mail-sink
+      EMAIL_SMTP_PORT: '1025'
+      EMAIL_SMTP_USER_FILE: /run/secrets/smtp-user
+      EMAIL_SMTP_PASSWORD_FILE: /run/secrets/smtp-password
+      EMAIL_SMTP_SECURE: 'false'
+      EMAIL_SMTP_REQUIRE_TLS: 'false'
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium
+    ports: !override
+      - '127.0.0.1:${DUSEMA_API_HOST_PORT:-4000}:4000'
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      database-role-bootstrap:
+        condition: service_completed_successfully
+      migrator:
+        condition: service_completed_successfully
+      catalog-seed:
+        condition: service_completed_successfully
+      audit-key-provisioner:
+        condition: service_completed_successfully
+      revoke-migrator-function-owner:
+        condition: service_completed_successfully
+      finalize-demo-bootstrap:
+        condition: service_completed_successfully
+      verify-runtime-role:
+        condition: service_completed_successfully
+      mail-sink:
+        condition: service_healthy
+    labels:
+      <<: *vps_demo_owner_labels
+
+  web:
+    image: ${DUSEMA_WEB_IMAGE:?Set DUSEMA_WEB_IMAGE}
+    platform: linux/arm64
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: http://127.0.0.1:${DUSEMA_API_HOST_PORT:-4000}
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      HOSTNAME: 0.0.0.0
+      API_URL: http://api:4000
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:${DUSEMA_API_HOST_PORT:-4000}
+    ports: !override
+      - '127.0.0.1:${DUSEMA_WEB_HOST_PORT:-3310}:3000'
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+
+  audit-key-provisioner:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_demo_owner_labels
+
+  finalize-database-bootstrap:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    profiles: [validation]
+    labels: *vps_demo_owner_labels
+
+  postgres-rls-integration:
+    image: ${DUSEMA_E2E_IMAGE:?Set DUSEMA_E2E_IMAGE}
+    platform: linux/arm64
+    profiles: [validation]
+    labels: *vps_demo_owner_labels
+
+  e2e:
+    image: ${DUSEMA_E2E_IMAGE:?Set DUSEMA_E2E_IMAGE}
+    platform: linux/arm64
+    profiles: [validation, e2e]
+    labels: *vps_demo_owner_labels
+
+  web-tls:
+    image: ${DUSEMA_E2E_IMAGE:?Set DUSEMA_E2E_IMAGE}
+    platform: linux/arm64
+    profiles: [validation, e2e]
+    labels: *vps_demo_owner_labels
+
+  revoke-migrator-function-owner:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_demo_owner_labels
+
+  finalize-demo-bootstrap:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    profiles: [demo]
+    labels: *vps_demo_owner_labels
+    user: '1000:1002'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/db-bootstrap-password
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1002'
+    entrypoint: ['node', '/opt/finalize-bootstrap-role.cjs']
+    volumes:
+      - database_bootstrap_secrets:/run/secrets:ro
+      - ../local-staging/finalize-bootstrap-role.cjs:/opt/finalize-bootstrap-role.cjs:ro
+    networks: [database]
+    depends_on:
+      catalog-seed:
+        condition: service_completed_successfully
+      revoke-migrator-function-owner:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *vps_bounded_logs
+
+  verify-runtime-role:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    user: '1000:1000'
+    labels: *vps_demo_owner_labels
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      DATABASE_URL_FILE: /run/secrets/database-url
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1000'
+    entrypoint: ['node', '/opt/verify-runtime-role.cjs']
+    volumes:
+      - api_secrets:/run/secrets:ro
+      - ../local-staging/verify-runtime-role.cjs:/opt/verify-runtime-role.cjs:ro
+    networks: [database]
+    depends_on:
+      finalize-demo-bootstrap:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *vps_bounded_logs
+
+  verify-migration-state:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    profiles: [operations]
+    labels: *vps_demo_owner_labels
+    user: '1000:1001'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      DATABASE_URL_FILE: /run/secrets/database-url
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1001'
+      DUSEMA_EXPECTED_MIGRATIONS: ${DUSEMA_EXPECTED_MIGRATIONS:?Set DUSEMA_EXPECTED_MIGRATIONS}
+    entrypoint: ['node', '/opt/verify-migration-state.cjs']
+    volumes:
+      - migrator_secrets:/run/secrets:ro
+      - ../vps-dev/verify-migration-state.cjs:/opt/verify-migration-state.cjs:ro
+    networks: [database]
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *vps_bounded_logs
+
+  financial-demo-seed:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    profiles: [demo-seed]
+    labels: *vps_demo_owner_labels
+    user: '1000:1000'
+    working_dir: /app/apps/api
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: test
+      DATABASE_URL_FILE: /run/secrets/database-url
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1000'
+    entrypoint:
+      [
+        'node',
+        'node_modules/ts-node/dist/bin.js',
+        '--project',
+        'tsconfig.json',
+        '-r',
+        'tsconfig-paths/register',
+        'prisma/seed-financial-demo.ts',
+      ]
+    volumes:
+      - api_secrets:/run/secrets:ro
+    networks: [database]
+    depends_on:
+      verify-runtime-role:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 768m
+    cpus: 0.50
+    logging: *vps_bounded_logs
+
+networks:
+  frontend:
+    internal: true
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  database:
+    internal: true
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  mail:
+    internal: true
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+
+volumes:
+  postgres_data:
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  api_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  migrator_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  postgres_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  database_bootstrap_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  audit_provisioner_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  postgres_integration_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  uploads:
+    labels:
+      com.dusema.owner: dusema-dev-clean
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}

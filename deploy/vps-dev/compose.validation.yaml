@@ -1,0 +1,115 @@
+x-vps-validation-owner-labels: &vps_validation_owner_labels
+  com.dusema.owner: dusema-dev-clean-validation
+  com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+
+services:
+  secret-materializer:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  postgres:
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  database-role-bootstrap:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  migrator:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  catalog-seed:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  mail-sink:
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+    ports: !override
+      - '127.0.0.1:${DUSEMA_MAIL_SINK_PORT:-8026}:8025'
+  api:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    ports: !override
+      - '127.0.0.1:${DUSEMA_API_HOST_PORT:-4010}:4000'
+    labels:
+      <<: *vps_validation_owner_labels
+  web:
+    image: ${DUSEMA_WEB_IMAGE:?Set DUSEMA_WEB_IMAGE}
+    platform: linux/arm64
+    ports: !override
+      - '127.0.0.1:${DUSEMA_WEB_HOST_PORT:-3311}:3000'
+    labels:
+      <<: *vps_validation_owner_labels
+  audit-key-provisioner:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  finalize-database-bootstrap:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  postgres-rls-integration:
+    image: ${DUSEMA_E2E_IMAGE:?Set DUSEMA_E2E_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  e2e:
+    image: ${DUSEMA_E2E_IMAGE:?Set DUSEMA_E2E_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  web-tls:
+    image: ${DUSEMA_E2E_IMAGE:?Set DUSEMA_E2E_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+  revoke-migrator-function-owner:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+
+networks:
+  frontend:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  database:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  mail:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+
+volumes:
+  postgres_data:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  api_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  migrator_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  postgres_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  database_bootstrap_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  audit_provisioner_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  postgres_integration_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  uploads:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
