@@ -87,11 +87,12 @@ falta un contenedor, falla de forma cerrada; no lo crea.
 `stop` conserva contenedores, redes, imágenes y volúmenes. El lanzador confirma
 el proyecto y los labels de propiedad antes de operar.
 
-`initialize`, `start`, `stop`, `seed`, `recover-migration-memberships` y
-`upgrade-schema` toman el lock exclusivo
+`initialize`, `start`, `stop`, `seed`, `prepare-upgrade`,
+`recover-migration-memberships` y `upgrade-schema` toman el lock exclusivo
 `config/.dusema-lifecycle.lock` con permisos `0600`. Esto impide que dos
-actualizaciones o una recuperación y un arranque se crucen y revoquen una
-membresía que otra migración todavía está usando. El directorio `config` debe
+actualizaciones, la preparación del SHA/configuración o una recuperación y un
+arranque se crucen y revoquen una membresía que otra migración todavía está
+usando. El directorio `config` debe
 pertenecer a `ubuntu` y no ser escribible por grupo/otros; el host debe tener
 `flock` de util-linux. Si el lock está ocupado, la segunda operación falla sin
 modificar servicios ni base de datos. `status` y `resources` siguen siendo de
