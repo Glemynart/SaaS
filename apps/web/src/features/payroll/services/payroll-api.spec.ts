@@ -230,8 +230,14 @@ describe('payrollApi employee disbursements', () => {
       status: 422,
       message: 'El importe no es válido.',
     });
-    expect(isDefinitivePayrollRejection(new PayrollApiError(409, 'Conflicto'))).toBe(true);
-    expect(isDefinitivePayrollRejection(new PayrollApiError(500, 'Error interno'))).toBe(false);
+    for (const status of [400, 401, 403, 404]) {
+      expect(isDefinitivePayrollRejection(new PayrollApiError(status, 'Rechazo'))).toBe(true);
+    }
+    for (const status of [408, 409, 422, 429, 500]) {
+      expect(isDefinitivePayrollRejection(new PayrollApiError(status, 'Resultado incierto'))).toBe(
+        false,
+      );
+    }
     expect(isDefinitivePayrollRejection(new TypeError('Network error'))).toBe(false);
   });
 

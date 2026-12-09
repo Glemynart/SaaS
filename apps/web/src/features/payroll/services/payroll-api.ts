@@ -485,7 +485,7 @@ export class PayrollApiError extends Error {
 }
 
 export function isDefinitivePayrollRejection(error: unknown): error is PayrollApiError {
-  return error instanceof PayrollApiError && error.status >= 400 && error.status < 500;
+  return error instanceof PayrollApiError && [400, 401, 403, 404].includes(error.status);
 }
 
 export type EmployeeDisbursementSourceType = 'PAYROLL_RUN' | 'LIQUIDATION';
