@@ -267,38 +267,43 @@ recorrer bootstrap o migraciones.
 
 ## Túnel y uso desde el computador
 
-Los puertos Docker están configurados para loopback, pero el VPS no mantiene
-listeners accesibles en `127.0.0.1`; no cambiar el daemon, firewall, Caddy ni
-servicios compartidos para corregirlo. Si sigue igual, obtener las direcciones
-privadas vigentes de los tres contenedores Dusema en el VPS (pueden cambiar al
-recrearlos):
+Aunque Compose declara bindings de loopback, la verificación de solo lectura en
+el VPS obtuvo HTTP `000` al consultar esos puertos desde el host y el túnel hacia
+`127.0.0.1` se reinició. No cambiar el daemon, firewall, Caddy ni servicios
+compartidos para habilitarlo. El túnel privado por IP de contenedor sí respondió
+HTTP `200` para Web, API y Mail Sink. Como las IP cambian al recrear contenedores,
+consultarlas de nuevo inmediatamente antes de abrir cada túnel.
+
+En el VPS, listar las direcciones actuales y seleccionar Web y API desde la red
+`dusema-dev-clean-demo-frontend`, y Mail Sink desde
+`dusema-dev-clean-demo-mail`:
 
 ```bash
 for service in web api mail-sink; do
   id="$(docker ps --quiet \
-    --filter label=com.dusema.owner=dusema-dev-clean-demo \
+    --filter label=com.dusema.owner=dusema-dev-clean \
+    --filter label=com.docker.compose.project=dusema-dev-clean-demo \
     --filter "label=com.docker.compose.service=$service")"
   test -n "$id" || { printf 'Dusema service missing: %s\n' "$service" >&2; exit 1; }
   docker inspect --format '{{.Name}}{{range $network, $settings := .NetworkSettings.Networks}} {{$network}}={{$settings.IPAddress}}{{end}}' "$id"
 done
 ```
 
-En PowerShell local, desde `Descargas`, copiar las IP correspondientes de `web`,
-`api` y `mail-sink` al destino SSH. El túnel sigue siendo privado:
+En PowerShell local, desde `Descargas`, abrir el túnel privado:
 
 ```powershell
 ssh -N -o ExitOnForwardFailure=yes -i .\de-pronto.key `
-  -L 127.0.0.1:3310:<WEB_IP>:3000 `
-  -L 127.0.0.1:4000:<API_IP>:4000 `
-  -L 127.0.0.1:8025:<MAIL_SINK_IP>:8025 `
+  -L 127.0.0.1:3310:<WEB_FRONTEND_IP>:3000 `
+  -L 127.0.0.1:4000:<API_FRONTEND_IP>:4000 `
+  -L 127.0.0.1:8025:<MAIL_NETWORK_IP>:8025 `
   ubuntu@157.137.228.201
 ```
 
 En el mismo computador, abrir `http://127.0.0.1:3310`. El puerto API solo se
 reenvía para las solicitudes del navegador; la base PostgreSQL no tiene túnel ni
 puerto host publicado. Mail Sink queda disponible en
-`http://127.0.0.1:8025`. Nunca copiar al túnel la IP de un servicio de otro
-proyecto ni usar una dirección recordada de una sesión anterior.
+`http://127.0.0.1:8025`. Los puertos locales deben estar libres antes de abrir
+el túnel. No usar direcciones recordadas de otra sesión ni las de otro proyecto.
 
 ## Parar, iniciar y actualizar
 
