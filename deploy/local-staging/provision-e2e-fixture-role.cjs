@@ -1,8 +1,5 @@
 /* global process */
 
-const { PrismaClient } = require('/app/apps/api/node_modules/@prisma/client');
-const { resolveSecretEnvironment } = require('/app/apps/api/dist/src/config/secret-files.js');
-
 const DATABASE = 'dusema_release_control_disposable';
 const ROLE = 'staging_e2e_fixture';
 const FIXTURE_TABLES = [
@@ -15,12 +12,39 @@ const FIXTURE_TABLES = [
 const FIXTURE_ID_TABLES = FIXTURE_TABLES.filter(
   (table) => table !== 'public.tax_capability_grant_capabilities',
 );
+const EXPECTED_COLUMN_PRIVILEGES = new Set([
+  ...FIXTURE_ID_TABLES.map((table) => `${table}.id:SELECT`),
+  'public.users.rol:UPDATE',
+]);
 
 function requiredSecret(name) {
+  const { resolveSecretEnvironment } = require('/app/apps/api/dist/src/config/secret-files.js');
   return resolveSecretEnvironment(name, { required: true });
 }
 
+function hasExactFixtureColumnPrivileges(privileges) {
+  if (!Array.isArray(privileges) || privileges.length !== EXPECTED_COLUMN_PRIVILEGES.size) {
+    return false;
+  }
+
+  const observed = new Set();
+  for (const privilege of privileges) {
+    const key = `${privilege.table_schema}.${privilege.table_name}.${privilege.column_name}:${privilege.privilege_type}`;
+    if (
+      privilege.is_grantable !== false ||
+      !EXPECTED_COLUMN_PRIVILEGES.has(key) ||
+      observed.has(key)
+    ) {
+      return false;
+    }
+    observed.add(key);
+  }
+
+  return observed.size === EXPECTED_COLUMN_PRIVILEGES.size;
+}
+
 async function main() {
+  const { PrismaClient } = require('/app/apps/api/node_modules/@prisma/client');
   const bootstrapPassword = requiredSecret('STAGING_DB_BOOTSTRAP_PASSWORD');
   const fixturePassword = requiredSecret('STAGING_DB_E2E_FIXTURE_PASSWORD');
   if (!/^[a-f0-9]{64}$/u.test(bootstrapPassword) || !/^[a-f0-9]{64}$/u.test(fixturePassword)) {
@@ -81,8 +105,23 @@ async function main() {
       const fixtureTableNames = FIXTURE_TABLES.map((table) => table.split('.')[1]);
       const fixtureTableNamesSql = fixtureTableNames.map((table) => `'${table}'`).join(', ');
       const fixtureIdTableSql = FIXTURE_ID_TABLES.map((table) => `'${table}'`).join(', ');
-      const fixtureIdTableNames = FIXTURE_ID_TABLES.map((table) => table.split('.')[1]);
-      const fixtureIdTableNamesSql = fixtureIdTableNames.map((table) => `'${table}'`).join(', ');
+      const explicitColumnPrivileges = await tx.$queryRawUnsafe(`
+        SELECT
+          namespace.nspname AS table_schema,
+          relation.relname AS table_name,
+          attribute.attname AS column_name,
+          acl.privilege_type,
+          acl.is_grantable
+        FROM pg_catalog.pg_attribute AS attribute
+        JOIN pg_catalog.pg_class AS relation ON relation.oid = attribute.attrelid
+        JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+        CROSS JOIN LATERAL pg_catalog.aclexplode(attribute.attacl) AS acl
+        JOIN pg_catalog.pg_roles AS grantee ON grantee.oid = acl.grantee
+        WHERE attribute.attnum > 0
+          AND NOT attribute.attisdropped
+          AND grantee.rolname = '${ROLE}'
+        ORDER BY namespace.nspname, relation.relname, attribute.attname, acl.privilege_type
+      `);
       const [privileges] = await tx.$queryRawUnsafe(`
         SELECT
           role.rolsuper AS is_superuser,
@@ -104,9 +143,7 @@ async function main() {
           pg_catalog.has_table_privilege('${ROLE}', 'public.users', 'DELETE') AS can_delete_users,
           pg_catalog.has_table_privilege('${ROLE}', 'public._prisma_migrations', 'SELECT') AS can_read_migrations,
           privileges.table_level_grant_count,
-          privileges.table_level_grants_are_exact,
-          privileges.column_level_grant_count,
-          privileges.column_level_grants_are_exact
+          privileges.table_level_grants_are_exact
         FROM pg_catalog.pg_roles AS role
         CROSS JOIN LATERAL (
           SELECT
@@ -121,16 +158,7 @@ async function main() {
                privilege_type = 'INSERT' AND table_name = ANY(ARRAY[${fixtureTableNamesSql}]::text[])
              )
              FROM information_schema.table_privileges
-             WHERE grantee = '${ROLE}') AS table_level_grants_are_exact,
-            (SELECT count(*)::integer
-             FROM information_schema.column_privileges
-             WHERE grantee = '${ROLE}') AS column_level_grant_count,
-            (SELECT pg_catalog.bool_and(
-               (privilege_type = 'SELECT' AND column_name = 'id' AND table_name = ANY(ARRAY[${fixtureIdTableNamesSql}]::text[])) OR
-               (privilege_type = 'UPDATE' AND table_name = 'users' AND column_name = 'rol')
-             )
-             FROM information_schema.column_privileges
-             WHERE grantee = '${ROLE}') AS column_level_grants_are_exact
+             WHERE grantee = '${ROLE}') AS table_level_grants_are_exact
           FROM unnest(ARRAY[${fixtureIdTableSql}]::text[]) AS fixture_tables(table_name)
         ) AS privileges
         WHERE role.rolname = '${ROLE}'
@@ -158,8 +186,7 @@ async function main() {
         privileges.can_read_migrations ||
         privileges.table_level_grant_count !== FIXTURE_TABLES.length ||
         !privileges.table_level_grants_are_exact ||
-        privileges.column_level_grant_count !== FIXTURE_ID_TABLES.length + 1 ||
-        !privileges.column_level_grants_are_exact
+        !hasExactFixtureColumnPrivileges(explicitColumnPrivileges)
       ) {
         throw new Error('Disposable E2E fixture role has unexpected privileges.');
       }
@@ -176,9 +203,13 @@ async function main() {
   }
 }
 
-void main().catch(() => {
-  process.stderr.write(
-    'Disposable E2E fixture identity provisioning failed; details were suppressed.\n',
-  );
-  process.exitCode = 1;
-});
+module.exports = { hasExactFixtureColumnPrivileges };
+
+if (require.main === module) {
+  void main().catch(() => {
+    process.stderr.write(
+      'Disposable E2E fixture identity provisioning failed; details were suppressed.\n',
+    );
+    process.exitCode = 1;
+  });
+}
