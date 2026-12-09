@@ -107,9 +107,9 @@ case "$command" in
     "${DEMO[@]}" start postgres mail-sink
     wait_healthy postgres
     wait_healthy mail-sink
+    "${DEMO[@]}" --profile demo run --rm --no-deps verify-runtime-role
     "${DEMO[@]}" start api
     wait_healthy api
-    "${DEMO[@]}" --profile demo run --rm --no-deps verify-runtime-role
     "${DEMO[@]}" start web
     id="$("${DEMO[@]}" ps --all --quiet web)"
     [[ "$(docker inspect --format '{{.State.Status}}' "$id")" == running ]] || fail 'Dusema Web did not start.'

@@ -76,11 +76,12 @@ bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh stop
 bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh resources
 ```
 
-`start` usa `docker compose start` sobre los cuatro servicios persistentes y
-comprueba salud de PostgreSQL, Mail Sink y API antes de abrir Web. Ejecuta la
-verificación autenticada de `staging_runtime` con `run --no-deps`. No usa
-`compose up`, no vuelve a arrancar el bootstrap de una sola ejecución y no
-ejecuta migraciones. Si falta un contenedor, falla de forma cerrada; no lo crea.
+`start` usa `docker compose start` sobre PostgreSQL y Mail Sink, comprueba sus
+healthchecks y ejecuta la verificación autenticada de `staging_runtime` con
+`run --no-deps` antes de arrancar API. Después espera el healthcheck de API y
+arranca Web. No usa `compose up`, no vuelve a arrancar el bootstrap de una sola
+ejecución y no ejecuta migraciones. Si falta un contenedor, falla de forma
+cerrada; no lo crea.
 `stop` conserva contenedores, redes, imágenes y volúmenes. El lanzador confirma
 el proyecto y los labels de propiedad antes de operar.
 
