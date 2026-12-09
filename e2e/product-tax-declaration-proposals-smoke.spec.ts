@@ -2,8 +2,11 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { assertDisposableDatabaseUrl } from '../apps/api/src/config/disposable-database-url';
-import { resolveDisposableE2eDatabaseUrl } from '../apps/api/src/config/disposable-e2e-database';
+import {
+  assertDisposableE2eFixtureDatabaseUrl,
+  resolveDisposableE2eDatabaseUrl,
+} from '../apps/api/src/config/disposable-e2e-database';
+import { installE2eTenantContext } from './helpers/e2e-prisma-client';
 
 const apiRequire = createRequire(resolve(process.cwd(), 'apps/api/package.json'));
 const { PrismaClient } = apiRequire('@prisma/client') as {
@@ -13,6 +16,7 @@ const { PrismaClient } = apiRequire('@prisma/client') as {
     movimientoContable: { count(args: { where: { tenantId: string } }): Promise<number> };
     rangoNumeracionElectronica: { count(args: { where: { tenantId: string } }): Promise<number> };
     facturaElectronica: { count(args: { where: { tenantId: string } }): Promise<number> };
+    $transaction<T>(callback: (transaction: any) => Promise<T>): Promise<T>;
     user: {
       create(args: {
         data: {
@@ -24,8 +28,13 @@ const { PrismaClient } = apiRequire('@prisma/client') as {
           apellido: string;
           rol: 'OPERADOR';
         };
+        select: { id: true };
       }): Promise<unknown>;
-      update(args: { where: { id: string }; data: { rol: 'OPERADOR' } }): Promise<unknown>;
+      update(args: {
+        where: { id: string };
+        data: { rol: 'OPERADOR' };
+        select: { id: true };
+      }): Promise<unknown>;
     };
     taxAuthorityEvidence: {
       create(args: {
@@ -38,6 +47,7 @@ const { PrismaClient } = apiRequire('@prisma/client') as {
           sourceReference: string;
           recordedByUserId: string;
         };
+        select: { id: true };
       }): Promise<{ id: string }>;
     };
     taxAuthorityDesignation: {
@@ -51,6 +61,7 @@ const { PrismaClient } = apiRequire('@prisma/client') as {
           validFrom: Date;
           validUntil: Date;
         };
+        select: { id: true };
       }): Promise<{ id: string }>;
     };
     taxCapabilityGrant: {
@@ -89,18 +100,36 @@ const { PrismaClient } = apiRequire('@prisma/client') as {
 };
 
 const databaseUrl = resolveDisposableE2eDatabaseUrl();
-const adminDatabaseUrl = (() => {
-  const value = process.env.H2_ADMIN_DATABASE_URL;
-  assertDisposableDatabaseUrl(value, 'H2_ADMIN_DATABASE_URL');
+const fixtureDatabaseUrl = (() => {
+  const value = process.env.H2_FIXTURE_DATABASE_URL;
+  assertDisposableE2eFixtureDatabaseUrl(value, process.env.APP_ENVIRONMENT);
   return value;
 })();
+
+async function readTenantFinancialState(tenantId: string, actorId: string): Promise<number[]> {
+  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
+  try {
+    return await prisma.$transaction(async (transaction) => {
+      await installE2eTenantContext(transaction, tenantId, actorId);
+      return Promise.all([
+        transaction.invoice.count({ where: { tenantId } }),
+        transaction.comprobanteContable.count({ where: { tenantId } }),
+        transaction.movimientoContable.count({ where: { tenantId } }),
+        transaction.rangoNumeracionElectronica.count({ where: { tenantId } }),
+        transaction.facturaElectronica.count({ where: { tenantId } }),
+      ]);
+    });
+  } finally {
+    await prisma.$disconnect();
+  }
+}
 
 async function seedSyntheticTaxAuthority(
   tenantId: string,
   subjectUserId: string,
   suffix: string,
 ): Promise<void> {
-  const prisma = new PrismaClient({ datasourceUrl: adminDatabaseUrl });
+  const prisma = new PrismaClient({ datasourceUrl: fixtureDatabaseUrl });
   const verifierUserId = `tax-authority-verifier-${suffix}`;
   const validFrom = new Date('2020-01-01T00:00:00.000Z');
   const validUntil = new Date('2099-12-31T00:00:00.000Z');
@@ -116,6 +145,7 @@ async function seedSyntheticTaxAuthority(
         apellido: 'Authority Verifier',
         rol: 'OPERADOR',
       },
+      select: { id: true },
     });
     const evidence = await prisma.taxAuthorityEvidence.create({
       data: {
@@ -127,6 +157,7 @@ async function seedSyntheticTaxAuthority(
         sourceReference: `fixture:tax-authority:${suffix}`,
         recordedByUserId: verifierUserId,
       },
+      select: { id: true },
     });
     const designation = await prisma.taxAuthorityDesignation.create({
       data: {
@@ -146,6 +177,7 @@ async function seedSyntheticTaxAuthority(
         validFrom,
         validUntil,
       },
+      select: { id: true },
     });
     const grant = await prisma.taxCapabilityGrant.create({
       data: {
@@ -241,19 +273,7 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
 
   const { tenant, user } = await registerAndSignIn(page, suffix);
   await seedSyntheticTaxAuthority(tenant.id, user.id, suffix);
-  const prisma = new PrismaClient({ datasourceUrl: adminDatabaseUrl });
-  let financialStateBefore: number[] = [];
-  try {
-    financialStateBefore = await Promise.all([
-      prisma.invoice.count({ where: { tenantId: tenant.id } }),
-      prisma.comprobanteContable.count({ where: { tenantId: tenant.id } }),
-      prisma.movimientoContable.count({ where: { tenantId: tenant.id } }),
-      prisma.rangoNumeracionElectronica.count({ where: { tenantId: tenant.id } }),
-      prisma.facturaElectronica.count({ where: { tenantId: tenant.id } }),
-    ]);
-  } finally {
-    await prisma.$disconnect();
-  }
+  const financialStateBefore = await readTenantFinancialState(tenant.id, user.id);
 
   await page.goto('/facturacion/productos');
   await expect(page.getByRole('heading', { name: 'Productos y servicios' })).toBeVisible();
@@ -409,19 +429,7 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
   expect(productResponse.status).toBe(200);
   expect(Number(productResponse.product?.impuesto)).toBe(19);
 
-  const prismaAfter = new PrismaClient({ datasourceUrl: adminDatabaseUrl });
-  let financialStateAfter: number[] = [];
-  try {
-    financialStateAfter = await Promise.all([
-      prismaAfter.invoice.count({ where: { tenantId: tenant.id } }),
-      prismaAfter.comprobanteContable.count({ where: { tenantId: tenant.id } }),
-      prismaAfter.movimientoContable.count({ where: { tenantId: tenant.id } }),
-      prismaAfter.rangoNumeracionElectronica.count({ where: { tenantId: tenant.id } }),
-      prismaAfter.facturaElectronica.count({ where: { tenantId: tenant.id } }),
-    ]);
-  } finally {
-    await prismaAfter.$disconnect();
-  }
+  const financialStateAfter = await readTenantFinancialState(tenant.id, user.id);
   expect(financialStateAfter).toEqual(financialStateBefore);
 
   const foreignContext = await browser.newContext();
@@ -438,12 +446,14 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
     }, product.id);
     expect(foreignResponse.status).toBe(403);
 
-    const fixturePrisma = new PrismaClient({ datasourceUrl: adminDatabaseUrl });
+    const fixturePrisma = new PrismaClient({ datasourceUrl: fixtureDatabaseUrl });
     try {
-      await fixturePrisma.user.update({
-        where: { id: foreignUser.id },
-        data: { rol: 'OPERADOR' },
-      });
+      const changedUsers = await fixturePrisma.$executeRaw`
+        UPDATE public.users
+        SET rol = 'OPERADOR'::public."UserRole"
+        WHERE id = ${foreignUser.id}
+      `;
+      expect(changedUsers).toBe(1);
     } finally {
       await fixturePrisma.$disconnect();
     }

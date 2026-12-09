@@ -65,6 +65,30 @@ bucket o servicio facturable. Esto no verifica la factura vigente ni el consumo
 del tenant OCI. Si el preflight muestra que hace falta ampliar recursos o que la
 operación podría exceder el límite autorizado de USD 5, detenerse.
 
+## Operación diaria sin repetir bootstrap
+
+Usar el lanzador versionado, como `ubuntu`, para la demo ya instalada:
+
+```bash
+bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh status
+bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh start
+bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh stop
+bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh resources
+```
+
+`start` usa `docker compose start` sobre PostgreSQL y Mail Sink, comprueba sus
+healthchecks y ejecuta la verificación autenticada de `staging_runtime` con
+`run --no-deps` antes de arrancar API. Después espera el healthcheck de API y
+arranca Web. No usa `compose up`, no vuelve a arrancar el bootstrap de una sola
+ejecución y no ejecuta migraciones. Si falta un contenedor, falla de forma
+cerrada; no lo crea.
+`stop` conserva contenedores, redes, imágenes y volúmenes. El lanzador confirma
+el proyecto y los labels de propiedad antes de operar.
+
+`resources` muestra CPU/RAM de los contenedores etiquetados como Dusema y espacio
+de `/home`; no ejecuta limpiezas globales. Revisar también `df -h /` si hace
+falta conocer el espacio de sistema.
+
 ## Fijar y obtener el código
 
 Usar exclusivamente el SHA de `main` aprobado para esa instalación. Estos
@@ -156,73 +180,131 @@ no-loopback bloquean la aceptación.
 
 ## PostgreSQL/RLS y Browser E2E desechables
 
-Las suites que crean, actualizan o limpian fixtures se ejecutan solo con el
-proyecto `dusema-dev-clean-validation`. Nunca apuntan a `postgres_data` de la
-demo. Los tags, redes, puertos, credenciales y volúmenes son distintos.
+Las suites que crean, actualizan o limpian fixtures se ejecutan en un proyecto
+descartable nuevo, con prefijo `dusema-dev-clean-validation-e2e-<SHA8>`. No se
+reutiliza la validación histórica: su base ya completó el bootstrap y no se
+reabre el rol `staging_bootstrap` para agregar usuarios después. El inicializador
+rechaza rutas preexistentes y exige imágenes locales ARM64 verificadas; no
+descarga ni construye imágenes.
 
 ```bash
-VALIDATION=(docker compose --project-name dusema-dev-clean-validation \
-  --env-file "$ROOT/config/validation.env" \
+SHA='<40-character-merged-main-sha>'
+IMAGE_SHA='<40-character-existing-arm64-image-sha>'
+bash "$SRC/deploy/vps-dev/prepare-e2e-validation-project.sh" "$SHA" "$IMAGE_SHA"
+SHORT_SHA="${SHA:0:8}"
+PROJECT="dusema-dev-clean-validation-e2e-$SHORT_SHA"
+VALIDATION=(docker compose --project-name "$PROJECT" \
+  --env-file "$ROOT/config/validation-e2e-$SHORT_SHA.env" \
   --file "$SRC/deploy/local-staging/compose.yaml" \
   --file "$SRC/deploy/vps-dev/compose.validation.yaml")
-"${VALIDATION[@]}" build --pull secret-materializer web e2e
-"${VALIDATION[@]}" pull postgres mail-sink
-"${VALIDATION[@]}" --profile validation --profile e2e up --detach --no-build web-tls
-"${VALIDATION[@]}" --profile validation --profile e2e run --rm e2e
+"${VALIDATION[@]}" --profile validation --profile e2e up --detach --no-build postgres mail-sink api web web-tls
+bash "$SRC/deploy/vps-dev/dusema-dev.sh" e2e "$SHORT_SHA"
 ```
 
-La imagen Playwright se construye en ARM64 nativo y la suite crea datos solo en
-la base descartable independiente. `@saas/types` se compila dentro de la imagen
-E2E; no requiere un directorio `packages/types/dist` generado en el host. La red y el volumen de la demo no se montan
-en ese proyecto. Conservación o destrucción posterior de la base de validación
-se decide tras verificar que cada recurso tenga el label de propietario y el
-prefijo `dusema-dev-clean-validation`; la demo y sus volúmenes nunca forman
-parte de esa operación.
+Para este incremento se pueden reutilizar las imágenes ARM64 ya construidas si
+la revisión confirma que no cambiaron aplicación, dependencias, Prisma ni
+Dockerfiles; anotar `IMAGE_SHA` por separado del SHA de los archivos de pruebas.
+Si esa condición no se cumple, el inicializador debe detenerse y se reevalúa
+espacio antes de compilar. El runner obtiene las pruebas del checkout SHA fijado
+por mounts de solo lectura; `@saas/types` ya está incluido en la imagen E2E
+existente.
+
+La instalación nueva inicia una base vacía: provisiona los roles, aplica
+migraciones y catálogos, provisiona la clave de AuditLog, crea el rol fixture
+solo en validación, vuelve bootstrap `NOLOGIN` y verifica `staging_runtime`
+antes de iniciar API. El rol `staging_e2e_fixture` solo puede insertar en cinco
+tablas de fixtures y leer sus columnas `id`; únicamente puede actualizar
+`users.rol`. Su `BYPASSRLS` aplica solo a esa identidad descartable para crear
+fixtures multi-tenant. No hay privilegios agregados a `staging_runtime`, ni
+credencial fixture en API, demo o migrator. El runner lee la URL desde archivo
+de solo lectura y la entrega únicamente al proceso Playwright.
+
+La primera instalación ejecuta los one-shots por dependencias. Las repeticiones
+usan el lanzador, que invoca `run --no-deps e2e`; no usar `run e2e` sin
+`--no-deps`, porque Compose recorrería dependencias one-shot de bootstrap y
+migraciones. No usar `up` para reiniciar la demo persistente.
+
+El proyecto SHA-scoped no comparte redes, volúmenes, credenciales ni bases con
+la demo o con `la-oficina-nitida`. Mantenerlo para conservar evidencia; no
+eliminar recursos sin inventariar labels y confirmar su propiedad.
 
 Registrar el resultado del test, el SHA, versiones, `docker image inspect`,
 salud y uso de recursos; no subir reportes o artefactos del navegador a servicios
 externos. Mantener la validación comercial, fiscal o bancaria fuera de este
 entorno.
 
-## Alta del primer usuario de demo
+## Recorrido financiero con dos empresas sintéticas
 
-La instancia inicia sin usuarios ni datos de negocio. Desde el túnel, registrar
-un tenant de prueba con correo reservado `example.test`, completar la activación
-desde el Mail Sink local y autenticarse. No usar datos personales, certificados
-ni direcciones de correo reales.
+La demo inicia sin usuarios ni datos de negocio. Con el túnel activo, crear dos
+empresas independientes desde el flujo de registro con nombres que indiquen
+`Demo`, correos reservados bajo `example.test`, NIT y datos de empleados
+explícitamente sintéticos. No utilizar nombres, NIT, documentos, contratos o
+correos de personas/empresas reales. Iniciar sesión con cada administrador en
+perfiles de navegador separados para mantener cookies y sesión aisladas.
 
-Si se necesita el seed financiero sintético, se ejecuta explícitamente después
-de crear ese usuario/tenant, usando sus UUID de tenant y actor. El comando no
-acepta una base remota ni una identidad distinta de `staging_runtime`:
+El endpoint BFF de registro responde con `tenant.id` y `user.id`. Para el seed,
+obtener esos dos UUID sintéticos de la respuesta de red del navegador; no copiar
+contraseñas ni cookies. El seed existente verifica que el usuario sea ADMIN
+activo del tenant, que la base use `staging_runtime`, y que el nombre de la
+empresa identifique explícitamente datos de demo/prueba. Ejecutarlo por separado
+para cada empresa:
 
 ```bash
-TENANT_ID='<tenant-uuid-de-demo>'
-ACTOR_ID='<user-uuid-admin-del-mismo-tenant>'
-"${DEMO[@]}" --profile demo-seed run --rm \
-  -e "FINANCIAL_DEMO_SEED_TENANT_ID=$TENANT_ID" \
-  financial-demo-seed --tenant-id "$TENANT_ID" --actor-id "$ACTOR_ID" --confirm-demo
+bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh seed \
+  '<tenant-a-uuid>' '<admin-a-uuid>'
+
+bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh seed \
+  '<tenant-b-uuid>' '<admin-b-uuid>'
 ```
 
-No activar la profile `demo-seed` en `up`; el job solo se ejecuta por el comando
-explícito. El seed es idempotente y los registros son sintéticos/no operativos.
+El seed existente agrega datos tenant-scoped e idempotentes para clientes,
+productos, facturas internas, recaudos, empleados, nómina y comprobantes
+contables. No crea contratos, desembolsos ni soportes privados; completar esos
+flujos desde la UI con datos sintéticos y un archivo de prueba privado, y
+verificar la descarga autenticada bajo cada tenant. El Mail Sink local permite
+inspeccionar correos sintéticos sin entregar correo externo. No activar
+`demo-seed` en `up`; cada ejecución es explícita y usa `--no-deps` para evitar
+recorrer bootstrap o migraciones.
 
 ## Túnel y uso desde el computador
 
-Dejar el servicio SSH del VPS abierto y ejecutar localmente en PowerShell desde
-la carpeta Descargas:
+Aunque Compose declara bindings de loopback, la verificación de solo lectura en
+el VPS obtuvo HTTP `000` al consultar esos puertos desde el host y el túnel hacia
+`127.0.0.1` se reinició. No cambiar el daemon, firewall, Caddy ni servicios
+compartidos para habilitarlo. El túnel privado por IP de contenedor sí respondió
+HTTP `200` para Web, API y Mail Sink. Como las IP cambian al recrear contenedores,
+consultarlas de nuevo inmediatamente antes de abrir cada túnel.
+
+En el VPS, listar las direcciones actuales y seleccionar Web y API desde la red
+`dusema-dev-clean-demo-frontend`, y Mail Sink desde
+`dusema-dev-clean-demo-mail`:
+
+```bash
+for service in web api mail-sink; do
+  id="$(docker ps --quiet \
+    --filter label=com.dusema.owner=dusema-dev-clean \
+    --filter label=com.docker.compose.project=dusema-dev-clean-demo \
+    --filter "label=com.docker.compose.service=$service")"
+  test -n "$id" || { printf 'Dusema service missing: %s\n' "$service" >&2; exit 1; }
+  docker inspect --format '{{.Name}}{{range $network, $settings := .NetworkSettings.Networks}} {{$network}}={{$settings.IPAddress}}{{end}}' "$id"
+done
+```
+
+En PowerShell local, desde `Descargas`, abrir el túnel privado:
 
 ```powershell
-ssh -i .\de-pronto.key `
-  -L 3310:127.0.0.1:3310 `
-  -L 4000:127.0.0.1:4000 `
-  -L 8025:127.0.0.1:8025 `
+ssh -N -o ExitOnForwardFailure=yes -i .\de-pronto.key `
+  -L 127.0.0.1:3310:<WEB_FRONTEND_IP>:3000 `
+  -L 127.0.0.1:4000:<API_FRONTEND_IP>:4000 `
+  -L 127.0.0.1:8025:<MAIL_NETWORK_IP>:8025 `
   ubuntu@157.137.228.201
 ```
 
 En el mismo computador, abrir `http://127.0.0.1:3310`. El puerto API solo se
 reenvía para las solicitudes del navegador; la base PostgreSQL no tiene túnel ni
 puerto host publicado. Mail Sink queda disponible en
-`http://127.0.0.1:8025`.
+`http://127.0.0.1:8025`. Los puertos locales deben estar libres antes de abrir
+el túnel. No usar direcciones recordadas de otra sesión ni las de otro proyecto.
 
 ## Parar, iniciar y actualizar
 
@@ -230,26 +312,57 @@ Para detener solo este proyecto, sin retirar contenedores, redes, imágenes ni
 volúmenes:
 
 ```bash
-"${DEMO[@]}" stop
+bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh stop
 ```
 
 Para iniciarlo de nuevo:
 
 ```bash
-"${DEMO[@]}" --profile demo up --detach --no-build web mail-sink
+bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh start
 ```
 
-No actualizar automáticamente contra `main`. Para una versión nueva, fijar y
-revisar el SHA, confirmar que el checkout está limpio, verificar los requisitos
-y compatibilidad de migraciones de ese SHA, fijar nuevos tags de imagen y
-reconstruir ARM64. Ejecutar el migrator únicamente con el proyecto demo y su
-base identificada; luego validar runtime, health y Browser E2E en el proyecto
-independiente. Si el nuevo migrator o la nueva API falla, detener el proyecto y
-conservar base, imágenes y logs sanitizados para diagnóstico; no reconectar a la
-base de `la-oficina-nitida` ni intentar rollback SQL a ciegas. La actualización
-de esquema es deliberada; para volver a un esquema limpio se requiere crear un
-proyecto y una base nuevos con identidad verificada, sin borrar volúmenes
-existentes automáticamente.
+No usar `up` para el ciclo diario: este puede recorrer dependencias y volver a
+ejecutar jobs one-shot. `start` solo inicia contenedores existentes y verifica
+la identidad runtime antes de Web.
+
+No usar `git pull` ni desplegar automáticamente sin fijar el SHA. Para mover el
+checkout de código, detener primero la demo, resolver la referencia remota y
+exigir fast-forward exacto:
+
+```bash
+ROOT=/home/ubuntu/dusema-dev-clean
+SRC="$ROOT/source"
+bash "$SRC/deploy/vps-dev/dusema-dev.sh" stop
+SHA='<40-character-approved-main-sha>'
+REMOTE_SHA="$(git ls-remote https://github.com/Glemynart/SaaS.git refs/heads/main | cut -f1)"
+test "$REMOTE_SHA" = "$SHA"
+test "$(git -C "$SRC" branch --show-current)" = main
+test -z "$(git -C "$SRC" status --porcelain)"
+git -C "$SRC" fetch origin main
+git -C "$SRC" merge --ff-only "$SHA"
+test "$(git -C "$SRC" rev-parse HEAD)" = "$SHA"
+test -z "$(git -C "$SRC" status --porcelain)"
+node "$SRC/deploy/vps-dev/verify-compose-contract.cjs"
+```
+
+Si `main` avanzó, el checkout está sucio, hay colisión de recursos, el
+verificador Compose falla o el SHA no coincide, detenerse sin actualizar. Antes
+de compilar, revisar el diff de migraciones, Dockerfiles, dependencias y código
+runtime. Si cambian componentes runtime, exigir espacio ARM64 suficiente, fijar
+tags por SHA, construir localmente, verificar arquitectura/digest, y aplicar
+migraciones únicamente al proyecto demo tras validar el destino. Reiniciar API
+y Web con sus servicios explícitos y `--no-deps`; nunca hacer `up` de la cadena
+completa después de que bootstrap quedó `NOLOGIN`. Ejecutar
+`dusema-dev.sh start`, validar readiness y el rol, y correr Browser E2E contra
+la base descartable antes de aceptar la actualización. Esta modificación de
+tooling no cambia migraciones ni código runtime, por lo que la revisión puede
+actualizar el checkout sin reconstruir las imágenes instaladas.
+
+Si la nueva API falla, detener solo Dusema y conservar base, imágenes y logs
+sanitizados para diagnóstico. No reconectar a `la-oficina-nitida` ni intentar
+rollback SQL a ciegas. Un rollback de binarios solo es aceptable si el esquema
+sigue compatible; la actualización de esquema es deliberada. No borrar
+volúmenes existentes automáticamente.
 
 ## Límites de aceptación
 

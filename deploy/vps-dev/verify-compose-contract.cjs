@@ -234,6 +234,11 @@ try {
       });
     }
   }
+  fs.writeFileSync(
+    path.join(validationSecrets, 'db-e2e-fixture-password'),
+    'synthetic-e2e-fixture-password',
+    { mode: 0o400 },
+  );
 
   const demoEnv = path.join(temporaryRoot, 'demo.env');
   writeEnv(demoEnv, {
@@ -353,6 +358,100 @@ try {
     'Disposable validation is missing the PostgreSQL/RLS suite.',
   );
   assert(validation.services.e2e, 'Disposable validation is missing Browser E2E.');
+  assert(
+    !('e2e-fixture-role-provisioner' in demo.services),
+    'Persistent demo can provision the validation-only E2E role.',
+  );
+  assert(
+    !('H2_FIXTURE_DATABASE_URL' in (demo.services.e2e?.environment ?? {})) &&
+      !('H2_FIXTURE_DATABASE_URL_FILE' in (demo.services.e2e?.environment ?? {})),
+    'Persistent demo exposes the validation E2E fixture identity.',
+  );
+  assert(
+    !('STAGING_E2E_FIXTURE_ENABLED' in (demo.services['secret-materializer']?.environment ?? {})),
+    'Persistent demo enables E2E fixture materialization.',
+  );
+  assert(
+    !Object.values(demo.services['secret-materializer']?.secrets ?? {}).some(
+      (secret) => secret.source === 'db_e2e_fixture_password',
+    ),
+    'Persistent demo receives the validation-only E2E fixture password.',
+  );
+  assert(
+    validation.services['secret-materializer']?.environment?.STAGING_E2E_FIXTURE_ENABLED === 'true',
+    'Disposable validation does not explicitly enable E2E fixture materialization.',
+  );
+  assert(
+    validation.services['e2e-fixture-role-provisioner']?.profiles?.includes('validation'),
+    'E2E fixture identity provisioning is not validation-profile-only.',
+  );
+  assert(
+    validation.services['verify-runtime-role']?.profiles?.includes('validation') &&
+      validation.services['api']?.depends_on?.['verify-runtime-role']?.condition ===
+        'service_completed_successfully',
+    'Disposable validation can start API without verifying the restricted runtime identity.',
+  );
+  assert(
+    validation.services['verify-runtime-role']?.user === '1000:1000' &&
+      validation.services['verify-runtime-role']?.environment?.DATABASE_URL_FILE ===
+        '/run/secrets/database-url' &&
+      !(validation.services['verify-runtime-role']?.volumes ?? []).some(
+        (mount) => mount.source === 'database_bootstrap_secrets',
+      ),
+    'Disposable runtime-role verification does not use only the runtime secret volume and identity.',
+  );
+  assert(
+    validation.services['e2e-fixture-role-provisioner']?.user === '1000:1006',
+    'E2E fixture identity provisioning does not use its restricted bootstrap consumer UID/GID.',
+  );
+  assert(
+    validation.services['e2e-fixture-role-provisioner']?.environment
+      ?.STAGING_DB_E2E_FIXTURE_PASSWORD_FILE === '/run/secrets/db-e2e-fixture-password',
+    'E2E fixture role provisioning is missing its isolated file-backed password input.',
+  );
+  assert(
+    !(validation.services['e2e-fixture-role-provisioner']?.volumes ?? []).some(
+      (mount) => mount.source === 'database_bootstrap_secrets',
+    ) &&
+      (validation.services['e2e-fixture-role-provisioner']?.volumes ?? []).some(
+        (mount) =>
+          mount.source === 'e2e_fixture_provisioner_secrets' &&
+          mount.target === '/run/secrets' &&
+          mount.read_only,
+      ),
+    'E2E fixture provisioner can read unrelated bootstrap, migrator, or runtime credentials.',
+  );
+  assert(
+    validation.services['finalize-database-bootstrap']?.depends_on?.['e2e-fixture-role-provisioner']
+      ?.condition === 'service_completed_successfully',
+    'Bootstrap finalization can run before the validation fixture role is provisioned.',
+  );
+  const e2eEnvironment = validation.services.e2e?.environment ?? {};
+  assert(
+    e2eEnvironment.H2_FIXTURE_DATABASE_URL_FILE === '/run/e2e-fixture/database-url' &&
+      !('H2_FIXTURE_DATABASE_URL' in e2eEnvironment),
+    'Disposable validation passes raw fixture credentials through Compose environment.',
+  );
+  assert(
+    validation.services.e2e?.group_add?.includes('1005') &&
+      (validation.services.e2e?.volumes ?? []).some(
+        (mount) =>
+          mount.source === 'e2e_fixture_secrets' &&
+          mount.target === '/run/e2e-fixture' &&
+          mount.read_only,
+      ),
+    'Disposable E2E runner lacks a read-only mount for the dedicated fixture identity.',
+  );
+  assert(
+    validation.volumes?.e2e_fixture_secrets?.name?.startsWith('dusema-contract-validation-') &&
+      validation.volumes.e2e_fixture_secrets.name.endsWith('-e2e-fixture-secrets'),
+    'Disposable validation fixture secret volume does not have a unique validation owner name.',
+  );
+  assert(
+    path.basename(validation.secrets?.db_e2e_fixture_password?.file ?? '') ===
+      'db-e2e-fixture-password',
+    'Disposable validation fixture password is not sourced from its dedicated secret file.',
+  );
   assert(
     !('financial-demo-seed' in demo.services),
     'Persistent demo starts synthetic financial fixtures without an explicit request.',
