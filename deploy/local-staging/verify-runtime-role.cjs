@@ -27,6 +27,11 @@ async function main() {
         has_table_privilege(current_user, 'public._prisma_migrations', 'UPDATE') AS can_update_migrations,
         has_table_privilege(current_user, 'public._prisma_migrations', 'DELETE') AS can_delete_migrations,
         has_table_privilege(current_user, 'public._prisma_migrations', 'TRUNCATE') AS can_truncate_migrations,
+        has_function_privilege(
+          current_user,
+          'audit_private.tax_actor_has_capability(text,text,text,public."TaxAuthorityCapability")',
+          'EXECUTE'
+        ) AS can_execute_tax_capability_helper,
         EXISTS (
           SELECT 1 FROM pg_catalog.pg_auth_members AS membership
           WHERE membership.member = r.oid
@@ -73,6 +78,7 @@ async function main() {
       identity.can_update_migrations === false &&
       identity.can_delete_migrations === false &&
       identity.can_truncate_migrations === false &&
+      identity.can_execute_tax_capability_helper === true &&
       identity.has_role_membership === false &&
       identity.bootstrap_is_no_login === true &&
       identity.migrator_is_limited === true &&
@@ -106,7 +112,7 @@ async function main() {
     await assertDmlDenied(prisma, 'DELETE FROM public."_prisma_migrations" WHERE false', 'execute');
     await assertDmlDenied(prisma, 'TRUNCATE TABLE public."_prisma_migrations"', 'execute');
     process.stdout.write(
-      'PASS: authenticated staging_runtime has no elevated roles or DDL, both function-owner roles are limited and unassigned, and _prisma_migrations is inaccessible.\n',
+      'PASS: authenticated staging_runtime has no elevated roles or DDL, can execute the tenant-bound tax capability helper, both function-owner roles are limited and unassigned, and _prisma_migrations is inaccessible.\n',
     );
   } finally {
     await prisma.$disconnect().catch(() => undefined);

@@ -41,6 +41,13 @@ assert_demo_services() {
   done
 }
 
+start_demo_container() {
+  local service="$1" id
+  assert_demo_container "$service"
+  id="$("${DEMO[@]}" ps --all --quiet "$service")"
+  docker start "$id" >/dev/null
+}
+
 wait_healthy() {
   local service="$1" id status attempts=0
   id="$("${DEMO[@]}" ps --all --quiet "$service")"
@@ -104,13 +111,14 @@ command="${1:-}"
 case "$command" in
   start)
     assert_demo_services
-    "${DEMO[@]}" start postgres mail-sink
+    start_demo_container postgres
+    start_demo_container mail-sink
     wait_healthy postgres
     wait_healthy mail-sink
     "${DEMO[@]}" --profile demo run --rm --no-deps verify-runtime-role
-    "${DEMO[@]}" start api
+    start_demo_container api
     wait_healthy api
-    "${DEMO[@]}" start web
+    start_demo_container web
     id="$("${DEMO[@]}" ps --all --quiet web)"
     [[ "$(docker inspect --format '{{.State.Status}}' "$id")" == running ]] || fail 'Dusema Web did not start.'
     printf '%s\n' 'Dusema demo started. One-shot bootstrap and migration services were not invoked.'

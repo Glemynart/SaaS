@@ -76,12 +76,14 @@ bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh stop
 bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh resources
 ```
 
-`start` usa `docker compose start` sobre PostgreSQL y Mail Sink, comprueba sus
-healthchecks y ejecuta la verificación autenticada de `staging_runtime` con
-`run --no-deps` antes de arrancar API. Después espera el healthcheck de API y
-arranca Web. No usa `compose up`, no vuelve a arrancar el bootstrap de una sola
-ejecución y no ejecuta migraciones. Si falta un contenedor, falla de forma
-cerrada; no lo crea.
+`start` valida los labels del proyecto y llama `docker start` únicamente para
+los IDs de contenedor ya comprobados. No usa `docker compose start`: en la
+versión instalada de Compose, `start` no ofrece `--no-deps` y siguió la cadena
+`depends_on`, reintentando el materializador one-shot. Luego comprueba los
+healthchecks de PostgreSQL y Mail Sink y ejecuta la verificación autenticada de
+`staging_runtime` con `run --no-deps` antes de iniciar API y Web por ID. No
+recorre dependencias, no vuelve a arrancar bootstrap ni ejecuta migraciones. Si
+falta un contenedor, falla de forma cerrada; no lo crea.
 `stop` conserva contenedores, redes, imágenes y volúmenes. El lanzador confirma
 el proyecto y los labels de propiedad antes de operar.
 
@@ -153,6 +155,17 @@ DEMO=(docker compose --project-name dusema-dev-clean-demo --env-file "$ROOT/conf
 El verificador se autentica como `staging_migrator` y compara cada nombre y
 SHA-256 de `migration.sql` aplicado con los archivos incluidos en la imagen API
 del SHA fijado. No acepta solo que coincida el número de filas.
+
+El comando `up` de esta sección es exclusivamente para la primera instalación
+de un proyecto vacío. Su grafo de dependencias ejecuta los servicios one-shot
+de materialización, bootstrap, migración, seed, revocación y finalización. No
+repetirlo para arrancar o reiniciar una demo ya instalada: `staging_bootstrap`
+queda `NOLOGIN` al final. Para el segundo arranque y los reinicios, usar el
+lanzador `dusema-dev.sh start`; este solo inicia contenedores existentes,
+comprueba PostgreSQL y Mail Sink, y ejecuta el verificador con `run --no-deps`
+antes de iniciar API y Web. Para parar y volver a iniciar, usar los subcomandos
+`stop` y `start`. Si falta un contenedor, el lanzador falla cerrado en vez de
+recrear el grafo.
 
 El orden efectivo es: materializar secretos; crear PostgreSQL vacío; bootstrap
 de roles; aplicar todas las migraciones del SHA; cargar catálogos globales;
@@ -268,43 +281,50 @@ recorrer bootstrap o migraciones.
 
 ## Túnel y uso desde el computador
 
-Aunque Compose declara bindings de loopback, la verificación de solo lectura en
-el VPS obtuvo HTTP `000` al consultar esos puertos desde el host y el túnel hacia
-`127.0.0.1` se reinició. No cambiar el daemon, firewall, Caddy ni servicios
-compartidos para habilitarlo. El túnel privado por IP de contenedor sí respondió
-HTTP `200` para Web, API y Mail Sink. Como las IP cambian al recrear contenedores,
-consultarlas de nuevo inmediatamente antes de abrir cada túnel.
-
-En el VPS, listar las direcciones actuales y seleccionar Web y API desde la red
-`dusema-dev-clean-demo-frontend`, y Mail Sink desde
-`dusema-dev-clean-demo-mail`:
+El Compose de demo fija API, Web y Mail Sink a puertos de loopback del host
+(`127.0.0.1:4000`, `127.0.0.1:3310` y `127.0.0.1:8025`). Los contenedores
+instalados desde el SHA anterior fueron creados sin bindings publicados; por
+eso no se debe volver a depender de sus IP privadas. Después de validar el
+candidato y verificar que esos puertos están libres, recrear solo los tres
+servicios Dusema para aplicar los bindings ya declarados. `--no-deps` es
+obligatorio aquí: evita recorrer API → PostgreSQL/bootstrap/migrator y no cambia
+la base, sus volúmenes ni la red:
 
 ```bash
-for service in web api mail-sink; do
-  id="$(docker ps --quiet \
-    --filter label=com.dusema.owner=dusema-dev-clean \
-    --filter label=com.docker.compose.project=dusema-dev-clean-demo \
-    --filter "label=com.docker.compose.service=$service")"
+ROOT=/home/ubuntu/dusema-dev-clean
+SRC="$ROOT/source"
+DEMO=(docker compose --project-name dusema-dev-clean-demo --env-file "$ROOT/config/demo.env" \
+  --file "$SRC/deploy/local-staging/compose.yaml" \
+  --file "$SRC/deploy/vps-dev/compose.demo.yaml")
+ss -lnt '( sport = :3310 or sport = :4000 or sport = :8025 )'
+"${DEMO[@]}" --profile demo up --detach --no-build --no-deps --force-recreate api web mail-sink
+for service in api web mail-sink; do
+  id="$("${DEMO[@]}" ps --all --quiet "$service")"
   test -n "$id" || { printf 'Dusema service missing: %s\n' "$service" >&2; exit 1; }
-  docker inspect --format '{{.Name}}{{range $network, $settings := .NetworkSettings.Networks}} {{$network}}={{$settings.IPAddress}}{{end}}' "$id"
+  docker inspect --format '{{.Name}} {{json .NetworkSettings.Ports}}' "$id"
 done
+curl --fail --silent --output /dev/null --write-out 'API readiness HTTP %{http_code}\n' http://127.0.0.1:4000/readiness
+curl --fail --silent --output /dev/null --write-out 'Web login HTTP %{http_code}\n' http://127.0.0.1:3310/login
+curl --fail --silent --output /dev/null --write-out 'Mail Sink HTTP %{http_code}\n' http://127.0.0.1:8025/health
 ```
 
-En PowerShell local, desde `Descargas`, abrir el túnel privado:
+Los mappings deben mostrar `HostIp=127.0.0.1`; PostgreSQL debe seguir sin
+publicar puertos. En PowerShell local, desde `Descargas`, abrir el túnel con
+destinos de loopback estables:
 
 ```powershell
 ssh -N -o ExitOnForwardFailure=yes -i .\de-pronto.key `
-  -L 127.0.0.1:3310:<WEB_FRONTEND_IP>:3000 `
-  -L 127.0.0.1:4000:<API_FRONTEND_IP>:4000 `
-  -L 127.0.0.1:8025:<MAIL_NETWORK_IP>:8025 `
+  -L 127.0.0.1:3310:127.0.0.1:3310 `
+  -L 127.0.0.1:4000:127.0.0.1:4000 `
+  -L 127.0.0.1:8025:127.0.0.1:8025 `
   ubuntu@157.137.228.201
 ```
 
-En el mismo computador, abrir `http://127.0.0.1:3310`. El puerto API solo se
-reenvía para las solicitudes del navegador; la base PostgreSQL no tiene túnel ni
-puerto host publicado. Mail Sink queda disponible en
-`http://127.0.0.1:8025`. Los puertos locales deben estar libres antes de abrir
-el túnel. No usar direcciones recordadas de otra sesión ni las de otro proyecto.
+Con el túnel activo, abrir `http://127.0.0.1:3310`; el navegador usa API por el
+puerto local 4000. Mail Sink queda en `http://127.0.0.1:8025`. PostgreSQL no se
+reenvía ni se publica. Los puertos locales deben estar libres antes de abrir el
+túnel. Si una comprobación falla, detenerse y no cambiar Caddy, DNS, firewall ni
+servicios compartidos.
 
 ## Parar, iniciar y actualizar
 
@@ -349,14 +369,26 @@ Si `main` avanzó, el checkout está sucio, hay colisión de recursos, el
 verificador Compose falla o el SHA no coincide, detenerse sin actualizar. Antes
 de compilar, revisar el diff de migraciones, Dockerfiles, dependencias y código
 runtime. Si cambian componentes runtime, exigir espacio ARM64 suficiente, fijar
-tags por SHA, construir localmente, verificar arquitectura/digest, y aplicar
-migraciones únicamente al proyecto demo tras validar el destino. Reiniciar API
-y Web con sus servicios explícitos y `--no-deps`; nunca hacer `up` de la cadena
-completa después de que bootstrap quedó `NOLOGIN`. Ejecutar
-`dusema-dev.sh start`, validar readiness y el rol, y correr Browser E2E contra
-la base descartable antes de aceptar la actualización. Esta modificación de
-tooling no cambia migraciones ni código runtime, por lo que la revisión puede
-actualizar el checkout sin reconstruir las imágenes instaladas.
+tags por SHA, construir localmente y verificar arquitectura/digest. Validar
+primero instalación limpia, privilegios, API y Browser E2E en la base descartable.
+
+El candidato `20261209110000_grant_tax_capability_helper_to_runtime` se ha
+aplicado en una instalación limpia antes de revocar la membresía temporal del
+migrator. En una base ya finalizada, `staging_migrator` no conserva membresía en
+`saas_audit_log_function_owner`, que la migración necesita para `SET ROLE`. Por
+tanto, no ejecutar todavía esa migración sobre una demo existente con el
+bootstrap finalizado: falta un procedimiento aprobado de elevación temporal y
+revocación verificable para migraciones futuras. No reabrir `staging_bootstrap`,
+no ejecutar `up` para intentar repetir la cadena y no aplicar la migración como
+`staging_runtime`. Mantener la instancia persistente en su SHA actual hasta que
+ese paso privilegiado tenga un procedimiento aislado, reproducible y probado.
+
+Una vez satisfecho ese prerrequisito y aplicada la migración, reiniciar API y
+Web con `--profile demo up --no-deps` para sus servicios explícitos; nunca hacer
+`up` de la cadena completa después de que bootstrap quedó `NOLOGIN`. Ejecutar
+`dusema-dev.sh start`, validar readiness, runtime ACL y los bindings de loopback.
+No revertir SQL a ciegas ni borrar volúmenes; si falla, detener solo Dusema y
+conservar evidencia sanitizada.
 
 Si la nueva API falla, detener solo Dusema y conservar base, imágenes y logs
 sanitizados para diagnóstico. No reconectar a `la-oficina-nitida` ni intentar
