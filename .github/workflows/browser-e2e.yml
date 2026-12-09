@@ -76,7 +76,7 @@ jobs:
             -c "CREATE ROLE saas_ci_runtime LOGIN PASSWORD 'ci-only-e2e-runtime-password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
-            -c "CREATE ROLE saas_ci_fixture LOGIN PASSWORD 'ci-only-e2e-fixture-password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION BYPASSRLS"
+            -c "CREATE ROLE staging_e2e_fixture LOGIN PASSWORD 'ci-only-e2e-fixture-password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION BYPASSRLS"
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
             -c "COMMENT ON ROLE saas_ci_runtime IS 'dusema:goal01-staging-runtime'"
@@ -88,10 +88,10 @@ jobs:
             -c 'GRANT USAGE ON SCHEMA public TO saas_ci_runtime'
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
-            -c 'GRANT CONNECT ON DATABASE saas_e2e TO saas_ci_fixture'
+            -c 'GRANT CONNECT ON DATABASE saas_e2e TO staging_e2e_fixture'
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
-            -c 'GRANT USAGE ON SCHEMA public TO saas_ci_fixture'
+            -c 'GRANT USAGE ON SCHEMA public TO staging_e2e_fixture'
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
             -c 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO saas_ci_runtime'
@@ -101,13 +101,13 @@ jobs:
           pnpm --filter @saas/api exec prisma migrate deploy
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
-            -c 'GRANT INSERT ON TABLE public.users, public.tax_authority_evidence, public.tax_authority_designations, public.tax_capability_grants, public.tax_capability_grant_capabilities TO saas_ci_fixture'
+            -c 'GRANT INSERT ON TABLE public.users, public.tax_authority_evidence, public.tax_authority_designations, public.tax_capability_grants, public.tax_capability_grant_capabilities TO staging_e2e_fixture'
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
-            -c 'GRANT SELECT (id) ON TABLE public.users, public.tax_authority_evidence, public.tax_authority_designations, public.tax_capability_grants TO saas_ci_fixture'
+            -c 'GRANT SELECT (id) ON TABLE public.users, public.tax_authority_evidence, public.tax_authority_designations, public.tax_capability_grants TO staging_e2e_fixture'
           docker exec "${{ job.services.postgres.id }}" \
             psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_e2e \
-            -c 'GRANT UPDATE (rol) ON TABLE public.users TO saas_ci_fixture'
+            -c 'GRANT UPDATE (rol) ON TABLE public.users TO staging_e2e_fixture'
           docker exec -i \
             -e AUDIT_LOG_SIGNING_KEY="$AUDIT_LOG_SIGNING_KEY" \
             -e AUDIT_LOG_SIGNING_KEY_ID="$AUDIT_LOG_SIGNING_KEY_ID" \
@@ -131,7 +131,7 @@ jobs:
         env:
           DATABASE_URL: postgresql://saas_ci_runtime:ci-only-e2e-runtime-password@127.0.0.1:5432/saas_e2e
           FINANCIAL_DEMO_SEED_DATABASE_URL: postgresql://saas_ci_runtime:ci-only-e2e-runtime-password@127.0.0.1:5432/saas_e2e
-          H2_FIXTURE_DATABASE_URL: postgresql://saas_ci_fixture:ci-only-e2e-fixture-password@127.0.0.1:5432/saas_e2e
+          H2_FIXTURE_DATABASE_URL: postgresql://staging_e2e_fixture:ci-only-e2e-fixture-password@127.0.0.1:5432/saas_e2e
         run: pnpm test:e2e
 
       - name: Resolve browser evidence policy
