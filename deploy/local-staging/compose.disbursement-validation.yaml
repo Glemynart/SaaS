@@ -1,11 +1,36 @@
 services:
   secret-materializer:
     image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+    environment:
+      STAGING_E2E_FIXTURE_ENABLED: 'true'
+    secrets:
+      - db_e2e_fixture_password
+    volumes:
+      - e2e_fixture_secrets:/out/e2e-fixture
+      - e2e_fixture_provisioner_secrets:/out/e2e-fixture-provisioner
 
   database-role-bootstrap:
     image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
 
+  migration-maintenance-provisioner:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  migration-membership-grant:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  migration-maintenance:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  migration-membership-probe:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
   migrator:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  initial-migrator:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  initial-migration-membership-probe:
     image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
 
   catalog-seed:
@@ -24,6 +49,41 @@ services:
 
   e2e:
     image: ${DUSEMA_DISBURSEMENT_E2E_IMAGE:?Set the isolated E2E image}
+    environment:
+      H2_FIXTURE_DATABASE_URL_FILE: /run/e2e-fixture/database-url
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1000'
+    group_add:
+      - '1005'
+    volumes:
+      - e2e_fixture_secrets:/run/e2e-fixture:ro
+
+  e2e-fixture-role-provisioner:
+    profiles: [e2e]
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+    user: '1000:1006'
+    entrypoint: ['node', '/opt/provision-e2e-fixture-role.cjs']
+    environment:
+      APP_ENVIRONMENT: staging
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1006'
+      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/db-bootstrap-password
+      STAGING_DB_E2E_FIXTURE_PASSWORD_FILE: /run/secrets/db-e2e-fixture-password
+    volumes:
+      - e2e_fixture_provisioner_secrets:/run/secrets:ro
+      - ./provision-e2e-fixture-role.cjs:/opt/provision-e2e-fixture-role.cjs:ro
+    networks:
+      - database
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   web-tls:
     image: ${DUSEMA_DISBURSEMENT_E2E_IMAGE:?Set the isolated E2E image}
@@ -44,6 +104,7 @@ services:
     image: ${DUSEMA_DISBURSEMENT_E2E_IMAGE:?Set the isolated E2E image}
 
   postgres-disbursement-integration:
+    profiles: [initialize]
     image: ${DUSEMA_DISBURSEMENT_E2E_IMAGE:?Set the isolated E2E image}
     build:
       context: ../..
@@ -88,3 +149,17 @@ services:
       options:
         max-size: 10m
         max-file: '3'
+
+volumes:
+  e2e_fixture_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-e2e-fixture-secrets
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
+  e2e_fixture_provisioner_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-e2e-fixture-provisioner-secrets
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
+
+secrets:
+  db_e2e_fixture_password:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/db-e2e-fixture-password

@@ -130,6 +130,8 @@ async function main() {
           role.rolinherit AS can_inherit,
           role.rolreplication AS can_replicate,
           role.rolbypassrls AS bypasses_rls,
+          (SELECT count(*) FROM pg_catalog.pg_auth_members AS membership
+            WHERE membership.member = role.oid OR membership.roleid = role.oid) AS role_membership_count,
           pg_catalog.has_database_privilege('${ROLE}', current_database(), 'CONNECT') AS can_connect,
           pg_catalog.has_database_privilege('${ROLE}', current_database(), 'CREATE') AS can_create_schema,
           pg_catalog.has_schema_privilege('${ROLE}', 'public', 'USAGE') AS can_use_schema,
@@ -183,6 +185,7 @@ async function main() {
         privileges.can_read_password_hash ||
         privileges.can_update_all_user_columns ||
         privileges.can_delete_users ||
+        Number(privileges.role_membership_count) !== 0 ||
         privileges.can_read_migrations ||
         privileges.table_level_grant_count !== FIXTURE_TABLES.length ||
         !privileges.table_level_grants_are_exact ||

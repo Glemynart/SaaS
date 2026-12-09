@@ -1,0 +1,18 @@
+services:
+  initial-migrator:
+    volumes:
+      - type: bind
+        source: ${DUSEMA_INITIAL_MIGRATIONS_DIR:?Set a verified migration baseline directory}
+        target: /app/apps/api/prisma/migrations
+        read_only: true
+        bind:
+          create_host_path: false
+
+  api:
+    volumes:
+      - type: bind
+        source: ./verify-staging-persistence.cjs
+        target: /opt/verify-staging-persistence.cjs
+        read_only: true
+        bind:
+          create_host_path: false

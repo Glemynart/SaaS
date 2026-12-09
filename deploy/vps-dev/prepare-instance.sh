@@ -33,7 +33,7 @@ install -d -m 0700 "$CONFIG" "$SECRETS" "$SECRETS/demo" "$SECRETS/validation"
 write_secret_set() {
   local directory="$1"
   local name
-  for name in db-bootstrap-password db-migrator-password db-runtime-password smtp-user smtp-password; do
+  for name in db-bootstrap-password db-migrator-password db-runtime-password db-maintenance-password smtp-user smtp-password; do
     openssl rand -hex 32 >"$directory/$name"
     chmod 0400 "$directory/$name"
   done

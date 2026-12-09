@@ -25,7 +25,7 @@ $resourceOwnerLabel = 'com.dusema.staging.owner-path'
 $syntheticSecretsRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Dusema\Goal02ReleaseControl\secrets'
 $expectedSecretFiles = @(
   'db-bootstrap-password', 'db-migrator-password', 'db-runtime-password',
-  'jwt-secret', 'audit-signing-key', 'smtp-user', 'smtp-password'
+  'db-maintenance-password', 'jwt-secret', 'audit-signing-key', 'smtp-user', 'smtp-password'
 )
 $networks = [ordered]@{
   frontend = '10.253.246.0/24'
@@ -38,12 +38,19 @@ $volumeNames = [ordered]@{
   migrator_secrets = 'migrator-secrets'
   postgres_secrets = 'postgres-secrets'
   database_bootstrap_secrets = 'db-bootstrap-secrets'
+  database_maintenance_secrets = 'db-maintenance-secrets'
   audit_provisioner_secrets = 'audit-provisioner-secrets'
   postgres_integration_secrets = 'postgres-integration-secrets'
   uploads = 'uploads'
 }
 $serviceNetworks = @{
   postgres = @('database')
+  'initial-migrator' = @('database')
+  'initial-migration-membership-probe' = @('database')
+  'migration-maintenance-provisioner' = @('database')
+  'migration-membership-grant' = @('database')
+  'migration-maintenance' = @('database')
+  'migration-membership-probe' = @('database')
   'mail-sink' = @('mail')
   api = @('database', 'frontend', 'mail')
   web = @('frontend')
@@ -51,6 +58,9 @@ $serviceNetworks = @{
 }
 $knownServices = @(
   'secret-materializer', 'postgres', 'database-role-bootstrap', 'migrator',
+  'initial-migrator', 'initial-migration-membership-probe',
+  'migration-maintenance-provisioner', 'migration-membership-grant', 'migration-maintenance',
+  'migration-membership-probe',
   'catalog-seed', 'mail-sink', 'api', 'web', 'e2e', 'web-tls',
   'audit-key-provisioner', 'finalize-database-bootstrap',
   'postgres-rls-integration', 'revoke-migrator-function-owner'
@@ -58,6 +68,12 @@ $knownServices = @(
 $runtimeServices = @('postgres', 'mail-sink', 'api', 'web')
 $expectedNetworkMode = @{
   postgres = "$project-database"
+  'initial-migrator' = "$project-database"
+  'initial-migration-membership-probe' = "$project-database"
+  'migration-maintenance-provisioner' = "$project-database"
+  'migration-membership-grant' = "$project-database"
+  'migration-maintenance' = "$project-database"
+  'migration-membership-probe' = "$project-database"
   'mail-sink' = "$project-mail"
   api = "$project-database"
   web = "$project-frontend"
@@ -69,6 +85,9 @@ $expectedImages = @{
   api = 'dusema-release-control-staging-v3-api:52c53bd-local-e2e'
   web = 'dusema-release-control-staging-v3-web:52c53bd-local-e2e'
   migrator = 'dusema-release-control-staging-v3-api:52c53bd-local-e2e'
+  'initial-migrator' = 'dusema-release-control-staging-v3-api:52c53bd-local-e2e'
+  'initial-migration-membership-probe' = 'dusema-release-control-staging-v3-api:52c53bd-local-e2e'
+  'migration-membership-grant' = 'dusema-release-control-staging-v3-api:52c53bd-local-e2e'
   'web-tls' = 'dusema-goal02-release-control-e2e:local'
 }
 $previousRuntimeImages = @{
@@ -89,6 +108,21 @@ function Invoke-DockerJson {
     throw 'Docker inspection failed; no Compose operation was started.'
   }
   return (($lines -join "`n") | ConvertFrom-Json)
+}
+
+function Invoke-MigrationMaintenanceAction {
+  param([Parameter(Mandatory = $true)][ValidateSet('status', 'grant', 'revoke')][string]$Action)
+
+  $arguments = @('--project-name', $project) + $composeFileArguments + @(
+    '--profile', 'operations', 'run', '--rm', '--no-deps', '--pull', 'never',
+    'migration-maintenance', $Action
+  )
+  $output = & docker compose @arguments
+  $exitCode = $LASTEXITCODE
+  if ($exitCode -ne 0) {
+    throw "Migration-maintenance action '$Action' failed with exit code $exitCode."
+  }
+  return (($output | ForEach-Object { [string]$_ }) -join "`n").Trim()
 }
 
 function Get-OptionalDockerJson {
@@ -179,7 +213,7 @@ function Assert-SyntheticSecretsDirectory {
   $expectedNames = @($expectedSecretFiles | Sort-Object)
   if ($entries.Count -ne $expectedSecretFiles.Count -or
       (Compare-Object -ReferenceObject $expectedNames -DifferenceObject $entryNames)) {
-    throw 'The staging secret directory does not contain exactly the seven expected secret files.'
+    throw 'The staging secret directory does not contain exactly the eight expected secret files.'
   }
 
   $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -259,7 +293,7 @@ function Resolve-ExistingSecretsDirectory {
 
   $secretMounts = @($materializer.Mounts | Where-Object { $_.Destination -like '/run/secrets/*' })
   $sourceDirectories = @($secretMounts | ForEach-Object { [System.IO.Path]::GetDirectoryName($_.Source) } | Sort-Object -Unique)
-  if ($secretMounts.Count -ne 7 -or $sourceDirectories.Count -ne 1 -or
+  if ($secretMounts.Count -ne 8 -or $sourceDirectories.Count -ne 1 -or
       @($secretMounts | Where-Object { -not (Test-Path -LiteralPath $_.Source -PathType Leaf) }).Count -gt 0) {
     throw 'The existing v3 synthetic secret source paths could not be verified without reading their contents.'
   }
@@ -736,7 +770,71 @@ if ($Operation -eq 'initialize') {
   if ($hasResources -or $Arguments.Count -ne 0) {
     throw 'Initialization is allowed only when no v3 project resources exist; this guard never tears down or reinitializes a lab.'
   }
-  $composeOperation = @('up', '--build', '--detach')
+  $composeBaseArguments = @('--project-name', $project) + $composeFileArguments
+  $buildArguments = $composeBaseArguments + @(
+    'build', '--pull=false', 'api', 'web', 'postgres-rls-integration'
+  )
+  & docker compose @buildArguments
+  if ($LASTEXITCODE -ne 0) {
+    throw 'The isolated v3 image build failed before any PostgreSQL resources were initialized.'
+  }
+
+  $materializerArguments = $composeBaseArguments + @(
+    '--profile', 'initialize', 'run', '--rm', '--no-deps', '--pull', 'never', 'secret-materializer'
+  )
+  & docker compose @materializerArguments
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Synthetic secrets could not be materialized; no PostgreSQL container was started.'
+  }
+
+  $databaseArguments = $composeBaseArguments + @(
+    'up', '--detach', '--no-deps', '--no-build', '--pull', 'never', 'postgres', 'mail-sink'
+  )
+  & docker compose @databaseArguments
+  if ($LASTEXITCODE -ne 0) {
+    throw 'The isolated PostgreSQL/mail-sink services could not be started; created resources were preserved.'
+  }
+  Wait-ForHealthyContainer -Service 'postgres'
+  Wait-ForHealthyContainer -Service 'mail-sink'
+
+  $initializeArguments = $composeBaseArguments + @(
+    '--profile', 'initialize', 'up', '--detach', '--no-build', '--pull', 'never',
+    'finalize-database-bootstrap'
+  )
+  & docker compose @initializeArguments
+  if ($LASTEXITCODE -ne 0) {
+    throw 'The clean database initialization graph failed; synthetic resources were preserved for diagnosis.'
+  }
+  foreach ($service in @(
+      'database-role-bootstrap', 'initial-migrator', 'initial-migration-membership-probe',
+      'audit-key-provisioner', 'migration-maintenance-provisioner',
+      'revoke-migrator-function-owner', 'postgres-rls-integration',
+      'catalog-seed', 'finalize-database-bootstrap'
+    )) {
+    $container = Get-DockerContainerByName -Name "$project-$service-1"
+    if ($container.State.Status -ne 'exited' -or $container.State.ExitCode -ne 0) {
+      throw "Initial v3 service $service did not complete successfully; no resources were removed."
+    }
+  }
+
+  foreach ($service in @('api', 'web')) {
+    $runtimeArguments = $composeBaseArguments + @(
+      'up', '--detach', '--no-deps', '--no-build', '--pull', 'never', $service
+    )
+    & docker compose @runtimeArguments
+    if ($LASTEXITCODE -ne 0) {
+      throw "The initialized v3 $service service did not start; initialization services were not rerun."
+    }
+    if ($service -eq 'api') {
+      Wait-ForHealthyContainer -Service 'api'
+    }
+  }
+  $api = Get-DockerContainerByName -Name "$project-api-1"
+  & docker exec $api.Id node /opt/verify-runtime-role.cjs
+  if ($LASTEXITCODE -ne 0) {
+    throw 'The initialized runtime role failed its PostgreSQL privilege check; existing resources were preserved.'
+  }
+  $composeOperation = @('ps')
 }
 elseif ($Operation -eq 'rebuild-current-runtime') {
   if (-not $hasResources -or $Arguments.Count -ne 0) {
@@ -966,6 +1064,62 @@ if ($Operation -in @('start', 'restart', 'stop')) {
 }
 
 $composeArguments = @('--project-name', $project) + $composeFileArguments + $composeOperation
+if ($Operation -eq 'migrate-current-schema') {
+  $membershipMayExist = $false
+  $migrationExitCode = 1
+  $membershipState = Invoke-MigrationMaintenanceAction -Action 'status'
+  if ($membershipState -notin @(
+      'migration_memberships=none',
+      'migration_memberships=expected-set-only',
+      'migration_memberships=unexpected'
+    )) {
+    throw 'Maintenance status returned an unrecognized result; no migration was started.'
+  }
+  if ($membershipState -ne 'migration_memberships=none') {
+    [void](Invoke-MigrationMaintenanceAction -Action 'revoke')
+    if ((Invoke-MigrationMaintenanceAction -Action 'status') -ne 'migration_memberships=none') {
+      throw 'Residual migrator memberships remain after recovery; no migration was started.'
+    }
+  }
+
+  try {
+    $membershipMayExist = $true
+    [void](Invoke-MigrationMaintenanceAction -Action 'grant')
+    if ((Invoke-MigrationMaintenanceAction -Action 'status') -ne 'migration_memberships=expected-set-only') {
+      throw 'Temporary migrator membership postcondition failed; migration was not started.'
+    }
+    $probeArguments = @('--project-name', $project) + $composeFileArguments + @(
+      '--profile', 'operations', 'run', '--rm', '--no-deps', '--pull', 'never',
+      'migration-membership-probe'
+    )
+    & docker compose @probeArguments
+    if ($LASTEXITCODE -ne 0) {
+      throw 'The migrator SET-only privilege probe failed; schema migration was not started.'
+    }
+    & docker compose @composeArguments
+    $migrationExitCode = $LASTEXITCODE
+  }
+  finally {
+    if ($membershipMayExist) {
+      [void](Invoke-MigrationMaintenanceAction -Action 'revoke')
+      if ((Invoke-MigrationMaintenanceAction -Action 'status') -ne 'migration_memberships=none') {
+        throw 'Temporary migrator memberships remain after revocation; recover before retrying.'
+      }
+    }
+  }
+
+  Assert-PostgresPersistenceUnchanged -Before $postgresBefore
+  if ($migrationExitCode -ne 0) {
+    throw 'The isolated v3 migration failed; temporary memberships were revoked. Inspect migration state before retrying.'
+  }
+  & docker exec "$project-api-1" node /opt/verify-runtime-role.cjs
+  if ($LASTEXITCODE -ne 0) {
+    throw 'Current schema migration succeeded and PostgreSQL identity/data volume are unchanged, but runtime privilege verification failed.'
+  }
+  Write-Output 'PASS: migrator memberships were temporarily granted, revoked, and verified absent; PostgreSQL identity/data volume are unchanged and runtime privilege checks passed.'
+  return
+}
+
 & docker compose @composeArguments
 if ($LASTEXITCODE -ne 0) {
   if ($Operation -eq 'rebuild-current-runtime') {

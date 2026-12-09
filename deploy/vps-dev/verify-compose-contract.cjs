@@ -11,11 +11,28 @@ const demoOverride = path.join(__dirname, 'compose.demo.yaml');
 const validationOverride = path.join(__dirname, 'compose.validation.yaml');
 const e2eDockerfile = path.join(root, 'deploy/Dockerfile.e2e');
 const demoLauncher = path.join(__dirname, 'dusema-dev.sh');
+const roleBootstrap = path.join(root, 'deploy/local-staging/bootstrap-roles.cjs');
+const maintenanceProvisionerScript = path.join(
+  root,
+  'deploy/local-staging/provision-migration-maintenance.cjs',
+);
+const maintenanceCommand = path.join(root, 'deploy/local-staging/migration-maintenance.cjs');
+const migrationMembershipProbe = path.join(
+  root,
+  'deploy/local-staging/probe-migration-memberships.cjs',
+);
+const validationHarness = path.join(
+  root,
+  'deploy/local-staging/Invoke-DisbursementValidationLab.ps1',
+);
+const localStagingRunbook = path.join(root, 'deploy/local-staging/README.md');
+const prepareUpgrade = path.join(__dirname, 'prepare-upgrade.sh');
 const sha = 'a'.repeat(40);
 const secretNames = [
   'db-bootstrap-password',
   'db-migrator-password',
   'db-runtime-password',
+  'db-maintenance-password',
   'jwt-secret',
   'audit-signing-key',
   'smtp-user',
@@ -44,7 +61,13 @@ function config(projectName, envFile, files, profiles = []) {
     windowsHide: true,
   });
   if (result.error || result.status !== 0) {
-    throw new Error(`Compose config failed for ${projectName}; details suppressed.`);
+    const diagnostic = String(result.stderr ?? '')
+      .replace(/\s+/gu, ' ')
+      .trim()
+      .slice(0, 300);
+    throw new Error(
+      `Compose config failed for ${projectName} (status ${result.status ?? 'spawn-error'}): ${diagnostic}`,
+    );
   }
   try {
     return JSON.parse(result.stdout);
@@ -220,6 +243,13 @@ const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dusema-compose-cont
 try {
   const e2eDockerfileContents = fs.readFileSync(e2eDockerfile, 'utf8');
   const demoLauncherContents = fs.readFileSync(demoLauncher, 'utf8');
+  const roleBootstrapContents = fs.readFileSync(roleBootstrap, 'utf8');
+  const maintenanceProvisionerContents = fs.readFileSync(maintenanceProvisionerScript, 'utf8');
+  const maintenanceCommandContents = fs.readFileSync(maintenanceCommand, 'utf8');
+  const migrationProbeContents = fs.readFileSync(migrationMembershipProbe, 'utf8');
+  const validationHarnessContents = fs.readFileSync(validationHarness, 'utf8');
+  const localStagingRunbookContents = fs.readFileSync(localStagingRunbook, 'utf8');
+  const prepareUpgradeContents = fs.readFileSync(prepareUpgrade, 'utf8');
   assert(
     e2eDockerfileContents.includes('pnpm --filter @saas/types build'),
     'E2E image must build @saas/types from the pinned source checkout.',
@@ -227,8 +257,128 @@ try {
   assert(
     !/"\$\{DEMO\[@\]\}"\s+start\b/u.test(demoLauncherContents) &&
       demoLauncherContents.includes('docker start "$id"') &&
-      demoLauncherContents.includes('--no-deps verify-runtime-role'),
-    'Daily demo start must start only validated containers directly and keep the runtime verifier dependency-free.',
+      demoLauncherContents.includes(
+        '--profile operations run --rm --no-deps --pull never verify-runtime-role',
+      ) &&
+      demoLauncherContents.includes(
+        '--profile operations --profile demo-seed run --rm --no-deps --pull never',
+      ) &&
+      demoLauncherContents.includes('initialize_demo') &&
+      demoLauncherContents.includes('up --detach --no-deps --no-build --pull never api'),
+    'Daily demo start must start only validated runtime containers, and one-time initialization must be a separate command.',
+  );
+  assert(
+    demoLauncherContents.includes('acquire_lifecycle_lock()') &&
+      demoLauncherContents.includes('flock -n "$lifecycle_lock_fd"') &&
+      demoLauncherContents.includes(
+        'initialize|start|stop|recover-migration-memberships|upgrade-schema|seed',
+      ),
+    'Mutating Dusema lifecycle operations must be serialized by the owner-scoped host lock.',
+  );
+  assert(
+    demoLauncherContents.includes('recover-migration-memberships') &&
+      demoLauncherContents.includes(
+        '--profile operations run --rm --no-deps --pull never migration-maintenance',
+      ) &&
+      demoLauncherContents.includes('migration-membership-probe') &&
+      demoLauncherContents.includes('trap upgrade_cleanup EXIT') &&
+      demoLauncherContents.includes('migration_memberships=none'),
+    'The VPS update path must recover residual grants, probe privileges, and revoke on all shell exits.',
+  );
+  assert(
+    roleBootstrapContents.includes(
+      'CREATE ROLE dusema_db_maintenance LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE',
+    ) &&
+      /CREATE ROLE dusema_migration_membership_broker\s+NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE/u.test(
+        roleBootstrapContents,
+      ) &&
+      roleBootstrapContents.includes(
+        'GRANT saas_audit_log_function_owner TO staging_migrator WITH ADMIN FALSE, SET TRUE, INHERIT FALSE',
+      ) &&
+      roleBootstrapContents.includes(
+        'GRANT saas_fiscal_snapshot_function_owner TO staging_migrator WITH ADMIN FALSE, SET TRUE, INHERIT FALSE',
+      ) &&
+      !roleBootstrapContents.includes('TO dusema_migration_membership_broker WITH ADMIN TRUE') &&
+      maintenanceProvisionerContents.includes(
+        'GRANT saas_audit_log_function_owner TO dusema_migration_membership_broker WITH ADMIN TRUE, SET FALSE, INHERIT FALSE',
+      ) &&
+      maintenanceProvisionerContents.includes(
+        'REVOKE saas_audit_log_function_owner FROM staging_migrator GRANTED BY staging_bootstrap RESTRICT',
+      ) &&
+      maintenanceProvisionerContents.includes('WITH ADMIN FALSE, SET TRUE, INHERIT FALSE'),
+    'Initial bootstrap must grant only SET-only migrator membership; maintenance ADMIN membership must be activated after initial migrations.',
+  );
+  assert(
+    maintenanceProvisionerContents.includes('SECURITY DEFINER') &&
+      maintenanceProvisionerContents.includes('SET search_path = pg_catalog') &&
+      maintenanceProvisionerContents.includes('RETURNS boolean') &&
+      maintenanceProvisionerContents.includes(
+        'GRANTED BY dusema_migration_membership_broker RESTRICT',
+      ) &&
+      maintenanceProvisionerContents.includes('WITH ADMIN FALSE, SET TRUE, INHERIT FALSE'),
+    'Maintenance routines are not fixed-path security-definer functions with exact grant/revoke behavior.',
+  );
+  assert(
+    maintenanceCommandContents.includes("new Set(['status', 'grant', 'revoke'])") &&
+      maintenanceCommandContents.includes('STAGING_DB_MAINTENANCE_PASSWORD') &&
+      maintenanceCommandContents.includes('AS succeeded') &&
+      !maintenanceCommandContents.includes('STAGING_DB_BOOTSTRAP_PASSWORD') &&
+      migrationProbeContents.includes('SET LOCAL ROLE') &&
+      migrationProbeContents.includes('ADMIN TRUE'),
+    'Maintenance operations do not use their dedicated credential or the migrator least-privilege probe.',
+  );
+  const migrationRecoveryStart = validationHarnessContents.indexOf(
+    'function Invoke-DisposableMigrationWithRecovery',
+  );
+  const migrationRecoveryEnd = validationHarnessContents.indexOf(
+    'function Assert-NoTemporaryMemberships',
+    migrationRecoveryStart,
+  );
+  const migrationRecoveryBody = validationHarnessContents.slice(
+    migrationRecoveryStart,
+    migrationRecoveryEnd,
+  );
+  const migrationGrantIndex = migrationRecoveryBody.indexOf('-Action grant');
+  const migrationFinallyIndex = migrationRecoveryBody.indexOf('finally');
+  const migrationRevokeIndex = migrationRecoveryBody.indexOf('-Action revoke');
+  assert(
+    validationHarnessContents.includes('20261209110000_grant_tax_capability_helper_to_runtime') &&
+      validationHarnessContents.includes(
+        'immediate parent of the exact blocked migration commit',
+      ) &&
+      validationHarnessContents.includes('git -C $repositoryRoot archive --format=tar') &&
+      migrationGrantIndex >= 0 &&
+      migrationFinallyIndex > migrationGrantIndex &&
+      migrationRevokeIndex > migrationFinallyIndex &&
+      migrationRecoveryBody.includes('Assert-NoTemporaryMemberships') &&
+      validationHarnessContents.includes('Invoke-ComposeExpectedFailure') &&
+      validationHarnessContents.includes("'resume-validation'") &&
+      validationHarnessContents.includes('function Assert-ResumableLab') &&
+      validationHarnessContents.includes('-ForceRecreate') &&
+      validationHarnessContents.includes('docker stop --time 10 $postgresName') &&
+      validationHarnessContents.includes('Assert-TemporaryMembershipsPresent') &&
+      validationHarnessContents.includes('Invoke-StartExactPostgres') &&
+      validationHarnessContents.includes('verify-staging-persistence.cjs') &&
+      localStagingRunbookContents.includes('run-maintenance-cycle') &&
+      localStagingRunbookContents.includes('-InitialMigrationBaselineSha'),
+    'The disposable harness must test the real pending migration, finally/recovery revocation, exact database interruption, and data/runtime persistence.',
+  );
+  assert(
+    prepareUpgradeContents.includes('git -C "$SOURCE" status --porcelain') &&
+      prepareUpgradeContents.includes('mv -f -- "$temporary" "$CONFIG"') &&
+      !prepareUpgradeContents.includes('git -C "$SOURCE" pull'),
+    'Upgrade preparation must require a clean pinned SHA and update only its configuration atomically.',
+  );
+  const vpsRunbookContents = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
+  assert(
+    vpsRunbookContents.includes('La primera instalación tiene un ciclo separado') &&
+      vpsRunbookContents.includes(
+        'Las actualizaciones posteriores usan exclusivamente el perfil `operations`',
+      ) &&
+      !vpsRunbookContents.includes(
+        'La instalación nueva y las actualizaciones usan el mismo ciclo',
+      ),
+    'The operator runbook must distinguish first-install bootstrap from maintenance upgrades.',
   );
 
   const demoSecrets = path.join(temporaryRoot, 'demo-secrets');
@@ -290,19 +440,19 @@ try {
     'dusema-contract-demo-all',
     demoEnv,
     [base, demoOverride],
-    ['demo', 'validation', 'e2e'],
+    ['demo', 'validation', 'e2e', 'initialize', 'operations'],
   );
   const demoSeed = config(
     'dusema-contract-demo-seed',
     demoEnv,
     [base, demoOverride],
-    ['demo', 'demo-seed'],
+    ['demo', 'demo-seed', 'operations'],
   );
   const validation = config(
     'dusema-contract-validation',
     validationEnv,
     [base, validationOverride],
-    ['validation', 'e2e'],
+    ['initialize', 'validation', 'e2e'],
   );
 
   assertAllNetworksInternal(demo, 'Persistent demo');
@@ -334,6 +484,173 @@ try {
   assertFileBackedRuntime(demo, 'Persistent demo');
   assertFileBackedRuntime(demoAllProfiles, 'Persistent demo with validation services modeled');
   assertFileBackedRuntime(validation, 'Disposable validation', 'test');
+  const maintenance = demoAllProfiles.services?.['migration-maintenance'];
+  const maintenanceProvisionerService =
+    demoAllProfiles.services?.['migration-maintenance-provisioner'];
+  const membershipGrantService = demoAllProfiles.services?.['migration-membership-grant'];
+  const membershipRevokerService = demoAllProfiles.services?.['revoke-migrator-function-owner'];
+  const bootstrap = demoAllProfiles.services?.['database-role-bootstrap'];
+  const migrator = demoAllProfiles.services?.migrator;
+  const initialMigrator = demoAllProfiles.services?.['initial-migrator'];
+  const runtimeApi = demoAllProfiles.services?.api;
+  const runtimeDependencies = Object.keys(runtimeApi?.depends_on ?? {}).sort();
+  assert(
+    !demoAllProfiles.services?.postgres?.depends_on?.['secret-materializer'] &&
+      runtimeDependencies.join(',') === 'mail-sink,postgres' &&
+      !demo.services?.['finalize-demo-bootstrap'] &&
+      !demo.services?.['verify-runtime-role'] &&
+      demoAllProfiles.services?.['finalize-demo-bootstrap']?.profiles?.includes('initialize') &&
+      demoAllProfiles.services?.['verify-runtime-role']?.profiles?.includes('operations'),
+    'Normal demo start can reactivate bootstrap or provisioning one-shots, or skips the explicit initialization/operations profile boundary.',
+  );
+  assert(
+    maintenance?.profiles?.includes('operations') &&
+      maintenance.user === '1000:1007' &&
+      maintenance.environment?.STAGING_DB_MAINTENANCE_PASSWORD_FILE ===
+        '/run/secrets/database-maintenance-password' &&
+      maintenance.environment?.STAGING_SECRET_FILE_GROUP_GID === '1007',
+    'Migration maintenance is not an operations-only, file-backed dedicated identity.',
+  );
+  assert(
+    serviceNetworkNames(maintenance).includes('database') &&
+      !(maintenance.ports ?? []).length &&
+      maintenance.read_only === true &&
+      maintenance.security_opt?.includes('no-new-privileges:true') &&
+      maintenance.cap_drop?.includes('ALL'),
+    'Migration maintenance has an unexpected network or container privilege.',
+  );
+  assert(
+    (maintenance.volumes ?? []).some(
+      (mount) =>
+        mount.source === 'database_maintenance_secrets' &&
+        mount.target === '/run/secrets' &&
+        mount.read_only,
+    ) &&
+      !(maintenance.volumes ?? []).some(
+        (mount) => mount.source === 'database_bootstrap_secrets' || mount.source === 'api_secrets',
+      ),
+    'Migration maintenance can read credentials beyond its dedicated secret volume.',
+  );
+  assert(
+    bootstrap.environment?.STAGING_DB_BOOTSTRAP_PASSWORD_FILE ===
+      '/run/secrets/bootstrap/db-bootstrap-password' &&
+      bootstrap.environment?.STAGING_DB_MIGRATOR_PASSWORD_FILE ===
+        '/run/secrets/bootstrap/db-migrator-password' &&
+      bootstrap.environment?.STAGING_DB_RUNTIME_PASSWORD_FILE ===
+        '/run/secrets/bootstrap/db-runtime-password' &&
+      bootstrap.environment?.STAGING_DB_MAINTENANCE_PASSWORD_FILE ===
+        '/run/secrets/maintenance/database-maintenance-password' &&
+      bootstrap.group_add?.includes('1007') &&
+      (bootstrap.volumes ?? []).some(
+        (mount) =>
+          mount.source === 'database_bootstrap_secrets' &&
+          mount.target === '/run/secrets/bootstrap' &&
+          mount.read_only,
+      ) &&
+      (bootstrap.volumes ?? []).some(
+        (mount) =>
+          mount.source === 'database_maintenance_secrets' &&
+          mount.target === '/run/secrets/maintenance' &&
+          mount.read_only,
+      ),
+    'Bootstrap cannot provision the dedicated maintenance login from its isolated read-only mount.',
+  );
+  assert(
+    bootstrap.profiles?.includes('initialize') &&
+      demoAllProfiles.services?.['secret-materializer']?.profiles?.includes('initialize') &&
+      maintenanceProvisionerService?.profiles?.includes('initialize') &&
+      maintenanceProvisionerService?.depends_on?.['audit-key-provisioner']?.condition ===
+        'service_completed_successfully' &&
+      membershipGrantService?.profiles?.includes('operations') &&
+      membershipGrantService?.command?.includes('grant') &&
+      membershipGrantService?.user === '1000:1007' &&
+      membershipGrantService?.environment?.STAGING_DB_MAINTENANCE_PASSWORD_FILE ===
+        '/run/secrets/database-maintenance-password' &&
+      !migrator?.depends_on?.['migration-membership-grant'] &&
+      !migrator?.depends_on?.['migration-maintenance-provisioner'] &&
+      migrator?.profiles?.includes('operations') &&
+      initialMigrator?.profiles?.includes('initialize') &&
+      initialMigrator?.depends_on?.['database-role-bootstrap']?.condition ===
+        'service_completed_successfully' &&
+      demoAllProfiles.services?.['migration-membership-probe']?.profiles?.includes('operations') &&
+      demoAllProfiles.services?.['initial-migration-membership-probe']?.profiles?.includes(
+        'initialize',
+      ) &&
+      demoAllProfiles.services?.['initial-migration-membership-probe']?.depends_on?.[
+        'initial-migrator'
+      ]?.condition === 'service_completed_successfully' &&
+      demoAllProfiles.services?.['audit-key-provisioner']?.depends_on?.[
+        'initial-migration-membership-probe'
+      ]?.condition === 'service_completed_successfully' &&
+      membershipRevokerService?.depends_on?.['migration-maintenance-provisioner']?.condition ===
+        'service_completed_successfully',
+    'Initial-install and operational migrators are not isolated from each other or the bootstrap sequence.',
+  );
+  assert(
+    membershipRevokerService?.command?.includes('revoke') &&
+      membershipRevokerService?.user === '1000:1007' &&
+      membershipRevokerService?.environment?.STAGING_DB_MAINTENANCE_PASSWORD_FILE ===
+        '/run/secrets/database-maintenance-password' &&
+      (membershipRevokerService?.volumes ?? []).some(
+        (mount) => mount.source === 'database_maintenance_secrets' && mount.read_only,
+      ) &&
+      !(membershipRevokerService?.volumes ?? []).some(
+        (mount) => mount.source === 'database_bootstrap_secrets',
+      ),
+    'Initial-install membership revocation does not use the restricted maintenance identity.',
+  );
+  assert(
+    !(migrator.volumes ?? []).some((mount) => mount.source === 'database_maintenance_secrets') &&
+      !(demoAllProfiles.services.api.volumes ?? []).some(
+        (mount) => mount.source === 'database_maintenance_secrets',
+      ) &&
+      !(demoAllProfiles.services.web.volumes ?? []).some(
+        (mount) => mount.source === 'database_maintenance_secrets',
+      ) &&
+      !(demoAllProfiles.services.e2e?.volumes ?? []).some(
+        (mount) => mount.source === 'database_maintenance_secrets',
+      ) &&
+      !/(ADMIN|CREATEROLE|SUPERUSER)/u.test(JSON.stringify(migrator.environment ?? {})),
+    'The maintenance credential is exposed to a runtime/migrator service or the migrator receives elevated role controls.',
+  );
+  const maintenanceVolumeConsumers = Object.entries(demoAllProfiles.services ?? {}).flatMap(
+    ([serviceName, service]) =>
+      (service.volumes ?? [])
+        .filter((mount) => mount.source === 'database_maintenance_secrets')
+        .map((mount) => ({ serviceName, mount })),
+  );
+  assert(
+    maintenanceVolumeConsumers.length === 5 &&
+      maintenanceVolumeConsumers.some(
+        ({ serviceName, mount }) =>
+          serviceName === 'secret-materializer' && mount.target === '/out/database-maintenance',
+      ) &&
+      maintenanceVolumeConsumers.some(
+        ({ serviceName, mount }) =>
+          serviceName === 'database-role-bootstrap' &&
+          mount.target === '/run/secrets/maintenance' &&
+          mount.read_only,
+      ) &&
+      maintenanceVolumeConsumers.some(
+        ({ serviceName, mount }) =>
+          serviceName === 'migration-maintenance' &&
+          mount.target === '/run/secrets' &&
+          mount.read_only,
+      ) &&
+      maintenanceVolumeConsumers.some(
+        ({ serviceName, mount }) =>
+          serviceName === 'migration-membership-grant' &&
+          mount.target === '/run/secrets' &&
+          mount.read_only,
+      ) &&
+      maintenanceVolumeConsumers.some(
+        ({ serviceName, mount }) =>
+          serviceName === 'revoke-migrator-function-owner' &&
+          mount.target === '/run/secrets' &&
+          mount.read_only,
+      ),
+    'The maintenance secret volume is mounted outside its five explicit provisioning/operation consumers.',
+  );
   assertLabels(demo, 'Persistent demo', 'dusema-dev-clean');
   assertLabels(
     demoAllProfiles,

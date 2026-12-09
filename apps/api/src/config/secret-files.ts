@@ -23,6 +23,8 @@ export class SecretFileConfigurationError extends Error {
 
 export interface ResolveSecretOptions {
   required?: boolean;
+  /** Override the expected GID for a dedicated staging secret mount. */
+  expectedGroupId?: number;
 }
 
 /**
@@ -57,7 +59,12 @@ export function resolveSecretEnvironment(
         `${fileEnvName} must name a readable secret file.`,
       );
     }
-    return readSecretFile(configuredPath, envName, strict);
+    return readSecretFile(
+      configuredPath,
+      envName,
+      strict,
+      options.expectedGroupId,
+    );
   }
 
   if (directValue !== undefined) {
@@ -78,6 +85,7 @@ function readSecretFile(
   filePath: string,
   envName: string,
   strict: boolean,
+  expectedGroupId?: number,
 ): string {
   const cacheKey = strict ? `${envName}:${filePath}` : undefined;
   if (cacheKey) {
@@ -136,7 +144,7 @@ function readSecretFile(
       );
     }
 
-    if (strict) validateStagingSecretMetadata(opened, envName);
+    if (strict) validateStagingSecretMetadata(opened, envName, expectedGroupId);
 
     const buffer = Buffer.allocUnsafe(MAX_SECRET_BYTES + 1);
     let offset = 0;
@@ -211,16 +219,27 @@ function readSecretFile(
   }
 }
 
-function validateStagingSecretMetadata(stats: Stats, envName: string): void {
+function validateStagingSecretMetadata(
+  stats: Stats,
+  envName: string,
+  expectedGroupId?: number,
+): void {
   const expectedUid = parseExpectedId(
     process.env.STAGING_SECRET_FILE_OWNER_UID,
     'STAGING_SECRET_FILE_OWNER_UID',
     0,
   );
-  const expectedGid = parseExpectedId(
-    process.env.STAGING_SECRET_FILE_GROUP_GID,
-    'STAGING_SECRET_FILE_GROUP_GID',
-  );
+  const expectedGid =
+    expectedGroupId ??
+    parseExpectedId(
+      process.env.STAGING_SECRET_FILE_GROUP_GID,
+      'STAGING_SECRET_FILE_GROUP_GID',
+    );
+  if (!Number.isSafeInteger(expectedGid) || expectedGid < 0) {
+    throw new SecretFileConfigurationError(
+      'The configured expected secret group identifier is invalid.',
+    );
+  }
   if (
     stats.uid !== expectedUid ||
     stats.gid !== expectedGid ||

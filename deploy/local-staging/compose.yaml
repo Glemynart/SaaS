@@ -2,6 +2,7 @@ name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}
 
 services:
   secret-materializer:
+    profiles: [initialize]
     image: dusema-goal02-release-control-api:local
     build:
       context: ../..
@@ -14,6 +15,7 @@ services:
       - migrator_secrets:/out/migrator
       - postgres_secrets:/out/postgres
       - database_bootstrap_secrets:/out/database-bootstrap
+      - database_maintenance_secrets:/out/database-maintenance
       - audit_provisioner_secrets:/out/audit-provisioner
       - postgres_integration_secrets:/out/postgres-integration
       - uploads:/out/uploads
@@ -22,6 +24,7 @@ services:
       - db_bootstrap_password
       - db_migrator_password
       - db_runtime_password
+      - db_maintenance_password
       - jwt_secret
       - audit_signing_key
       - smtp_user
@@ -47,9 +50,6 @@ services:
       - postgres_secrets:/run/secrets:ro
     networks:
       - database
-    depends_on:
-      secret-materializer:
-        condition: service_completed_successfully
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U staging_bootstrap -d dusema_release_control_disposable']
       interval: 5s
@@ -61,19 +61,24 @@ services:
     logging: *bounded_logs
 
   database-role-bootstrap:
+    profiles: [initialize]
     image: dusema-goal02-release-control-api:local
     user: '1000:1002'
     environment:
       APP_ENVIRONMENT: staging
       STAGING_SECRET_FILE_OWNER_UID: '0'
       STAGING_SECRET_FILE_GROUP_GID: '1002'
-      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/db-bootstrap-password
-      STAGING_DB_MIGRATOR_PASSWORD_FILE: /run/secrets/db-migrator-password
-      STAGING_DB_RUNTIME_PASSWORD_FILE: /run/secrets/db-runtime-password
+      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/bootstrap/db-bootstrap-password
+      STAGING_DB_MIGRATOR_PASSWORD_FILE: /run/secrets/bootstrap/db-migrator-password
+      STAGING_DB_RUNTIME_PASSWORD_FILE: /run/secrets/bootstrap/db-runtime-password
+      STAGING_DB_MAINTENANCE_PASSWORD_FILE: /run/secrets/maintenance/database-maintenance-password
     entrypoint: ['node', '/opt/bootstrap-roles.cjs']
     volumes:
-      - database_bootstrap_secrets:/run/secrets:ro
+      - database_bootstrap_secrets:/run/secrets/bootstrap:ro
+      - database_maintenance_secrets:/run/secrets/maintenance:ro
       - ./bootstrap-roles.cjs:/opt/bootstrap-roles.cjs:ro
+    group_add:
+      - '1007'
     networks:
       - database
     depends_on:
@@ -84,7 +89,110 @@ services:
     cpus: 0.20
     logging: *bounded_logs
 
-  migrator:
+  migration-maintenance-provisioner:
+    profiles: [initialize]
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1002'
+    environment:
+      APP_ENVIRONMENT: staging
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1002'
+      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/db-bootstrap-password
+    entrypoint: ['node', '/opt/provision-migration-maintenance.cjs']
+    volumes:
+      - database_bootstrap_secrets:/run/secrets:ro
+      - ./provision-migration-maintenance.cjs:/opt/provision-migration-maintenance.cjs:ro
+    networks:
+      - database
+    depends_on:
+      audit-key-provisioner:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *bounded_logs
+
+  migration-membership-grant:
+    profiles: [operations]
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1007'
+    environment:
+      APP_ENVIRONMENT: staging
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1007'
+      STAGING_DB_MAINTENANCE_PASSWORD_FILE: /run/secrets/database-maintenance-password
+    entrypoint: ['node', '/opt/migration-maintenance.cjs']
+    command: ['grant']
+    volumes:
+      - database_maintenance_secrets:/run/secrets:ro
+      - ./migration-maintenance.cjs:/opt/migration-maintenance.cjs:ro
+    networks:
+      - database
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *bounded_logs
+
+  migration-maintenance:
+    image: dusema-goal02-release-control-api:local
+    profiles: [operations]
+    user: '1000:1007'
+    environment:
+      APP_ENVIRONMENT: staging
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1007'
+      STAGING_DB_MAINTENANCE_PASSWORD_FILE: /run/secrets/database-maintenance-password
+    entrypoint: ['node', '/opt/migration-maintenance.cjs']
+    volumes:
+      - database_maintenance_secrets:/run/secrets:ro
+      - ./migration-maintenance.cjs:/opt/migration-maintenance.cjs:ro
+    networks:
+      - database
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *bounded_logs
+
+  migration-membership-probe:
+    profiles: [operations]
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1001'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      DATABASE_URL_FILE: /run/secrets/database-url
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1001'
+    entrypoint: ['node', '/opt/probe-migration-memberships.cjs']
+    volumes:
+      - migrator_secrets:/run/secrets:ro
+      - ./probe-migration-memberships.cjs:/opt/probe-migration-memberships.cjs:ro
+    networks:
+      - database
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *bounded_logs
+
+  initial-migrator:
+    profiles: [initialize]
     image: dusema-goal02-release-control-api:local
     user: '1000:1001'
     environment:
@@ -109,7 +217,60 @@ services:
     cpus: 1.00
     logging: *bounded_logs
 
+  migrator:
+    profiles: [operations]
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1001'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1001'
+      DATABASE_URL_FILE: /run/secrets/database-url
+    entrypoint: ['node', '/opt/run-migrations.cjs']
+    volumes:
+      - migrator_secrets:/run/secrets:ro
+      - ./run-migrations.cjs:/opt/run-migrations.cjs:ro
+    networks:
+      - database
+    restart: 'no'
+    mem_limit: 1536m
+    cpus: 1.00
+    logging: *bounded_logs
+
+  initial-migration-membership-probe:
+    profiles: [initialize]
+    image: dusema-goal02-release-control-api:local
+    user: '1000:1001'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      DATABASE_URL_FILE: /run/secrets/database-url
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1001'
+    entrypoint: ['node', '/opt/probe-migration-memberships.cjs']
+    volumes:
+      - migrator_secrets:/run/secrets:ro
+      - ./probe-migration-memberships.cjs:/opt/probe-migration-memberships.cjs:ro
+    networks:
+      - database
+    depends_on:
+      initial-migrator:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *bounded_logs
+
   catalog-seed:
+    profiles: [initialize]
     image: dusema-goal02-release-control-api:local
     user: '1000:1004'
     working_dir: /app/apps/api
@@ -136,7 +297,7 @@ services:
     networks:
       - database
     depends_on:
-      migrator:
+      initial-migrator:
         condition: service_completed_successfully
       postgres-rls-integration:
         condition: service_completed_successfully
@@ -218,16 +379,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      database-role-bootstrap:
-        condition: service_completed_successfully
-      migrator:
-        condition: service_completed_successfully
-      catalog-seed:
-        condition: service_completed_successfully
-      audit-key-provisioner:
-        condition: service_completed_successfully
-      finalize-database-bootstrap:
-        condition: service_completed_successfully
       mail-sink:
         condition: service_healthy
     healthcheck:
@@ -365,6 +516,7 @@ services:
     logging: *bounded_logs
 
   audit-key-provisioner:
+    profiles: [initialize]
     image: dusema-goal02-release-control-api:local
     user: '1000:1003'
     environment:
@@ -382,7 +534,7 @@ services:
     networks:
       - database
     depends_on:
-      migrator:
+      initial-migration-membership-probe:
         condition: service_completed_successfully
     restart: 'no'
     mem_limit: 128m
@@ -390,6 +542,7 @@ services:
     logging: *bounded_logs
 
   finalize-database-bootstrap:
+    profiles: [initialize]
     image: dusema-goal02-release-control-api:local
     user: '1000:1002'
     environment:
@@ -415,6 +568,7 @@ services:
     logging: *bounded_logs
 
   postgres-rls-integration:
+    profiles: [initialize]
     image: dusema-goal02-release-control-e2e:local
     build:
       context: ../..
@@ -452,22 +606,24 @@ services:
     logging: *bounded_logs
 
   revoke-migrator-function-owner:
+    profiles: [initialize]
     image: dusema-goal02-release-control-api:local
-    user: '1000:1002'
+    user: '1000:1007'
     environment:
       APP_ENVIRONMENT: staging
       NODE_ENV: production
-      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/db-bootstrap-password
+      STAGING_DB_MAINTENANCE_PASSWORD_FILE: /run/secrets/database-maintenance-password
       STAGING_SECRET_FILE_OWNER_UID: '0'
-      STAGING_SECRET_FILE_GROUP_GID: '1002'
-    entrypoint: ['node', '/opt/revoke-migrator-function-owner.cjs']
+      STAGING_SECRET_FILE_GROUP_GID: '1007'
+    entrypoint: ['node', '/opt/migration-maintenance.cjs']
+    command: ['revoke']
     volumes:
-      - database_bootstrap_secrets:/run/secrets:ro
-      - ./revoke-migrator-function-owner.cjs:/opt/revoke-migrator-function-owner.cjs:ro
+      - database_maintenance_secrets:/run/secrets:ro
+      - ./migration-maintenance.cjs:/opt/migration-maintenance.cjs:ro
     networks:
       - database
     depends_on:
-      audit-key-provisioner:
+      migration-maintenance-provisioner:
         condition: service_completed_successfully
     restart: 'no'
     mem_limit: 128m
@@ -524,6 +680,10 @@ volumes:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-db-bootstrap-secrets
     labels:
       com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
+  database_maintenance_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-db-maintenance-secrets
+    labels:
+      com.dusema.staging.owner-path: '${DUSEMA_STAGING_OWNER_PATH:?Set DUSEMA_STAGING_OWNER_PATH}'
   audit_provisioner_secrets:
     name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-audit-provisioner-secrets
     labels:
@@ -544,6 +704,8 @@ secrets:
     file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/db-migrator-password
   db_runtime_password:
     file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/db-runtime-password
+  db_maintenance_password:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/db-maintenance-password
   jwt_secret:
     file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR first}/jwt-secret
   audit_signing_key:
