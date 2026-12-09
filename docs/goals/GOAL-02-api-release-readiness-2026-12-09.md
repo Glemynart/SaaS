@@ -1,8 +1,8 @@
 # GOAL-02 — Cierre de desembolsos y preparación del release operativo del API
 
-Fecha de corte: 2026-12-09  
-Repositorio: Glemynart/SaaS  
-Goal activo: GOAL-02 — Evolución Financiera y Cumplimiento Electrónico
+- Fecha de corte: 2026-12-09
+- Repositorio: Glemynart/SaaS
+- Goal activo: GOAL-02 — Evolución Financiera y Cumplimiento Electrónico
 
 ## Dictamen ejecutivo
 
