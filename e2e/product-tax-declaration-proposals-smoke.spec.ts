@@ -448,11 +448,12 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
 
     const fixturePrisma = new PrismaClient({ datasourceUrl: fixtureDatabaseUrl });
     try {
-      await fixturePrisma.user.update({
-        where: { id: foreignUser.id },
-        data: { rol: 'OPERADOR' },
-        select: { id: true },
-      });
+      const changedUsers = await fixturePrisma.$executeRaw`
+        UPDATE public.users
+        SET rol = 'OPERADOR'::public."UserRole"
+        WHERE id = ${foreignUser.id}::uuid
+      `;
+      expect(changedUsers).toBe(1);
     } finally {
       await fixturePrisma.$disconnect();
     }
