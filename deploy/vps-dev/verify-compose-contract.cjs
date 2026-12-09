@@ -9,6 +9,7 @@ const root = path.resolve(__dirname, '../..');
 const base = path.join(root, 'deploy/local-staging/compose.yaml');
 const demoOverride = path.join(__dirname, 'compose.demo.yaml');
 const validationOverride = path.join(__dirname, 'compose.validation.yaml');
+const e2eDockerfile = path.join(root, 'deploy/Dockerfile.e2e');
 const sha = 'a'.repeat(40);
 const secretNames = [
   'db-bootstrap-password',
@@ -103,6 +104,15 @@ function assertLoopbackPorts(model, expected, label) {
 
 function assertNoDatabasePublish(model, label) {
   assert(portsOf(model.services?.postgres ?? {}).length === 0, `${label} publishes PostgreSQL.`);
+}
+
+function assertE2ETypesBuiltIntoImage(model, label) {
+  const e2e = model.services?.e2e;
+  assert(e2e, `${label} is missing Browser E2E.`);
+  assert(
+    !(e2e.volumes ?? []).some((mount) => mount.target === '/workspace/packages/types/dist'),
+    `${label} masks the generated @saas/types build with a bind mount.`,
+  );
 }
 
 function assertFileBackedRuntime(model, label, nodeEnv = 'production') {
@@ -207,6 +217,12 @@ function writeEnv(filePath, entries) {
 
 const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dusema-compose-contract-'));
 try {
+  const e2eDockerfileContents = fs.readFileSync(e2eDockerfile, 'utf8');
+  assert(
+    e2eDockerfileContents.includes('pnpm --filter @saas/types build'),
+    'E2E image must build @saas/types from the pinned source checkout.',
+  );
+
   const demoSecrets = path.join(temporaryRoot, 'demo-secrets');
   const validationSecrets = path.join(temporaryRoot, 'validation-secrets');
   fs.mkdirSync(demoSecrets, { mode: 0o700 });
@@ -279,6 +295,8 @@ try {
   assertAllNetworksInternal(demo, 'Persistent demo');
   assertAllNetworksInternal(demoAllProfiles, 'Persistent demo with validation services modeled');
   assertAllNetworksInternal(validation, 'Disposable validation');
+  assertE2ETypesBuiltIntoImage(demoAllProfiles, 'Persistent demo E2E');
+  assertE2ETypesBuiltIntoImage(validation, 'Disposable validation E2E');
   assertNoDatabasePublish(demo, 'Persistent demo');
   assertNoDatabasePublish(demoAllProfiles, 'Persistent demo with validation services modeled');
   assertNoDatabasePublish(validation, 'Disposable validation');

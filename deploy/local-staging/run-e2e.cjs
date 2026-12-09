@@ -1,3 +1,5 @@
+/* global process, URL, Buffer */
+
 const { spawn } = require('node:child_process');
 const { existsSync, lstatSync, readFileSync } = require('node:fs');
 
@@ -114,7 +116,7 @@ async function main() {
   ];
   if (!existsSync('/workspace/packages/types/dist/index.js')) {
     process.stderr.write(
-      'E2E prerequisite missing: build @saas/types on the host before starting the runner.\n',
+      'E2E prerequisite missing: @saas/types must be built into the runner image.\n',
     );
     process.exitCode = 1;
     return;

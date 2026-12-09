@@ -137,8 +137,8 @@ absence of schema/database CREATE, denial of all table operations on
 Run the real browser suite from a test container sharing only the API
 container's already-isolated namespaces. It reaches the disposable database
 through the runtime secret file, the UI by Compose DNS, and the local mail sink.
-Build `@saas/types` on the host first; its ignored `dist` directory is mounted
-read-only into the Playwright container. The runner starts Playwright with an
+The Playwright image builds `@saas/types` from the checked-out source; no
+host-generated `dist` directory is required. The runner starts Playwright with an
 explicit environment allowlist. It does not start another API/web server and
 does not upload evidence:
 

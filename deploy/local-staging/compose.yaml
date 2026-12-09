@@ -309,7 +309,6 @@ services:
     volumes:
       - api_secrets:/run/secrets:ro
       - ../../e2e:/workspace/e2e:ro
-      - ../../packages/types/dist:/workspace/packages/types/dist:ro
       - ../../apps/api/prisma/seed-financial-demo.ts:/workspace/apps/api/prisma/seed-financial-demo.ts:ro
       - ../../apps/api/src/config/secret-files.ts:/workspace/apps/api/src/config/secret-files.ts:ro
       - ../../apps/api/src/config/disposable-database-url.ts:/workspace/apps/api/src/config/disposable-database-url.ts:ro
