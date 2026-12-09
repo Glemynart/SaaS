@@ -1,6 +1,6 @@
 # Backlog de GOAL-02 — Evolución Financiera y Cumplimiento Electrónico
 
-Actualizado: 2026-11-17. GOAL-02 es el único Goal activo; GOAL-01 está pausado,
+Actualizado: 2026-12-09. GOAL-02 es el único Goal activo; GOAL-01 está pausado,
 no cerrado. Este backlog conserva el resultado completo de GOAL-02 y prioriza
 primero flujos financieros internos que puedan mostrarse a futuros clientes.
 
@@ -3490,14 +3490,56 @@ employee_disbursements_verified. Main e64aa0f5 tiene 132 migraciones (70
 incrementales). El rol runtime observado aún tenía DML sobre
 \_prisma_migrations. No se migró ni se modificó configuración remota.
 
-El release permanece NO-GO hasta contar con destino staging realmente aislado,
-roles verificados con conexiones autenticadas, corrección de privilegios en ese
-destino, restore actual probado de DB y uploads, imagen reproducible arm64
-identificada por digest, validación de upgrade sobre PostgreSQL descartable,
-E2E sobre API compatible y rollback/recuperación demostrados. El laboratorio
-local existente no se reanudó por mezcla de rutas de worktree/config y guard de
-propiedad; su API aparecía reiniciando y PostgreSQL detenido. Se preservaron
-sus volúmenes y archivos. La advertencia del bootstrap redundante sigue
-documentada y no cuenta como prueba aprobada.
+El dictamen de NO-GO y sus puertas reflejan la estrategia anterior de actualizar
+el entorno histórico. La decisión posterior de instalación limpia, registrada
+en la sección siguiente, reemplaza esas puertas: el stack compartido no se
+actualiza; se prepara un proyecto nuevo y aislado con todas las migraciones del
+SHA elegido. El laboratorio local existente no se reanudó por mezcla de rutas
+de worktree/config y guard de propiedad; su API aparecía reiniciando y
+PostgreSQL detenido. Se preservaron sus volúmenes y archivos. La advertencia del
+bootstrap redundante sigue documentada y no cuenta como prueba aprobada.
 
-Ver el [informe de preparación del release operativo del API](GOAL-02-api-release-readiness-2026-12-09.md) para la evidencia, las 70 migraciones, las limitaciones y la secuencia de gates. MATIAS continúa NO-GO para la primera emisión y el worktree PILA permanece intocable.
+Ver el [informe de desembolsos integrados y preparación de instancia limpia Dusema](GOAL-02-api-release-readiness-2026-12-09.md) para la evidencia histórica del entorno anterior, el plan de esquema limpio y la autorización remota mínima. MATIAS continúa NO-GO para la primera emisión y el worktree PILA permanece intocable.
+
+### Estrategia de instancia limpia Dusema precomercial — 2026-12-09
+
+El propietario confirma que Dusema aún no tiene clientes activos ni datos reales
+de clientes; los registros existentes son sintéticos/de prueba y las
+interrupciones temporales son aceptables. Se abandona como requisito de release
+la reconstrucción histórica de las 62 migraciones del entorno previo. El
+procedimiento objetivo crea una base PostgreSQL nueva y vacía, con volumen,
+redes y credenciales propios; ejecuta todas las migraciones presentes en un SHA
+fijado de `main` mediante un migrator separado; arranca la API con runtime de
+mínimo privilegio y carga solo datos sintéticos. No hay backfill y no se
+modifican migraciones versionadas.
+
+La observación del 2026-12-09 sigue siendo razón para aislar el nuevo proyecto:
+la API llamada staging está en la red externa `la-oficina-nitida_laoficina` y
+reportó `oficina_nitida`/`saas_api_runtime`; ese stack no es destino del nuevo
+esquema. No se deben tocar PostgreSQL, Redis, Caddy, redes, volúmenes,
+credenciales ni otros recursos del proyecto `la-oficina-nitida`. El inventario
+de diferencias (62 aplicadas frente a 132 en `main@e64aa0f5`) es histórico y ya
+no constituye una puerta de upgrade.
+
+El VPS ARM64 existente es el candidato para build nativo y ejecución en su
+almacén Docker local, sin GHCR ni servicios contratados. El diseño usa una
+base/red DB privada, migrator y runtime separados, puertos de la nueva UI/API
+solo en loopback para túnel SSH, uploads privados propios y SMTP/R2/MATIAS/DIAN
+desactivados o locales. El código aún no se obtuvo ni construyó en el VPS; no
+se crearon redes, volúmenes, credenciales ni contenedores.
+
+Antes de la primera escritura remota se requiere autorización explícita para:
+crear un nuevo directorio/proyecto Dusema etiquetado, redes/volúmenes propios,
+materializar credenciales sintéticas exclusivas, construir imágenes ARM64
+locales, inicializar PostgreSQL vacío, aplicar el conjunto completo de
+migraciones de un SHA determinado, cargar fixtures sintéticos y arrancar API y
+Web en loopback para pruebas. También se necesita verificar un acceso de
+checkout de solo lectura al SHA sin exponer credenciales y confirmar recursos
+libres/costo dentro del límite USD 5. Esta autorización no debe abarcar cambios
+ni parada de los servicios existentes, exposición pública, Caddy/DNS, GHCR o
+servicios de `la-oficina-nitida`; esas operaciones requieren identificación y
+autorización propias. Ver el informe vinculado arriba, secciones 4–7, para
+topología, secuencia y criterios de aceptación. Vercel permanece conectado y
+sin cambios; el último dato de almacenamiento es el reportado por el propietario
+el 6 de diciembre y la factura sigue desconocida. MATIAS conserva su NO-GO
+específico; PILA no se modifica.

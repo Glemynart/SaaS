@@ -1,4 +1,4 @@
-# GOAL-02 — Cierre de desembolsos y preparación del release operativo del API
+# GOAL-02 — Desembolsos integrados y preparación de instancia limpia Dusema
 
 - Fecha de corte: 2026-12-09
 - Repositorio: Glemynart/SaaS
@@ -6,15 +6,18 @@
 
 ## Dictamen ejecutivo
 
-**N2D.4 está integrado en código y validado por CI/E2E; el release operativo del API permanece NO-GO.**
+**N2D.4 está integrado en código y validado por CI/E2E. El siguiente paso es una instancia limpia de desarrollo Dusema en el VPS; no es un release comercial.**
 
 - PR #422 está fusionado. La punta de origin/main fue verificada como e64aa0f55b75e6f2acbae3333280d88a793d8c53.
 - PR #394 también está fusionado desde el 6 de diciembre de 2026, merge ca254b076d0246e8b9f1dbdf3e2009dbaeeda4f8. PR #395 permanece integrado desde el 17 de noviembre, merge 2be8c6bd58751ae10d156f94d491f489565636cd.
 - El candidato local de desembolsos b2b479345d4073a4f59c6a953924dfa633641b84 tiene el mismo árbol que origin/main. No se creó otra rama para esos cambios.
 - Los checks post-merge CI y Browser E2E de #422 terminaron SUCCESS. La comprobación Vercel de PR fue SUCCESS y el Preview observado figuró Ready. No se verificó desde el dashboard el estado final de Production ni la factura.
 - El flujo integrado cubre declaración de desembolso, soporte privado, verificación, reverso, recuperación de respuesta perdida, reintento con la misma clave e aislamiento entre tenants. Esto no significa que el API de la VPS tenga ya el esquema ni el código compatible.
+- El propietario confirma que Dusema sigue en etapa precomercial, no tiene clientes activos ni datos reales de clientes; las interrupciones temporales son aceptables. No se requieren continuidad comercial ni reconstrucción de datos históricos sintéticos para esta instancia.
 
-El release no puede continuar con seguridad porque la instancia llamada staging está en la misma red Docker externa y no interna que el PostgreSQL y Redis productivos; su API reportó la base oficina_nitida y el runtime saas_api_runtime. Esa base tenía 62 migraciones terminadas y no la migración de desembolsos. La rama actual contiene 132 directorios de migración, 70 por encima de la fuente que ejecuta el contenedor. Además, el rol runtime observado puede escribir en \_prisma_migrations. No se ejecutaron migraciones, cambios de privilegios, despliegues ni escrituras remotas.
+La instancia histórica llamada staging comparte una red Docker externa con PostgreSQL y Redis de `la-oficina-nitida`; su API reportó la base `oficina_nitida` y el rol `saas_api_runtime`. No se debe actualizar ni usar ese stack para validar el esquema nuevo. La diferencia histórica entre 62 migraciones aplicadas en esa instalación y las 132 de `main@e64aa0f5` ya no es un requisito de release: por decisión del propietario, el destino será una instalación limpia con una base nueva y vacía, aplicando el conjunto completo de migraciones actuales. No se migrarán datos históricos sintéticos ni se modificarán migraciones versionadas.
+
+**Estrategia vigente — instalación limpia precomercial:** preparar en el VPS existente un proyecto Dusema independiente, con PostgreSQL propio, volumen, redes privadas y credenciales exclusivas, migrator separado y runtime de mínimo privilegio. El código se fijará a un SHA de `main`; se construirá nativamente en ARM64 y se conservará la imagen en el almacén Docker local del VPS, sin publicar GHCR. Se cargarán únicamente fixtures sintéticos. El despliegue aún no se ejecutó: faltan la autorización remota acotada que se detalla en la sección 7 y la verificación del mecanismo disponible para obtener el código sin exponer credenciales.
 
 ## 1. Cierre de N2D.4
 
@@ -65,133 +68,77 @@ El nombre staging no demuestra aislamiento: el dato observado es que el proyecto
 
 La documentación deploy/README.md describe otro directorio futuro, staging-isolated. No corresponde al Compose activo observado. No ejecutar esos comandos sobre la instalación actual ni tratar ese diseño documental como infraestructura ya creada.
 
-## 4. Migraciones y compatibilidad
+## 4. Esquema limpio y compatibilidad
 
-El commit de código observado en el contenedor, 629375cf0378472f22ade09beda460741a8af6bf, coincide con 62 directorios de migración; origin/main e64aa0f55b75e6f2acbae3333280d88a793d8c53 contiene 132. El conjunto incremental son estas 70 migraciones:
+### Evidencia histórica del entorno anterior
 
-- 20260802030000_user_invitations
-- 20260803000000_contract_per_employee_year
-- 20261030131500_payroll_ledger_account_roles
-- 20261030150000_service_premium_expediente_category
-- 20261030150100_service_premium_batches
-- 20261030170000_employee_social_security_affiliations
-- 20261031010000_payroll_expected_payment_date
-- 20261031020000_payroll_pila_source_snapshot
-- 20261031030000_employee_pila_salary_type
-- 20261031040000_pila_employer_profile
-- 20261031050000_payroll_pila_events
-- 20261031100000_billing_ledger_snapshots
-- 20261031100000_pila_work_centers
-- 20261031120000_social_security_capture_version
-- 20261031130000_pila_employer_class
-- 20261031140000_pila_contributor_declarations
-- 20261031150000_add_pep_tutor_document_type
-- 20261031160000_pila_employee_work_locations
-- 20261031170000_ccf_department_divipola
-- 20261103120000_billing_customer_receipts
-- 20261103130000_correct_fsp_inclusive_boundaries
-- 20261103160000_pila_fsp_source_scope_declaration
-- 20261103190000_pila_pension_affiliation_status
-- 20261104120000_pila_voluntary_pension_declaration
-- 20261104140000_pila_pension_special_rate
-- 20261105120000_pila_export_history
-- 20261105160000_electronic_invoice_domain_base
-- 20261105170000_electronic_invoice_issuer_numbering
-- 20261105170100_electronic_invoice_attempt_history
-- 20261108120000_pila_vac_lr_subtype
-- 20261109150000_pila_vacation_prior_ibc_source
-- 20261109160000_pila_vacation_remuneration_declaration
-- 20261114120000_accounting_ledger_rls
-- 20261114140000_accounting_tercero_rls
-- 20261114160000_accounting_cost_center_rls
-- 20261114180000_accounting_system_map_rls
-- 20261114200000_accounting_chart_of_accounts_rls
-- 20261114210000_periodos_contables_rls
-- 20261114230000_billing_internal_rls
-- 20261115000000_payroll_snapshot_rls
-- 20261115120000_payroll_novelty_rls
-- 20261115140000_payroll_period_rls
-- 20261115160000_payroll_runs_rls
-- 20261115180000_payroll_corrections_rls
-- 20261115190000_payroll_pila_event_rls
-- 20261115200000_payroll_block_rls
-- 20261115210000_contracts_rls
-- 20261115220000_generated_documents_rls
-- 20261115230000_expediente_documents_rls
-- 20261116000000_liquidations_rls
-- 20261116010000_alerts_rls
-- 20261116020000_sites_and_labor_metadata_rls
-- 20261116030000_batch_document_exclusions_rls
-- 20261116040000_document_templates_rls
-- 20261116050000_payroll_legal_parameters_rls
-- 20261116060000_contract_batches_and_plans_rls
-- 20261116070000_alert_generation_run_tenant_rls
-- 20261116080000_password_reset_tenant_integrity
-- 20261116100000_audit_log_actor_rls
-- 20261117000000_signed_tenant_context_and_audit_append
-- 20261117130000_employee_disbursements_verified
-- 20261204160000_product_tax_declaration_proposals
-- 20261205100000_product_tax_declaration_content_hash
-- 20261205110000_product_tax_declaration_component_write_scope
-- 20261205130000_tenant_tax_authority_decisions
-- 20261207120000_billing_fiscal_unit_snapshots
-- 20261207130000_electronic_invoice_issuer_location
-- 20261207140000_electronic_invoice_payment_declarations
-- 20261207150000_link_electronic_invoice_to_billing_invoice
-- 20261208100000_electronic_invoice_multiple_evidence
+En la observación del 2026-12-09, el contenedor de API correspondía al commit `629375cf0378472f22ade09beda460741a8af6bf`; esa instalación registraba 62 migraciones completadas y ejecutaba sobre `oficina_nitida`. La referencia verificada de `origin/main` era `e64aa0f55b75e6f2acbae3333280d88a793d8c53`, con 132 directorios de migración bajo `apps/api/prisma/migrations`. El rol de runtime observado tenía DML sobre `_prisma_migrations`.
 
-El barrido estático de SQL sobre esas 70 migraciones buscó referencias a DROP TABLE/COLUMN, TRUNCATE, cambios de tipo, NOT NULL, renombres y DELETE FROM. Halló 16 apariciones del token TRUNCATE en ocho migraciones; la revisión de contexto observada corresponde a triggers de inmutabilidad, REVOKE de privilegios o guardas, no a una instrucción de truncado de datos. Esto es un filtro lexical acotado, no una ejecución, revisión semántica completa ni evidencia de compatibilidad con el esquema/datos actuales.
+Estos datos describen el stack anterior y justifican no conectarle la nueva API ni aplicar allí migraciones. **No son una exigencia de reconstruir las 62 migraciones ni de hacer upgrade de esa base.** Tampoco autorizan a modificar, borrar o sustituir recursos del proyecto `la-oficina-nitida`.
 
-La migración de desembolsos indicada arriba es solo una de las 70. El delta acumulado incorpora también políticas RLS, payroll/PILA, Ledger, Billing y el dominio fiscal electrónico. No se debe aplicar solo la migración de desembolsos suponiendo que satisface dependencias anteriores. El registro actual del runtime con privilegio DML sobre \_prisma_migrations contradice la identidad de mínimo privilegio requerida y requiere una solución en un destino realmente aislado, verificada con conexión independiente de roles.
+### Ruta de instalación aprobada por estrategia
 
-### Validación de migración bloqueada
+1. Fijar un SHA actual de `main` y verificar que el checkout/artefacto corresponde exactamente a ese SHA.
+2. Aprovisionar una base PostgreSQL nueva y vacía, en un volumen propio del proyecto Dusema; sin copiar datos, importar dumps ni realizar backfills.
+3. Ejecutar en esa base el bootstrap de roles y luego `prisma migrate deploy` con identidad `migrator` separada. La referencia e64 tenía 132 migraciones; antes de la ejecución se contará el conjunto del SHA elegido y se aplicará el conjunto completo que contiene, no un delta respecto al entorno antiguo.
+4. Arrancar API como `runtime`, verificar identidad de base/rol, privilegios mínimos, RLS y rechazo de acceso a `_prisma_migrations`; poblar únicamente datos sintéticos.
+5. Conservar la DB nueva independiente aunque una migración falle; corregir sobre esa instalación controlada o recrear únicamente recursos que tengan etiquetas e identidad inequívocas del proyecto nuevo y autorización expresa.
 
-No se reanudó el laboratorio local. Los registros previos indican recursos v3 con rutas de worktree/configuración mezcladas, guard de propiedad que falla cerrado, API en Restarting y PostgreSQL detenido. También existe un laboratorio v1 con volumen persistente y metadatos de origen mezclado. Los volúmenes, contenedores, secretos sintéticos y carpetas temporales se preservaron.
+La validación de CI y Browser E2E de `main@e64aa0f5` demuestra que la suite se ejecutó sobre PostgreSQL efímero en GitHub. No demuestra que ese job usara roles separados: el workflow de CI aplica migraciones como `postgres`. Por ello el nuevo entorno debe validar por conexiones autenticadas independientes los roles bootstrap/migrator/runtime y los privilegios efectivos.
 
-Resultado:
+El laboratorio local `deploy/local-staging` es una referencia técnica, no un destino que deba reanudarse ni Compose aprobado para la VPS. El código refleja credenciales y servicios separados, PostgreSQL privado, y SMTP/R2 locales/deshabilitados; la mezcla de worktrees que ya se detectó en sus recursos permanece intacta. La validación local completa continúa separada de la instalación nueva del VPS.
 
-**BLOCKED — integrated migration/upgrade validation unavailable**
+## 5. Construcción ARM64 en el VPS existente
 
-La opción válida es obtener un entorno PostgreSQL descartable con identidad, red, volumen y credenciales propios, o primero demostrar que el conjunto existente pertenece exclusivamente a una sola ruta y supera su guard; no se creó otra red/laboratorio para rodear el bloqueo. La actualización desde un esquema histórico y la integración real de Prisma continúan pendientes.
+El host observado es ARM64 nativo (`aarch64` / Docker `linux/arm64`), por lo que es el candidato disponible para construir y ejecutar sin QEMU. No se ha construido ni iniciado una imagen nueva. La imagen antigua observada pertenece a `629375cf`, no al `main` de referencia.
 
-## 5. Candidato reproducible ARM64
+El procedimiento futuro construirá API y Web desde el SHA fijado y conservará las imágenes únicamente en el almacén Docker local del VPS; no requiere GHCR, bucket, servicio nuevo ni artefacto público. `deploy/Dockerfile.api` fija pnpm `11.6.0` y usa lockfile congelado; sin embargo, usa tags de Node sin digest y paquetes APT de Chromium/fonts desde repositorios mutables. Antes de llamar al resultado reproducible byte a byte, habría que fijar bases y paquetes APT. Como criterio de instalación precomercial, se registrarán SHA fuente, `linux/arm64`, digest local de cada imagen, versiones de Node/pnpm/Prisma/Chromium y logs de build sanitizados.
 
-No hay artefacto candidato ARM64 para e64aa0f5:
-
-- El workflow .github/workflows/api-image.yml está deliberadamente inerte con if: false. No se reactivó.
-- La estación local tiene Docker linux/x86_64; el VPS es ARM64 pero comparte recursos con servicios de producción. No se utilizó para compilar.
-- No se ejecutó build QEMU ni build en el VPS.
-- No se publicó GHCR ni se subió otro artefacto.
-- La imagen ARM64 b5e441d6 observada pertenece a la revisión 629375cf, no al SHA objetivo.
-- deploy/Dockerfile.api fija pnpm 11.6.0 y usa lockfile congelado, pero los FROM node:22.16.0-bookworm-slim usan etiquetas sin digest y Chromium/fonts se instalan desde repositorios APT mutables sin snapshots/versiones fijadas. El build actual no es reproducible byte a byte de forma demostrada.
-- No se verificó un runner ARM64 nativo alternativo autorizado ni un destino privado de artefactos autorizado.
-
-Para habilitar un candidato deben definirse antes un runner Linux ARM64 nativo, bases y dependencias APT fijadas, destino de artefacto privado aprobado y evidencia de SHA, plataforma, digest, logs y pruebas. Las pruebas ARM64 deben incluir instalación/generación Prisma, migración sobre PostgreSQL desechable, arranque/health, Chromium real y generación PDF. Ninguna de esas pruebas puede declararse aprobada por un build x86, QEMU o una etiqueta de imagen.
+Las pruebas de aceptación ARM64 incluirán generación de Prisma Client, build e inicio de API/Web, health/readiness, migración limpia, rol runtime autenticado, RLS multi-tenant, facturación interna, Ledger, nómina, desembolsos, autorización/descarga de soportes privados, Chromium y PDF real, y Browser E2E. Esta ruta no activa el workflow inerte ni publica imágenes.
 
 ## 6. Backups, capacidad de recuperación y costo
 
 La lectura sanitizada del estado del host mostró dusema-postgres-backup.timer loaded/active/enabled. La ejecución observada del 8 de diciembre terminó con resultado success; en una ventana acotada del journal se observaron marcadores de completado, aceptación OCI y checksum, sin marcador de error. No se copiaron logs crudos ni valores secretos. Esto demuestra ejecución de job y marcadores, no que el artefacto pueda recuperarse ni que su checksum pueda volver a verificarse desde un restore.
 
-La documentación reportó una restauración manual el 23 de octubre, pero esa evidencia es histórica y no fue repetida. No hay evidencia vigente de restauración de la base en un destino aislado, y la cobertura/restauración del bind de uploads es desconocida. Antes de release se requiere confirmar backup utilizable de la base y archivos, ejecutar un restore ensayado en ambiente aislado con fixture/datos autorizados y verificar integridad sin tocar el origen.
+La documentación reportó una restauración manual el 23 de octubre; el job periódico también se observó exitoso el 8 de diciembre. Ninguno se toma como prueba de recuperación del nuevo entorno. La cobertura de los uploads nuevos debe diseñarse aparte. La restauración histórica deja de ser un prerrequisito para crear la instancia limpia porque no se conservarán datos históricos sintéticos; backups y restore siguen siendo una capacidad de producto que debe desarrollarse antes de una operación comercial.
 
 Costos monetarios de Vercel y OCI no verificados. La última evidencia aportada por el propietario (6 de diciembre) indicó Functions Storage 1.84/10 GB y Deployment Storage 959.96 MB/10 GB. Esos valores son almacenamiento, no factura; no hay nueva lectura del dashboard ni margen monetario confirmado frente al límite USD 5. No hubo contratación ni consumo remoto iniciado por esta revisión.
 
-## 7. Puerta de release y plan futuro
+## 7. Procedimiento de instalación limpia y autorización remota mínima
 
-No ejecutar las siguientes etapas hasta que los prerequisitos anteriores estén demostrados y se autorice la operación remota específica.
+### Topología objetivo
 
-1. **Aislamiento:** aprovisionar PostgreSQL y Redis de staging solo si el producto los requiere, red DB interna separada, volúmenes y credenciales independientes. El API de staging no debe pertenecer a la red de producción ni resolver hacia su DB/Redis. Confirmar identidad de proyecto, base, rol, endpoints y mounts sin mostrar secretos.
-2. **Recuperación:** registrar backup de DB y de uploads, verificar integridad y demostrar restore a un destino aislado. La restauración histórica de octubre no basta.
-3. **Privilegios:** inspeccionar con autenticación independiente los roles bootstrap/migrator/runtime en el destino; revocar DML de runtime sobre \_prisma_migrations solo en ese destino aislado, y comprobar que migrator conserva solo el alcance de migración necesario. No cambiar el rol compartido observado.
-4. **Candidato ARM64:** fijar SHA e imagen base por digest, snapshots/versiones APT y lockfile; construir en runner ARM64 nativo aprobado; obtener digest y evidencia reproducible. Mantener GHCR inactivo mientras no exista autorización.
-5. **Upgrade:** partir de un esquema histórico reproducible sin datos productivos (schema-only más fixtures sintéticos) o una copia anonimizada expresamente aprobada. Aplicar las 70 migraciones en PostgreSQL descartable con migrator; verificar orden, ausencia de migraciones parciales, RLS y privilegios runtime. No usar la base oficina_nitida como laboratorio.
-6. **API/UI:** iniciar el API en staging aislado con secreto file-backed runtime, health/readiness; ejecutar CI, E2E de Browser sobre la ruta de desembolsos y pruebas de soportes privados/tenant; verificar que el frontend actualmente integrado habla con la versión de API compatible.
-7. **Revisión/ventana:** documentar SHA, digest, backup IDs/validación, destino exacto, costo, rollback y observador. El rollback de imagen no revierte migraciones; solo proceder si la compatibilidad hacia atrás está demostrada o existe restauración aprobada.
-8. **Operación:** solicitar una autorización explícita y acotada antes de cualquier migración/despliegue remoto al VPS. Esta revisión no ejecutó ninguna.
+- Un Compose project nuevo, con nombre y directorio inequívocos de Dusema; no reutilizar `/home/ubuntu/la-oficina-nitida/staging` ni la red externa `la-oficina-nitida_laoficina`.
+- PostgreSQL propio con volumen nuevo, sin puerto publicado. Una red `internal: true` dedicada conecta DB, bootstrap de una sola ejecución, migrator y API.
+- API/Web del SHA actual de `main`. Mantener la DB en una red `internal: true` y sin puertos publicados. Si la prueba de puerto en Linux requiere una red de ingreso separada, conectarle solo Web/API y publicar únicamente en loopback para acceso por túnel SSH; no tocar Caddy, DNS, certificados ni dominios existentes. La [documentación de Compose](https://docs.docker.com/compose/how-tos/networking/#internal-networks) indica que una red interna no tiene gateway externo y que un servicio conectado también a una red pública sí puede salir a Internet; por eso no se afirmará aislamiento de egress solo por separar la red DB. La topología de ingreso y su egress deben comprobarse antes de exponer la UI.
+- Credenciales exclusivas del nuevo proyecto: bootstrap deshabilitado después de inicializar roles, migrator separado y runtime con DML estrictamente necesario sin acceso a `_prisma_migrations`. Materializar los secretos en archivos con propietario/permisos restrictivos; no pasarlos como argumentos ni registrarlos.
+- La configuración actual expone `REDIS_URL`, pero la búsqueda del código API no encontró un consumidor runtime. Se omite Redis del primer arranque para no añadir un servicio sin uso; si una prueba funcional del SHA fijado demuestra dependencia, se provisionará Redis Dusema con red/volumen propios, sin conectarlo a Redis de `la-oficina-nitida`.
+- SMTP apuntará a sink local o permanecerá deshabilitado. R2 y MATIAS/DIAN estarán desactivados. El almacenamiento de documentos será un volumen privado exclusivo de Dusema.
+- Egress externo cerrado por defecto para PostgreSQL. La API no necesita SMTP, R2 ni MATIAS en esta certificación; las llamadas de actualización de dependencias/build se realizan durante el build bajo control, no desde el runtime. Si API/Web necesitan una segunda red no interna para ingreso, revisar el egress que esta habilita y no cambiar el firewall Docker global sin autorización explícita y un análisis de impacto.
 
-### Criterios de salida
+### Secuencia propuesta
 
-El API release puede pasar de NO-GO a candidato para despliegue solo cuando todas las etapas tienen evidencia; la disponibilidad operativa de N2D.4 se confirma únicamente después de instalar la API compatible, aplicar esquema por migrator autorizado, validar el runtime de privilegios mínimos, probar health/endpoints/tenant/soportes y comprobar reversión o recuperación. No basta con merge, CI verde, Vercel Ready ni imagen vieja ARM64.
+1. Registrar SHA exacto de `origin/main`, espacio libre, recursos Docker, identidades y nombres propuestos; confirmar que el nuevo path y los identificadores de recursos no existen y que ningún recurso objetivo pertenece a `la-oficina-nitida`.
+2. Confirmar un mecanismo ya autorizado y de mínimo privilegio para traer el código del SHA al host. Si requiere credenciales nuevas o de escritura, detenerse hasta que el propietario prepare acceso read-only seguro.
+3. Crear solo el directorio y los recursos nuevos etiquetados `owner=dusema-dev-clean` y el SHA; construir localmente en ARM64 y registrar digest/versiones.
+4. Crear volumen/base vacíos, ejecutar bootstrap, verificar roles por autenticación real y ejecutar el migrator contra el nuevo DB. Comprobar exactamente el número de migraciones del SHA.
+5. Ejecutar seed sintético, runtime checks, health/readiness y pruebas de dominios (Billing, Ledger, payroll, disbursements, archivos privados, RLS), seguido de Browser E2E y Chromium/PDF. Verificar desde el host real de ARM64 que el acceso por loopback/túnel funciona y que ni PostgreSQL ni Redis tienen bindings de host; la limitación de port-forwarding observada en Docker Desktop no predice el resultado en Linux.
+6. Mantener el nuevo entorno solo en loopback/túnel SSH. No conmutar Caddy ni modificar los servicios existentes. Tras aceptación, decidir separadamente si se deja temporalmente en paralelo o se autoriza detener un servicio específico; no borrar recursos ni volúmenes antiguos.
+7. Si falla, detener únicamente contenedores del nuevo proyecto usando su identidad exacta y preservar volumen/logs sanitizados para diagnóstico. No tocar stacks, redes, volúmenes ni Caddy compartidos; la recuperación es volver a la situación anterior sin migraciones ni cambios sobre recursos previos.
+
+### Autorización que falta antes de cualquier escritura remota
+
+La lectura del VPS no autoriza crear ni modificar recursos. La autorización mínima debe cubrir explícitamente: (a) crear un directorio Compose nuevo de Dusema fuera de `la-oficina-nitida`, (b) crear una red privada y volúmenes nuevos etiquetados, (c) construir/almacenar localmente imágenes ARM64 en Docker, (d) crear credenciales sintéticas/exclusivas en archivos protegidos, (e) inicializar una base vacía, aplicar el conjunto completo de migraciones de un SHA de `main` con rol migrator, cargar fixtures sintéticos y arrancar API/Web solo en loopback, (f) ejecutar los checks funcionales listados, y (g) consumir los recursos de CPU, RAM y disco del VPS durante esa operación. Esta autorización **no** incluye detener o reconfigurar los servicios existentes, usar recursos de `la-oficina-nitida`, abrir puertos públicos, cambiar Caddy/DNS, tocar credenciales productivas, publicar GHCR, o contratar/aumentar servicios. Cualquier reemplazo o eliminación necesitará identificar propiedad y autorización separada.
+
+El host tenía, en la lectura anterior del 2026-12-09, ARM64 nativo, aproximadamente 29 GiB libres en raíz y 22 GiB de RAM disponibles; estos son valores observados entonces, no una garantía actual. No se verificó la factura OCI ni el costo marginal de carga. Antes de iniciar, repetir solo telemetría no sensible de espacio/memoria y confirmar que el consumo proyectado permanece dentro del límite USD 5; si no se puede probar, no iniciar build ni servicios.
+
+### Vercel y GitHub
+
+Se conserva la integración GitHub/Vercel y el comportamiento automático vigente. No se cambiará configuración ni se desconectará Vercel. La última medición proporcionada por el propietario es del 6 de diciembre: Functions Storage 1.84/10 GB y Deployment Storage 959.96 MB/10 GB; no es una verificación actual ni una factura, por lo que el costo monetario permanece desconocido. No crear Previews como parte del despliegue VPS; los pushes/PRs futuros pueden activar Vercel y se revisarán dentro del límite de USD 5.
+
+### Criterios de aceptación del nuevo entorno
+
+Se acepta para uso de desarrollo cuando el SHA fuente y digests locales están registrados; no hay redes compartidas con `la-oficina-nitida`; DB y uploads son exclusivos; la base se confirma vacía antes de migrar y al final tiene todas las migraciones del SHA; conexiones autenticadas verifican los roles bootstrap/migrator/runtime y runtime no tiene DDL ni acceso DML a `_prisma_migrations`; RLS rechaza lecturas/escrituras cruzadas y el contexto ausente falla de forma segura; API/Web, autenticación, Billing, Ledger, nómina y desembolsos pasan sus pruebas; los soportes siguen privados; Browser E2E, Chromium y PDF pasan; SMTP real, R2 y proveedores fiscales permanecen deshabilitados. Esto valida una instancia de desarrollo aislada, no un release comercial ni GOAL-02 completo.
 
 ## 8. MATIAS y conservación
 
@@ -201,11 +148,10 @@ El incidente de primera emisión permanece NO-GO por approval_policy=never, sin 
 
 - GitHub, consulta de solo lectura: PR #394, #395 y #422; CI y Browser E2E del merge de #422 SUCCESS.
 - Git remoto: origin/main coincide con e64aa0f55b75e6f2acbae3333280d88a793d8c53.
-- Comparación estática: 62 directorios de migración en el SHA desplegado y 132 en main; diferencia listada arriba.
-- Barrido lexical acotado de los 70 SQL y revisión de contexto de las coincidencias TRUNCATE.
+- Comparación estática histórica: 62 directorios de migración en el SHA desplegado frente a 132 en `main@e64aa0f5`; se conserva solo como descripción del stack viejo, no como delta de upgrade.
 - Lectura SSH/Prisma previa del 2026-12-09 fue solo lectura, con transacción READ ONLY, sin secretos ni filas de negocio.
 - pnpm install --offline --frozen-lockfile: completado con 0 paquetes descargados; pnpm 11.6.0.
-- git diff --check: sin errores de whitespace; Git advierte que el archivo backlog se normalizará a CRLF por la configuración del checkout.
+- `git diff --check`: sin errores de whitespace. `pnpm exec prettier --check` pasó en ambos documentos después de editar.
 
 No se ejecutaron tests, build, Docker/Compose, SQL, migraciones, despliegues, consultas de escritura, llamadas MATIAS ni cambios de recursos. Los resultados de PR citados arriba son evidencia histórica/CI, no una reejecución de esta revisión.
 
@@ -213,7 +159,7 @@ No se ejecutaron tests, build, Docker/Compose, SQL, migraciones, despliegues, co
 
 - Rama de documentación: codex/goal02-api-release-readiness.
 - Base: e64aa0f55b75e6f2acbae3333280d88a793d8c53.
-- Cambios de esta entrega: informe de release readiness y adenda de backlog.
+- Cambios de esta actualización: estrategia de instancia limpia, topología aislada, secuencia de instalación y autorización remota mínima en el informe y backlog.
 - Push, PR, merge, migración, despliegue, imagen GHCR, cambio Vercel, acción MATIAS o modificación de recursos: ninguno.
 
-Referencias del repositorio: docs/goals/GOAL-02-backlog.md, docs/goals/GOAL-02-base-financial-regulatory-evolution.md, deploy/README.md, deploy/local-staging/README.md, deploy/Dockerfile.api, .github/workflows/api-image.yml y las 70 migraciones enumeradas arriba.
+Referencias del repositorio: `docs/goals/GOAL-02-backlog.md`, `docs/goals/GOAL-02-base-financial-regulatory-evolution.md`, `deploy/README.md`, `deploy/local-staging/README.md`, `deploy/Dockerfile.api`, `.github/workflows/api-image.yml` y [documentación de redes internas de Docker Compose](https://docs.docker.com/compose/how-tos/networking/#internal-networks).
