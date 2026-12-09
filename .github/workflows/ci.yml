@@ -182,6 +182,9 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - name: Validate clean VPS deployment Compose contracts
+        run: node deploy/vps-dev/verify-compose-contract.cjs
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 

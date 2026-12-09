@@ -126,15 +126,17 @@ Costos monetarios de Vercel y OCI no verificados. La última evidencia aportada 
 6. Mantener el nuevo entorno solo en loopback/túnel SSH. No conmutar Caddy ni modificar los servicios existentes. Tras aceptación, decidir separadamente si se deja temporalmente en paralelo o se autoriza detener un servicio específico; no borrar recursos ni volúmenes antiguos.
 7. Si falla, detener únicamente contenedores del nuevo proyecto usando su identidad exacta y preservar volumen/logs sanitizados para diagnóstico. No tocar stacks, redes, volúmenes ni Caddy compartidos; la recuperación es volver a la situación anterior sin migraciones ni cambios sobre recursos previos.
 
-### Autorización que falta antes de cualquier escritura remota
+### Autorización y precondiciones para la escritura remota
 
-La lectura del VPS no autoriza crear ni modificar recursos. La autorización mínima debe cubrir explícitamente: (a) crear un directorio Compose nuevo de Dusema fuera de `la-oficina-nitida`, (b) crear una red privada y volúmenes nuevos etiquetados, (c) construir/almacenar localmente imágenes ARM64 en Docker, (d) crear credenciales sintéticas/exclusivas en archivos protegidos, (e) inicializar una base vacía, aplicar el conjunto completo de migraciones de un SHA de `main` con rol migrator, cargar fixtures sintéticos y arrancar API/Web solo en loopback, (f) ejecutar los checks funcionales listados, y (g) consumir los recursos de CPU, RAM y disco del VPS durante esa operación. Esta autorización **no** incluye detener o reconfigurar los servicios existentes, usar recursos de `la-oficina-nitida`, abrir puertos públicos, cambiar Caddy/DNS, tocar credenciales productivas, publicar GHCR, o contratar/aumentar servicios. Cualquier reemplazo o eliminación necesitará identificar propiedad y autorización separada.
+La autorización explícita del propietario está concedida en esta conversación para crear el nuevo directorio Compose de Dusema, redes/volúmenes etiquetados, credenciales sintéticas exclusivas en archivos protegidos, imágenes ARM64 solo en Docker local, PostgreSQL vacío, aplicar migraciones completas del SHA aprobado de `main`, cargar fixtures sintéticos y arrancar API/Web exclusivamente en loopback para las pruebas enumeradas. No autoriza modificar, detener, eliminar, conectar ni reutilizar ningún recurso de `la-oficina-nitida`; tampoco autoriza puertos públicos, Caddy/DNS, credenciales productivas, GHCR, servicios contratados ni transmisión fiscal.
 
-El host tenía, en la lectura anterior del 2026-12-09, ARM64 nativo, aproximadamente 29 GiB libres en raíz y 22 GiB de RAM disponibles; estos son valores observados entonces, no una garantía actual. No se verificó la factura OCI ni el costo marginal de carga. Antes de iniciar, repetir solo telemetría no sensible de espacio/memoria y confirmar que el consumo proyectado permanece dentro del límite USD 5; si no se puede probar, no iniciar build ni servicios.
+La autorización no sustituye el preflight inmediatamente anterior a la escritura. Antes de crear el directorio o recursos deben volver a verificarse ARM64, CPU/memoria/disco libres, identidad del host, ausencia de colisiones en ruta, nombres, subredes y puertos, y acceso anónimo de solo lectura al SHA exacto de `main`. Se detendrá esa operación si cualquier recurso objetivo tiene propiedad ambigua o si el margen proyectado puede superar USD 5. El plan no crea VM, disco, IP, bucket ni servicio facturable; el costo incremental previsto es USD 0 al utilizar la VM y el almacenamiento Docker ya existentes. No se ha consultado la factura OCI ni puede afirmarse que el gasto histórico del tenant sea cero.
+
+La rama de este paquete debe integrarse en `main` antes de instalarlo: el SHA operativo será el `main` resultante, verificado nuevamente con GitHub y `git ls-remote`, no el SHA anterior de base. El checkout será público/solo lectura, limpio y fijado exactamente a ese SHA. Hasta que el paquete esté en `main` y el preflight actual pase, no se han creado directorios, secretos, redes, volúmenes ni contenedores remotos.
 
 ### Vercel y GitHub
 
-Se conserva la integración GitHub/Vercel y el comportamiento automático vigente. No se cambiará configuración ni se desconectará Vercel. La última medición proporcionada por el propietario es del 6 de diciembre: Functions Storage 1.84/10 GB y Deployment Storage 959.96 MB/10 GB; no es una verificación actual ni una factura, por lo que el costo monetario permanece desconocido. No crear Previews como parte del despliegue VPS; los pushes/PRs futuros pueden activar Vercel y se revisarán dentro del límite de USD 5.
+Se conserva la integración GitHub/Vercel y los despliegues automáticos vigentes; no se cambiará su configuración ni se desconectará Vercel. Según la directiva del propietario, un Preview normal del PR y el despliegue automático asociado al merge son efectos aceptados de la integración. La última medición proporcionada por el propietario es del 6 de diciembre: Functions Storage 1.84/10 GB y Deployment Storage 959.96 MB/10 GB; no es una verificación actual ni una factura, por lo que el costo monetario permanece desconocido. No se harán despliegues manuales. Se observarán los checks y cualquier Preview generado, sin exceder el límite de USD 5.
 
 ### Criterios de aceptación del nuevo entorno
 
@@ -155,7 +157,7 @@ El incidente de primera emisión permanece NO-GO por approval_policy=never, sin 
 
 No se ejecutaron tests, build, Docker/Compose, SQL, migraciones, despliegues, consultas de escritura, llamadas MATIAS ni cambios de recursos. Los resultados de PR citados arriba son evidencia histórica/CI, no una reejecución de esta revisión.
 
-## 10. Estado de esta preparación
+## 10. Estado al cierre del informe inicial
 
 - Rama de documentación: codex/goal02-api-release-readiness.
 - Base: e64aa0f55b75e6f2acbae3333280d88a793d8c53.
@@ -163,3 +165,38 @@ No se ejecutaron tests, build, Docker/Compose, SQL, migraciones, despliegues, co
 - Push, PR, merge, migración, despliegue, imagen GHCR, cambio Vercel, acción MATIAS o modificación de recursos: ninguno.
 
 Referencias del repositorio: `docs/goals/GOAL-02-backlog.md`, `docs/goals/GOAL-02-base-financial-regulatory-evolution.md`, `deploy/README.md`, `deploy/local-staging/README.md`, `deploy/Dockerfile.api`, `.github/workflows/api-image.yml` y [documentación de redes internas de Docker Compose](https://docs.docker.com/compose/how-tos/networking/#internal-networks).
+
+## 11. Paquete para la instalación autorizada — 2026-12-09
+
+La autorización de instalación limpia descrita en esta continuidad ya fue
+concedida por el propietario. El paquete local `deploy/vps-dev/` contiene:
+
+- Compose de demo persistente y validación descartable, separados por proyecto,
+  redes, volúmenes, credenciales, tags ARM64, puertos loopback y labels de dueño
+  y SHA en cada servicio/recurso.
+- Inicializador de configuración file-backed con secretos sintéticos separados
+  para demo y pruebas; no imprime los valores.
+- Verificador de Compose que usa `docker compose config` solamente y rechaza
+  redes externas, puertos fuera de loopback, base publicada, modos de red no
+  previstos, identidades/labels incompletos y recursos compartidos entre ambos
+  proyectos.
+- Verificador de migraciones que autentica como `staging_migrator` y compara
+  nombres y SHA-256 de todos los `migration.sql` contra la imagen fuente.
+- Runbook para instalación desde el SHA exacto de `main`, build ARM64 local,
+  roles, healthchecks, RLS/E2E sobre otra base, túnel SSH y operación segura.
+
+Validación local actual: `docker compose config` y el contrato para ambos
+modelos pasan; ESLint, Node syntax, `bash -n`, Prettier y `git diff --check`
+pasan. Estas son verificaciones de configuración/scripts; no se inició Docker,
+no se construyó una imagen y no se validó PostgreSQL/RLS o Browser E2E en el
+VPS. El paquete requiere revisión e integración en `main`. Antes de escribir en
+el host se repetirá el preflight de ARM64, CPU/RAM/disco, identidad, ruta,
+subredes, puertos, volúmenes, imágenes y acceso read-only al SHA actual. No se
+han creado recursos remotos en esta fase. El costo incremental previsto es USD
+0 al usar la VM existente; la factura OCI sigue sin verificarse.
+
+La prueba del contrato Compose se añadió al workflow CI; Vercel mantiene su
+conexión y los despliegues automáticos. Se espera el Preview normal del PR y el
+deployment automático de `main` al merge, sin despliegues manuales ni cambios
+de configuración. El almacenamiento reportado el 6 de diciembre no es una
+medición actual ni una factura.

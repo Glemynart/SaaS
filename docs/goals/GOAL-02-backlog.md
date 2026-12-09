@@ -3528,18 +3528,34 @@ solo en loopback para túnel SSH, uploads privados propios y SMTP/R2/MATIAS/DIAN
 desactivados o locales. El código aún no se obtuvo ni construyó en el VPS; no
 se crearon redes, volúmenes, credenciales ni contenedores.
 
-Antes de la primera escritura remota se requiere autorización explícita para:
-crear un nuevo directorio/proyecto Dusema etiquetado, redes/volúmenes propios,
-materializar credenciales sintéticas exclusivas, construir imágenes ARM64
-locales, inicializar PostgreSQL vacío, aplicar el conjunto completo de
-migraciones de un SHA determinado, cargar fixtures sintéticos y arrancar API y
-Web en loopback para pruebas. También se necesita verificar un acceso de
-checkout de solo lectura al SHA sin exponer credenciales y confirmar recursos
-libres/costo dentro del límite USD 5. Esta autorización no debe abarcar cambios
-ni parada de los servicios existentes, exposición pública, Caddy/DNS, GHCR o
-servicios de `la-oficina-nitida`; esas operaciones requieren identificación y
-autorización propias. Ver el informe vinculado arriba, secciones 4–7, para
-topología, secuencia y criterios de aceptación. Vercel permanece conectado y
-sin cambios; el último dato de almacenamiento es el reportado por el propietario
-el 6 de diciembre y la factura sigue desconocida. MATIAS conserva su NO-GO
-específico; PILA no se modifica.
+El propietario autorizó expresamente la instalación limpia precomercial en el
+VPS existente: proyecto y recursos nuevos etiquetados, credenciales sintéticas
+exclusivas, build ARM64 local, PostgreSQL nuevo, migraciones del SHA actual de
+`main`, fixtures sintéticos, API/Web por loopback y pruebas integradas. Antes de
+la primera escritura aún deben comprobarse el acceso read-only al SHA, la
+capacidad actual y las colisiones. La autorización excluye todo recurso de
+`la-oficina-nitida`, exposición pública, Caddy/DNS, GHCR y servicios contratados.
+Vercel se mantiene conectado con despliegues automáticos; el dato del 6 de
+diciembre es almacenamiento, no factura. MATIAS conserva su NO-GO específico;
+PILA no se modifica.
+
+### Paquete ejecutable para instancia limpia precomercial — 2026-12-09
+
+La autorización explícita para crear una instancia nueva e independiente de
+Dusema en el VPS ARM64 existente ya fue concedida por el propietario. El
+paquete local en `deploy/vps-dev/` implementa Compose separado para demo y
+validación descartable, imágenes `linux/arm64`, redes/volúmenes con etiquetas
+de propietario y SHA, loopback-only, secretos file-backed, verificadores de
+roles/migraciones, mail sink local y fixtures sintéticos explícitos. CI añade
+un test de configuración que rechaza publicaciones de puertos, redes externas,
+identidades/etiquetas ausentes y recursos compartidos entre ambos proyectos.
+
+El paquete todavía necesita pasar revisión, integrarse en `main` y volver a
+superar el preflight no sensible del host inmediatamente antes de escribir.
+Ningún recurso remoto ha sido creado/modificado por este incremento. No se
+toca `la-oficina-nitida`, Vercel se mantiene conectado con sus despliegues
+automáticos, no hay publicación GHCR ni servicio nuevo contratado y el costo
+incremental previsto es USD 0 sobre la VM existente; la factura OCI no fue
+consultada. El SHA de instalación se fijará al `main` resultante del PR, y el
+backlog no considera la instancia aceptada hasta verificar migraciones por
+manifest exacto, roles, RLS, Browser E2E, Chromium/PDF y acceso por túnel.
