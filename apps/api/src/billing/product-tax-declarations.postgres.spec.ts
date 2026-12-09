@@ -502,7 +502,7 @@ describeWithIsolatedRuntime(
              AND acl.grantee = 0
              AND acl.privilege_type = 'EXECUTE'
         ) AS "publicCanExecute",
-        has_function_privilege('saas_ci_runtime', fn.oid, 'EXECUTE') AS "runtimeCanExecute"
+        has_function_privilege(${runtimeRole}, fn.oid, 'EXECUTE') AS "runtimeCanExecute"
       FROM pg_catalog.pg_proc fn
       JOIN pg_catalog.pg_namespace ns ON ns.oid = fn.pronamespace
       WHERE ns.nspname = 'audit_private'
@@ -519,7 +519,7 @@ describeWithIsolatedRuntime(
              EXISTS (
                SELECT 1 FROM pg_catalog.pg_auth_members membership
                 WHERE membership.roleid = role.oid
-                  AND membership.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'saas_ci_runtime')
+                  AND membership.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = ${runtimeRole})
              ) AS "runtimeCanSetRole"
         FROM pg_catalog.pg_roles role
        WHERE role.rolname = 'saas_audit_log_function_owner'
@@ -559,7 +559,7 @@ describeWithIsolatedRuntime(
              role.rolinherit AS "inherit",
              role.rolreplication AS "replication",
              role.rolbypassrls AS "bypassRls",
-             pg_catalog.pg_has_role('saas_ci_runtime', role.oid, 'SET') AS "runtimeCanSetRole",
+             pg_catalog.pg_has_role(${runtimeRole}, role.oid, 'SET') AS "runtimeCanSetRole",
              has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS "canReadSnapshots",
              has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'id', 'SELECT') AS "canReadSnapshotId",
              has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'snapshotHash', 'SELECT') AS "canReadSnapshotHash",
@@ -630,7 +630,7 @@ describeWithIsolatedRuntime(
                ) acl
                WHERE acl.grantee = 0 AND acl.privilege_type = 'EXECUTE'
              ) AS "publicCanExecute",
-             has_function_privilege('saas_ci_runtime', fn.oid, 'EXECUTE') AS "runtimeCanExecute",
+             has_function_privilege(${runtimeRole}, fn.oid, 'EXECUTE') AS "runtimeCanExecute",
              has_function_privilege('saas_ci_migrator', fn.oid, 'EXECUTE') AS "migratorCanExecute"
         FROM pg_catalog.pg_proc fn
         JOIN pg_catalog.pg_namespace ns ON ns.oid = fn.pronamespace
