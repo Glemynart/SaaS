@@ -10,6 +10,7 @@ const base = path.join(root, 'deploy/local-staging/compose.yaml');
 const demoOverride = path.join(__dirname, 'compose.demo.yaml');
 const validationOverride = path.join(__dirname, 'compose.validation.yaml');
 const e2eDockerfile = path.join(root, 'deploy/Dockerfile.e2e');
+const demoLauncher = path.join(__dirname, 'dusema-dev.sh');
 const sha = 'a'.repeat(40);
 const secretNames = [
   'db-bootstrap-password',
@@ -218,9 +219,16 @@ function writeEnv(filePath, entries) {
 const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dusema-compose-contract-'));
 try {
   const e2eDockerfileContents = fs.readFileSync(e2eDockerfile, 'utf8');
+  const demoLauncherContents = fs.readFileSync(demoLauncher, 'utf8');
   assert(
     e2eDockerfileContents.includes('pnpm --filter @saas/types build'),
     'E2E image must build @saas/types from the pinned source checkout.',
+  );
+  assert(
+    !/"\$\{DEMO\[@\]\}"\s+start\b/u.test(demoLauncherContents) &&
+      demoLauncherContents.includes('docker start "$id"') &&
+      demoLauncherContents.includes('--no-deps verify-runtime-role'),
+    'Daily demo start must start only validated containers directly and keep the runtime verifier dependency-free.',
   );
 
   const demoSecrets = path.join(temporaryRoot, 'demo-secrets');
