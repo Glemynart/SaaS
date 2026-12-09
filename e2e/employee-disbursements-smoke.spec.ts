@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { resolveDisposableE2eDatabaseUrl } from '../apps/api/src/config/disposable-e2e-database';
 import { seedPayrollAccrualFixture } from './helpers/payroll-accounting-fixture';
@@ -43,7 +43,10 @@ async function registerAndSignIn(page: Page, suffix: string) {
   return registration;
 }
 
-test('registra, respalda, verifica y reversa un desembolso desde la interfaz', async ({ page }) => {
+test('recupera un alta persistida sin respuesta y aísla soporte entre tenants', async ({
+  page,
+  browser,
+}) => {
   const suffix = randomInt(10_000_000, 100_000_000).toString();
   const { tenant, user } = await registerAndSignIn(page, suffix);
   const payroll = await seedPayrollAccrualFixture(tenant.id, user.id);
@@ -68,15 +71,48 @@ test('registra, respalda, verifica y reversa un desembolso desde la interfaz', a
     await expect(page.getByText('Saldo pendiente', { exact: true })).toBeVisible();
 
     await page.getByLabel('Importe del desembolso (COP)').fill('920000');
-    const createResponsePromise = page.waitForResponse(
+    let firstCreatePayload: Record<string, unknown> | undefined;
+    let retryCreatePayload: Record<string, unknown> | undefined;
+    let firstResponseLost = false;
+    await page.route('**/api/payroll/disbursements', async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.continue();
+        return;
+      }
+
+      if (!firstResponseLost) {
+        firstCreatePayload = route.request().postDataJSON() as Record<string, unknown>;
+        const persistedResponse = await route.fetch();
+        expect(persistedResponse.status()).toBe(201);
+        firstResponseLost = true;
+        await route.abort('connectionreset');
+        return;
+      }
+
+      retryCreatePayload = route.request().postDataJSON() as Record<string, unknown>;
+      await route.continue();
+    });
+    await page.getByRole('button', { name: 'Registrar declaración' }).click();
+    await expect(
+      page.getByRole('alert', { name: 'Intento de desembolso pendiente' }),
+    ).toBeVisible();
+    expect(firstCreatePayload).toBeDefined();
+    await page.reload();
+    await expect(
+      page.getByRole('alert', { name: 'Intento de desembolso pendiente' }),
+    ).toBeVisible();
+    const retryResponsePromise = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === '/api/payroll/disbursements' &&
         response.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Registrar declaración' }).click();
-    expect((await createResponsePromise).status()).toBe(201);
-    await expect(page.getByText('Declarado', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Reintentar con los mismos datos y clave' }).click();
+    const retryResponse = await retryResponsePromise;
+    expect([200, 201]).toContain(retryResponse.status());
+    expect(retryCreatePayload).toEqual(firstCreatePayload);
+    await expect(page.getByRole('article').getByText('Declarado', { exact: true })).toBeVisible();
 
+    let privateSupportPath: string | undefined;
     const supportInput = page.locator('input[type="file"]');
     const supportResponsePromise = page.waitForResponse(
       (response) =>
@@ -88,15 +124,22 @@ test('registra, respalda, verifica y reversa un desembolso desde la interfaz', a
       mimeType: 'application/pdf',
       buffer: Buffer.from('%PDF-1.7\nsynthetic employee disbursement evidence\n'),
     });
-    expect((await supportResponsePromise).status()).toBe(201);
+    const supportResponse = await supportResponsePromise;
+    expect(supportResponse.status()).toBe(201);
     await expect(
       page.getByText('Soportado · pendiente de revisión', { exact: true }),
     ).toBeVisible();
 
     await page.getByRole('tab', { name: 'Pendientes de verificación' }).click();
     await expect(page.getByText('Ana Pérez', { exact: true })).toBeVisible();
+    const supportDownloadRequestPromise = page.waitForRequest(
+      (request) =>
+        request.method() === 'GET' &&
+        /\/api\/payroll\/disbursements\/[^/]+\/support$/.test(new URL(request.url()).pathname),
+    );
     const downloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Ver soporte' }).click();
+    privateSupportPath = new URL((await supportDownloadRequestPromise).url()).pathname;
     expect((await downloadPromise).suggestedFilename()).toMatch(/\.pdf$/);
 
     const reconciliationResponsePromise = page.waitForResponse(
@@ -155,6 +198,60 @@ test('registra, respalda, verifica y reversa un desembolso desde la interfaz', a
     await expect(reversalHistory).toBeVisible();
     await reversalHistory.click();
     await expect(page.getByText('Reverso de prueba E2E')).toBeVisible();
+
+    const otherTenantContext = await browser.newContext();
+    try {
+      const otherTenantPage = await otherTenantContext.newPage();
+      const otherSuffix = randomInt(10_000_000, 100_000_000).toString();
+      await registerAndSignIn(otherTenantPage, otherSuffix);
+      const obligationsResponsePromise = otherTenantPage.waitForResponse(
+        (response) => new URL(response.url()).pathname === '/api/payroll/disbursements/obligations',
+      );
+      const pendingResponsePromise = otherTenantPage.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === '/api/payroll/disbursements/pending-verification',
+      );
+      await otherTenantPage.goto('/nomina/desembolsos');
+      const [otherObligationsResponse, otherPendingResponse] = await Promise.all([
+        obligationsResponsePromise,
+        pendingResponsePromise,
+      ]);
+      expect(otherObligationsResponse.status()).toBe(200);
+      expect(otherPendingResponse.status()).toBe(200);
+      await expect(otherTenantPage.getByRole('heading', { name: 'Ana Pérez' })).toHaveCount(0);
+
+      const summaryStatus = await otherTenantPage.evaluate(async (sourceId) => {
+        const response = await fetch(
+          `/api/payroll/disbursements?sourceType=PAYROLL_RUN&sourceId=${encodeURIComponent(sourceId)}`,
+        );
+        return response.status;
+      }, firstCreatePayload?.sourceId as string);
+      expect(summaryStatus).toBe(404);
+
+      const crossTenantCreateStatus = await otherTenantPage.evaluate(
+        async ({ payload, idempotencyKey }) => {
+          const response = await fetch('/api/payroll/disbursements', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ...payload, idempotencyKey }),
+          });
+          return response.status;
+        },
+        {
+          payload: firstCreatePayload as Record<string, unknown>,
+          idempotencyKey: randomUUID(),
+        },
+      );
+      expect(crossTenantCreateStatus).toBe(404);
+
+      const crossTenantSupportStatus = await otherTenantPage.evaluate(async (path) => {
+        const response = await fetch(path);
+        return response.status;
+      }, privateSupportPath as string);
+      expect([403, 404]).toContain(crossTenantSupportStatus);
+    } finally {
+      await otherTenantContext.close();
+    }
   } finally {
     await payroll.disconnect();
   }

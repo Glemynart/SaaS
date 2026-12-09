@@ -5,9 +5,11 @@ import {
   EmployeeDisbursementMethod,
   PayrollPeriodStatus,
   Prisma,
+  PrismaClient,
 } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { resolveSecretEnvironment } from '../config/secret-files';
 import { StorageService } from '../storage/storage.service';
 import { TenantContextBoundary } from '../tenant-context/tenant-context.boundary';
 import { TenantContextService } from '../tenant-context/tenant-context.service';
@@ -27,7 +29,15 @@ describe('Employee disbursements PostgreSQL: RLS, audit, concurrency and N2D.4',
   let nextSeedPeriodMonth = 0;
   let connected = false;
   const context = new TenantContextService();
-  const prisma = new PrismaService();
+  const databaseUrl = resolveSecretEnvironment('DATABASE_URL', {
+    required: true,
+  });
+  if (!databaseUrl) {
+    throw new Error('DATABASE_URL is required for PostgreSQL tests.');
+  }
+  const prisma = new PrismaClient({
+    datasourceUrl: databaseUrl,
+  }) as unknown as PrismaService;
   const files = new Map<string, Buffer>();
   const storage = {
     putObject: jest.fn(({ key, body }: { key: string; body: Buffer }) => {
@@ -99,7 +109,7 @@ describe('Employee disbursements PostgreSQL: RLS, audit, concurrency and N2D.4',
     );
 
   beforeAll(async () => {
-    assertDisposableDatabase();
+    assertDisposableDatabase(databaseUrl);
     await prisma.$connect();
     connected = true;
     await prisma.$executeRawUnsafe(
@@ -775,12 +785,7 @@ describe('Employee disbursements PostgreSQL: RLS, audit, concurrency and N2D.4',
     );
   }
 
-  function assertDisposableDatabase() {
-    const value = process.env.DATABASE_URL;
-    if (!value) {
-      throw new Error('DATABASE_URL is required for PostgreSQL tests.');
-    }
-
+  function assertDisposableDatabase(value: string) {
     let parsed: URL;
     try {
       parsed = new URL(value);
@@ -788,14 +793,41 @@ describe('Employee disbursements PostgreSQL: RLS, audit, concurrency and N2D.4',
       throw new Error('PostgreSQL tests require a valid DATABASE_URL.');
     }
 
-    const loopbackHosts = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
-    const databaseName = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
-    if (
-      !loopbackHosts.has(parsed.hostname) ||
-      !/(test|ci|disposable)/i.test(databaseName)
-    ) {
+    let databaseName: string;
+    let username: string;
+    try {
+      databaseName = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
+      username = decodeURIComponent(parsed.username);
+    } catch {
+      throw new Error('PostgreSQL tests require a valid DATABASE_URL.');
+    }
+
+    const hasConnectionOverride =
+      parsed.searchParams.has('host') ||
+      parsed.searchParams.has('hostaddr') ||
+      parsed.searchParams.has('service') ||
+      parsed.searchParams.has('servicefile');
+    const stagingIdentityIsExact =
+      process.env.APP_ENVIRONMENT === 'staging' &&
+      ['postgres:', 'postgresql:'].includes(parsed.protocol) &&
+      parsed.hostname === 'postgres' &&
+      (parsed.port === '' || parsed.port === '5432') &&
+      databaseName === 'dusema_release_control_disposable' &&
+      username === 'staging_bootstrap' &&
+      parsed.password.length > 0 &&
+      parsed.hash === '' &&
+      !hasConnectionOverride;
+    const loopbackTestIdentityIsSafe =
+      process.env.APP_ENVIRONMENT !== 'staging' &&
+      ['localhost', '127.0.0.1', '::1', '[::1]'].includes(parsed.hostname) &&
+      /(?:^|[_-])(?:test|tests|ci|disposable)(?:$|[_-])/i.test(databaseName) &&
+      !/(?:^|[_-])(?:prod|production|live|staging|stage)(?:$|[_-])/i.test(
+        databaseName,
+      ) &&
+      !hasConnectionOverride;
+    if (!stagingIdentityIsExact && !loopbackTestIdentityIsSafe) {
       throw new Error(
-        'Employee disbursement PostgreSQL tests require a loopback database whose name identifies it as test, CI, or disposable.',
+        'Employee disbursement PostgreSQL tests require the exact disposable staging bootstrap identity or a loopback test database.',
       );
     }
   }
