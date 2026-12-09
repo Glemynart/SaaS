@@ -1,3 +1,5 @@
+/* global Buffer, TextDecoder, process */
+
 const fs = require('node:fs');
 
 const INPUT = '/run/secrets';
@@ -5,6 +7,7 @@ const INPUT_FILES = Object.freeze({
   'db-bootstrap-password': 'db_bootstrap_password',
   'db-migrator-password': 'db_migrator_password',
   'db-runtime-password': 'db_runtime_password',
+  'db-e2e-fixture-password': 'db_e2e_fixture_password',
   'jwt-secret': 'jwt_secret',
   'audit-signing-key': 'audit_signing_key',
   'smtp-user': 'smtp_user',
@@ -17,6 +20,16 @@ const OUTPUTS = {
   databaseBootstrap: {
     path: '/out/database-bootstrap',
     gid: 1002,
+    mode: 0o550,
+  },
+  e2eFixture: {
+    path: '/out/e2e-fixture',
+    gid: 1005,
+    mode: 0o550,
+  },
+  e2eFixtureProvisioner: {
+    path: '/out/e2e-fixture-provisioner',
+    gid: 1006,
     mode: 0o550,
   },
   auditProvisioner: {
@@ -98,9 +111,19 @@ try {
   const bootstrapPassword = requireHexPassword('db-bootstrap-password');
   const migratorPassword = requireHexPassword('db-migrator-password');
   const runtimePassword = requireHexPassword('db-runtime-password');
+  const e2eFixtureEnabled = process.env.STAGING_E2E_FIXTURE_ENABLED === 'true';
+  if (
+    process.env.STAGING_E2E_FIXTURE_ENABLED !== undefined &&
+    !['true', 'false'].includes(process.env.STAGING_E2E_FIXTURE_ENABLED)
+  ) {
+    throw new Error('E2E fixture materialization flag is invalid.');
+  }
   const runtimeUrl = `postgresql://staging_runtime:${runtimePassword}@postgres:5432/dusema_release_control_disposable?schema=public`;
   const migratorUrl = `postgresql://staging_migrator:${migratorPassword}@postgres:5432/dusema_release_control_disposable?schema=public`;
   const bootstrapUrl = `postgresql://staging_bootstrap:${bootstrapPassword}@postgres:5432/dusema_release_control_disposable?schema=public`;
+  const e2eFixturePassword = e2eFixtureEnabled
+    ? requireHexPassword('db-e2e-fixture-password')
+    : undefined;
 
   writeFile(OUTPUTS.api, 'database-url', runtimeUrl);
   writeFile(OUTPUTS.api, 'jwt-secret', input('jwt-secret'));
@@ -116,6 +139,15 @@ try {
   writeFile(OUTPUTS.databaseBootstrap, 'db-bootstrap-password', bootstrapPassword);
   writeFile(OUTPUTS.databaseBootstrap, 'db-migrator-password', migratorPassword);
   writeFile(OUTPUTS.databaseBootstrap, 'db-runtime-password', runtimePassword);
+  if (e2eFixturePassword) {
+    writeFile(OUTPUTS.e2eFixtureProvisioner, 'db-bootstrap-password', bootstrapPassword);
+    writeFile(OUTPUTS.e2eFixtureProvisioner, 'db-e2e-fixture-password', e2eFixturePassword);
+    writeFile(
+      OUTPUTS.e2eFixture,
+      'database-url',
+      `postgresql://staging_e2e_fixture:${e2eFixturePassword}@postgres:5432/dusema_release_control_disposable?schema=public`,
+    );
+  }
   ensureDirectory(OUTPUTS.uploads);
   fs.chownSync(OUTPUTS.uploads.path, 1000, 1000);
   fs.chmodSync(OUTPUTS.uploads.path, 0o770);

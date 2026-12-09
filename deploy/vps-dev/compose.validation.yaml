@@ -7,6 +7,13 @@ services:
     image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
     platform: linux/arm64
     labels: *vps_validation_owner_labels
+    environment:
+      STAGING_E2E_FIXTURE_ENABLED: 'true'
+    volumes:
+      - e2e_fixture_secrets:/out/e2e-fixture
+      - e2e_fixture_provisioner_secrets:/out/e2e-fixture-provisioner
+    secrets:
+      - db_e2e_fixture_password
   postgres:
     platform: linux/arm64
     labels: *vps_validation_owner_labels
@@ -30,6 +37,9 @@ services:
   api:
     image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
     platform: linux/arm64
+    depends_on:
+      verify-runtime-role:
+        condition: service_completed_successfully
     ports: !override
       - '127.0.0.1:${DUSEMA_API_HOST_PORT:-4010}:4000'
     labels:
@@ -49,6 +59,77 @@ services:
     image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
     platform: linux/arm64
     labels: *vps_validation_owner_labels
+    depends_on:
+      e2e-fixture-role-provisioner:
+        condition: service_completed_successfully
+  verify-runtime-role:
+    profiles: [validation]
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+    user: '1000:1000'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      DATABASE_URL_FILE: /run/secrets/database-url
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1000'
+    entrypoint: ['node', '/opt/verify-runtime-role.cjs']
+    volumes:
+      - api_secrets:/run/secrets:ro
+      - ../local-staging/verify-runtime-role.cjs:/opt/verify-runtime-role.cjs:ro
+    networks: [database]
+    depends_on:
+      finalize-database-bootstrap:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+  e2e-fixture-role-provisioner:
+    profiles: [validation]
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+    user: '1000:1006'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      STAGING_DB_BOOTSTRAP_PASSWORD_FILE: /run/secrets/db-bootstrap-password
+      STAGING_DB_E2E_FIXTURE_PASSWORD_FILE: /run/secrets/db-e2e-fixture-password
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1006'
+    entrypoint: ['node', '/opt/provision-e2e-fixture-role.cjs']
+    volumes:
+      - e2e_fixture_provisioner_secrets:/run/secrets:ro
+      - ../local-staging/provision-e2e-fixture-role.cjs:/opt/provision-e2e-fixture-role.cjs:ro
+    networks:
+      - database
+    depends_on:
+      migrator:
+        condition: service_completed_successfully
+      catalog-seed:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 128m
+    cpus: 0.20
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
   postgres-rls-integration:
     image: ${DUSEMA_E2E_IMAGE:?Set DUSEMA_E2E_IMAGE}
     platform: linux/arm64
@@ -57,6 +138,12 @@ services:
     image: ${DUSEMA_E2E_IMAGE:?Set DUSEMA_E2E_IMAGE}
     platform: linux/arm64
     labels: *vps_validation_owner_labels
+    group_add:
+      - '1005'
+    environment:
+      H2_FIXTURE_DATABASE_URL_FILE: /run/e2e-fixture/database-url
+    volumes:
+      - e2e_fixture_secrets:/run/e2e-fixture:ro
   web-tls:
     image: ${DUSEMA_E2E_IMAGE:?Set DUSEMA_E2E_IMAGE}
     platform: linux/arm64
@@ -113,3 +200,17 @@ volumes:
     labels:
       com.dusema.owner: dusema-dev-clean-validation
       com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  e2e_fixture_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-e2e-fixture-secrets
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  e2e_fixture_provisioner_secrets:
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-e2e-fixture-provisioner-secrets
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+
+secrets:
+  db_e2e_fixture_password:
+    file: ${DUSEMA_STAGING_SECRETS_DIR:?Set DUSEMA_STAGING_SECRETS_DIR}/db-e2e-fixture-password

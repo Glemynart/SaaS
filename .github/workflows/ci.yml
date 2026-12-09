@@ -185,6 +185,16 @@ jobs:
       - name: Validate clean VPS deployment Compose contracts
         run: node deploy/vps-dev/verify-compose-contract.cjs
 
+      - name: Syntax-check Dusema VPS operator scripts
+        run: |
+          for script in \
+            deploy/vps-dev/dusema-dev.sh \
+            deploy/vps-dev/prepare-e2e-validation-project.sh \
+            deploy/vps-dev/prepare-instance.sh \
+            deploy/vps-dev/prepare-validation-e2e-fixture-secret.sh; do
+            bash -n "$script"
+          done
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 

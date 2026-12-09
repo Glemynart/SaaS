@@ -316,6 +316,7 @@ services:
       - ../../apps/api/src/tenant-context/signed-database-context.ts:/workspace/apps/api/src/tenant-context/signed-database-context.ts:ro
       - ../../apps/api/src/audit/audit-actor.ts:/workspace/apps/api/src/audit/audit-actor.ts:ro
       - ./run-e2e.cjs:/workspace/deploy/local-staging/run-e2e.cjs:ro
+      - ./e2e-fixture-secret.cjs:/workspace/deploy/local-staging/e2e-fixture-secret.cjs:ro
       - ../../playwright.config.ts:/workspace/playwright.config.ts:ro
     depends_on:
       api:

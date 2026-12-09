@@ -2,6 +2,11 @@
 
 const { spawn } = require('node:child_process');
 const { existsSync, lstatSync, readFileSync } = require('node:fs');
+const {
+  assertFixtureDatabaseUrl,
+  assertFixtureFileMetadata,
+  redactDatabaseSecrets,
+} = require('./e2e-fixture-secret.cjs');
 
 const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
 const BASE_ENVIRONMENT_KEYS = [
@@ -96,13 +101,17 @@ function run(command, args, environment) {
 }
 
 function redact(output, databaseUrls) {
-  return databaseUrls.reduce((safeOutput, databaseUrl) => {
-    const parsed = new URL(databaseUrl);
-    return safeOutput
-      .replaceAll(databaseUrl, '[DATABASE_URL REDACTED]')
-      .replaceAll(decodeURIComponent(parsed.password), '[DB PASSWORD REDACTED]')
-      .replaceAll(decodeURIComponent(parsed.username), '[DB USER REDACTED]');
-  }, output);
+  return redactDatabaseSecrets(output, databaseUrls);
+}
+
+function readFixtureUrl() {
+  const filePath = process.env.H2_FIXTURE_DATABASE_URL_FILE;
+  if (filePath === undefined) return undefined;
+  const metadata = lstatSync(filePath);
+  assertFixtureFileMetadata(filePath, metadata);
+  const value = readFileSync(filePath, 'utf8').replace(/\r?\n$/u, '');
+  assertFixtureDatabaseUrl(value);
+  return value;
 }
 
 async function main() {
@@ -114,6 +123,8 @@ async function main() {
       1000,
     ),
   ];
+  const fixtureUrl = readFixtureUrl();
+  if (fixtureUrl) databaseUrls.push(fixtureUrl);
   if (!existsSync('/workspace/packages/types/dist/index.js')) {
     process.stderr.write(
       'E2E prerequisite missing: @saas/types must be built into the runner image.\n',
@@ -122,10 +133,12 @@ async function main() {
     return;
   }
 
+  const playwrightEnvironment = allowlistedEnvironment(PLAYWRIGHT_ENVIRONMENT_KEYS);
+  if (fixtureUrl) playwrightEnvironment.H2_FIXTURE_DATABASE_URL = fixtureUrl;
   const playwright = await run(
     'pnpm',
     ['exec', 'playwright', 'test', ...process.argv.slice(2)],
-    allowlistedEnvironment(PLAYWRIGHT_ENVIRONMENT_KEYS),
+    playwrightEnvironment,
   );
   process.stdout.write(redact(playwright.stdout, databaseUrls));
   process.stderr.write(redact(playwright.stderr, databaseUrls));

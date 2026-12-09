@@ -45,6 +45,8 @@ write_secret_set() {
 
 write_secret_set "$SECRETS/demo"
 write_secret_set "$SECRETS/validation"
+openssl rand -hex 32 >"$SECRETS/validation/db-e2e-fixture-password"
+chmod 0400 "$SECRETS/validation/db-e2e-fixture-password"
 
 cat >"$CONFIG/demo.env" <<EOF
 DUSEMA_SOURCE_SHA=$SHA
