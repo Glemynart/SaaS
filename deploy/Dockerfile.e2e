@@ -14,6 +14,7 @@ WORKDIR /workspace
 COPY . .
 
 RUN pnpm install --frozen-lockfile \
+  && pnpm --filter @saas/types build \
   && pnpm --filter @saas/api exec prisma generate \
   && chmod -R a+rX "$COREPACK_HOME"
 

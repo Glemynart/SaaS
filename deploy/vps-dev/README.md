@@ -172,7 +172,8 @@ VALIDATION=(docker compose --project-name dusema-dev-clean-validation \
 ```
 
 La imagen Playwright se construye en ARM64 nativo y la suite crea datos solo en
-la base descartable independiente. La red y el volumen de la demo no se montan
+la base descartable independiente. `@saas/types` se compila dentro de la imagen
+E2E; no requiere un directorio `packages/types/dist` generado en el host. La red y el volumen de la demo no se montan
 en ese proyecto. Conservación o destrucción posterior de la base de validación
 se decide tras verificar que cada recurso tenga el label de propietario y el
 prefijo `dusema-dev-clean-validation`; la demo y sus volúmenes nunca forman
