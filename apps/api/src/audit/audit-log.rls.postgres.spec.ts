@@ -182,14 +182,26 @@ describe('AuditLog PostgreSQL RLS', () => {
         `WHERE role.rolname = '${role}' ` +
         `AND relation.oid = 'public.audit_logs'::regclass`,
     );
-    const [functionOwnerMemberships] = await prisma.$queryRawUnsafe<
-      { hasMemberships: boolean }[]
+    const functionOwnerMemberships = await prisma.$queryRawUnsafe<
+      {
+        member: string;
+        grantedRole: string;
+        grantor: string;
+        adminOption: boolean;
+        setOption: boolean;
+        inheritOption: boolean;
+      }[]
     >(
-      `SELECT EXISTS (` +
-        `SELECT 1 FROM pg_auth_members ` +
-        `WHERE roleid = (SELECT oid FROM pg_roles WHERE rolname = 'saas_audit_log_function_owner') ` +
-        `OR member = (SELECT oid FROM pg_roles WHERE rolname = 'saas_audit_log_function_owner')` +
-        `) AS "hasMemberships"`,
+      `SELECT member_role.rolname AS member, granted_role.rolname AS "grantedRole", ` +
+        `grantor_role.rolname AS grantor, membership.admin_option AS "adminOption", ` +
+        `membership.set_option AS "setOption", membership.inherit_option AS "inheritOption" ` +
+        `FROM pg_auth_members AS membership ` +
+        `JOIN pg_roles AS member_role ON member_role.oid = membership.member ` +
+        `JOIN pg_roles AS granted_role ON granted_role.oid = membership.roleid ` +
+        `JOIN pg_roles AS grantor_role ON grantor_role.oid = membership.grantor ` +
+        `WHERE granted_role.rolname = 'saas_audit_log_function_owner' ` +
+        `OR member_role.rolname = 'saas_audit_log_function_owner' ` +
+        `ORDER BY member_role.rolname, granted_role.rolname`,
     );
 
     expect(table).toEqual({ rowSecurity: true, forceRowSecurity: true });
@@ -213,7 +225,25 @@ describe('AuditLog PostgreSQL RLS', () => {
       memberOfTableOwner: false,
       memberOfFunctionOwner: false,
     });
-    expect(functionOwnerMemberships).toEqual({ hasMemberships: false });
+    const [maintenanceBroker] = await prisma.$queryRawUnsafe<
+      { exists: boolean }[]
+    >(
+      "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dusema_migration_membership_broker') AS exists",
+    );
+    expect(functionOwnerMemberships).toEqual(
+      maintenanceBroker?.exists
+        ? [
+            {
+              member: 'dusema_migration_membership_broker',
+              grantedRole: 'saas_audit_log_function_owner',
+              grantor: 'staging_bootstrap',
+              adminOption: true,
+              setOption: false,
+              inheritOption: false,
+            },
+          ]
+        : [],
+    );
   });
 
   it('stores actors and exposes only rows for the active tenant', async () => {

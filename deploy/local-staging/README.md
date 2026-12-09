@@ -31,11 +31,24 @@ scheduler.
 - The one-shot bootstrap process starts with the disposable Postgres
   initialization identity, preinstalls migration extensions, creates the
   `saas_audit_log_function_owner` and `saas_fiscal_snapshot_function_owner`
-  roles, creates distinct migrator/runtime roles, and grants the migrator
-  temporary `SET`-only membership in both function owners.
+  roles, creates distinct migrator/runtime roles, and grants ADMIN-only,
+  non-SET membership to the NOLOGIN membership broker. Bootstrap does not grant
+  function-owner membership to the migrator.
+  A separate `dusema_db_maintenance` login is `NOINHERIT`, has no role
+  memberships or cluster/database/role-creation attributes, and is available
+  only to the explicit `operations` Compose profile. A `NOLOGIN` membership
+  broker holds ADMIN-only membership on those two function-owner roles. Its
+  narrowly scoped `SECURITY DEFINER` routines grant the migrator only
+  `SET TRUE, INHERIT FALSE, ADMIN FALSE` memberships and revoke those grants.
+  The maintenance password is held in its own 0440/GID-1007 secret volume and
+  is mounted only by the bootstrap provisioner, one-shot membership
+  grant/revoker, and operations-only maintenance service; API, Web, E2E, and
+  migrator never receive it. The maintenance grant runs after routine
+  provisioning and before migrations; revocation runs after migration and
+  AuditLog key provisioning.
   The migrator owns the disposable database/schema and runs migrations. A
   separate one-shot step provisions and verifies the synthetic AuditLog key.
-  A bootstrap-only step revokes both temporary migrator memberships before the
+  A maintenance-identity step revokes both temporary migrator memberships before the
   PostgreSQL RLS suite; after that suite passes, the finalizer verifies both
   are absent and sets the initialization role to `NOLOGIN`. It
   necessarily remains a PostgreSQL superuser: PostgreSQL does not permit
@@ -44,9 +57,9 @@ scheduler.
   E2E fixture runner use only `staging_runtime`.
 - Migration, runtime, bootstrap, and AuditLog-provisioning inputs are
   materialized into separate named secret volumes from synthetic input files.
-  Runtime API and E2E processes read the runtime URL from a file; neither
-  receives a plaintext URL environment value. The migration CLI receives its
-  URL only in the isolated one-shot migrator child process.
+  Runtime API and E2E application traffic read the runtime URL from a file;
+  neither receives a plaintext runtime URL environment value. The migration
+  CLI receives its URL only in the isolated one-shot migrator child process.
 - SMTP terminates at the local Mail Sink. R2 uses local storage. No MATIAS or
   fiscal provider URL/key is configured.
 - Per-service CPU/memory limits and bounded JSON log rotation are defined in
@@ -57,7 +70,7 @@ any is missing, Compose must fail before targeting a network or volume. Do not
 invoke `docker compose` directly for this lab. Use
 `Invoke-LocalStagingCompose.ps1`, which pins the v3 project and three CIDRs,
 checks the expanded configuration, confirms Docker Compose ownership labels on
-all three internal networks and eight named volumes, and verifies running
+all three internal networks and nine named volumes, and verifies running
 service attachments before it allows an operation. It refuses project/file
 overrides, partial resource sets, and destructive operations such as `down` or
 `rm`. `initialize` is accepted only when no resources with the v3 identity
@@ -109,13 +122,28 @@ the initializer path, exact file names, regular-file status, owner, and ACLs
 from metadata; it never reads secret file contents. Initialization requires
 the directory returned by the initializer.
 
-The guarded `initialize` operation delegates to the Compose `up` sequence. It
-materializes separate secret volumes, starts the disposable database,
-provisions roles, applies migrations, seeds the signing key, runs the real
-PostgreSQL AuditLog RLS suite, seeds the canonical global legal/accounting
-catalogs with the disposable bootstrap identity, then disables bootstrap login
-and starts the API and web application. Bootstrap is limited to these one-shot
-initialization/test processes; API and Browser E2E use only the runtime role.
+The guarded `initialize` operation explicitly activates only the `initialize`
+profile for one-time setup. It materializes separate secret volumes, starts the
+disposable database, provisions roles, applies the initial migration set with
+`initial-migrator`, verifies the temporary SET-only role membership, provisions
+the AuditLog signing key and the independent maintenance login, then applies
+any remaining migration through the operations-only maintenance/migrator cycle.
+The cycle verifies no residual membership exists before the grant, checks the
+exact temporary membership options, runs Prisma, and revokes in a `finally`
+path. PostgreSQL RLS/disbursement suites and catalog seeding run only after the
+upgrade cycle; the optional local E2E fixture role is provisioned next, while
+bootstrap remains available only to that one-shot setup and is then finalized
+as `NOLOGIN`. API and Web start
+explicitly with `--no-deps`. Daily runtime and seed operations use the separate
+`operations` profile and `--no-deps`; they cannot traverse the initialization
+graph. API and Web receive only the runtime identity. Browser E2E uses that
+identity for application traffic and a separate synthetic fixture identity for
+setup in the disposable validation database. The fixture role is provisioned
+only by this one-shot local validation profile, receives `BYPASSRLS` only to
+create cross-tenant fixtures, and has no role/database/schema administration.
+Its grants are limited to `INSERT` on five fixture tables, `SELECT` on their
+IDs, and `UPDATE` of `users.rol`. Its URL file is mounted only in the Playwright
+runner; API, Web, workers, migrator and the demo do not receive it.
 Confirm readiness and the runtime role without showing secret values:
 
 ```powershell
@@ -129,10 +157,75 @@ API is published only on that loopback port. The Next.js server uses the
 private Compose DNS URL `http://api:4000` for server-side requests.
 
 The runtime-role check asserts the authenticated runtime identity, that the
-bootstrap superuser has LOGIN disabled, limited migrator and function-owner
-roles with no remaining memberships, absence of role memberships for runtime,
+bootstrap superuser has LOGIN disabled, a limited migrator, function-owner
+roles whose only standing memberships are the broker's exact ADMIN-only
+grants, a restricted maintenance login with no memberships, a NOLOGIN broker,
+absence of role memberships for runtime,
 absence of schema/database CREATE, denial of all table operations on
 `_prisma_migrations`, and denial of CREATE/ALTER/DROP.
+
+The initial install and later upgrades have separate Compose services and
+profiles. During first install, bootstrap grants the initial migrator only the
+two required memberships with `SET TRUE, INHERIT FALSE, ADMIN FALSE`; the
+membership probe proves those options before Prisma migrations run. Only after
+migrations and AuditLog key provisioning does bootstrap provision the
+maintenance login and a `NOLOGIN` broker with ADMIN-only membership on the two
+function-owner roles. Bootstrap then removes its migrator grants and is
+finalized as `NOLOGIN`.
+
+For later upgrades, the `operations` profile contains a different migrator
+service with no dependency on bootstrap. The maintenance identity grants the
+same two SET-only memberships, the probe checks the authenticated migrator and
+its inability to delegate ADMIN, Prisma migrations run, and maintenance
+revokes and verifies the memberships absent. The maintenance login is
+independent of bootstrap, migrator, runtime and E2E identities; its credential
+is mounted only into bootstrap provisioning and explicit maintenance services.
+It has no role memberships or cluster/database/role-creation attributes.
+
+### Disposable proof of the blocked migration and recovery
+
+`Invoke-DisbursementValidationLab.ps1` has a dedicated, fresh-project path that
+replays the exact parent migration set and then applies
+`20261209110000_grant_tax_capability_helper_to_runtime` from the checked-out
+source as a real pending Prisma migration. The historical migration directory
+is extracted from Git, checked against its blob IDs, mounted read-only only into
+the initial migrator, and never modifies `_prisma_migrations`. The harness
+rejects a baseline other than the immediate parent of that migration, existing
+Docker project resources, and Docker/host subnet collisions before it creates
+the lab.
+
+Use a new eight-character lowercase hex lab ID that has no existing Docker
+resources and a subnet that passes the current Docker and host-route preflight.
+Never reuse an existing lab ID. The baseline below is the exact parent commit
+of the migration under test in this source tree:
+
+```powershell
+$labId = ([guid]::NewGuid().ToString('N')).Substring(0, 8)
+$subnetOctet = 255 # continue only if the route/IPAM preflight accepts it
+$baselineSha = 'd8b2bb6a31b51b67c5c89b4a3217de246fe980e6'
+.\deploy\local-staging\Invoke-DisbursementValidationLab.ps1 initialize $labId -SubnetSecondOctet $subnetOctet -InitialMigrationBaselineSha $baselineSha
+.\deploy\local-staging\Invoke-DisbursementValidationLab.ps1 run-maintenance-cycle $labId -SubnetSecondOctet $subnetOctet -InitialMigrationBaselineSha $baselineSha
+.\deploy\local-staging\Invoke-DisbursementValidationLab.ps1 verify $labId -SubnetSecondOctet $subnetOctet -InitialMigrationBaselineSha $baselineSha
+.\deploy\local-staging\Invoke-DisbursementValidationLab.ps1 run-e2e $labId -SubnetSecondOctet $subnetOctet -InitialMigrationBaselineSha $baselineSha
+```
+
+The initializer creates the optional synthetic fixture credential only for
+this validation harness. The first command refuses to overwrite or reuse any
+existing resource and creates only a disposable local project. It builds the
+checked-out API, Web and E2E images without publishing them, provisions the
+fixture role before finalizing bootstrap, and starts API/Web with `--no-deps`.
+The second command injects an
+interruption after the temporary grant by stopping only that project's
+PostgreSQL container, observes the residual grant, restarts the same container,
+and revokes through the maintenance identity. It then restarts API and verifies
+the authenticated runtime role and retained synthetic catalog. The third
+is a read-only assertion of runtime privileges, service/network/volume
+identity, and completed suites. The fourth runs the complete configured
+Browser E2E suite. If an RLS test fails before initialization completes,
+`resume-validation` is accepted only from its exact verified failed-RLS
+checkpoint; it does not reset PostgreSQL, roles or data. Every command uses the
+same lab identity and migration baseline; subnet selection must pass the current
+host and Docker preflight. The harness never deletes the lab or its volumes.
 
 Run the real browser suite from a test container sharing only the API
 container's already-isolated namespaces. It reaches the disposable database
@@ -228,11 +321,16 @@ the existing PostgreSQL container plus volume:
 
 This uses the SHA-scoped local image as a one-off migrator, runs with
 `--no-deps --rm --pull never`, mounts only the existing migrator secret volume,
-and never recreates the PostgreSQL or runtime containers. It verifies the
-PostgreSQL container ID and persistent volume before and after, then runs the
-runtime-role privilege checks. It does not roll back migrations automatically;
-on a migration error, inspect the isolated disposable database migration state
-before any retry.
+and never recreates the PostgreSQL or runtime containers. The guarded launcher
+first checks membership status and repairs a residual grant through the
+maintenance identity, grants the two exact temporary SET-only memberships,
+runs the migrator, then revokes and verifies both grants in a `finally` path.
+If the launcher is interrupted before cleanup, the next invocation detects
+and revokes residual memberships before it can grant or migrate again. It
+verifies the PostgreSQL container ID and persistent volume before and after,
+then runs the runtime-role privilege checks. It does not roll back migrations
+automatically; on a migration error, inspect the isolated database migration
+state before any retry.
 
 If `run-e2e` reports that the existing `web-tls` proxy is mounted from a
 worktree path that no longer exists, refresh only that E2E helper from the

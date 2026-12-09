@@ -87,9 +87,88 @@ falta un contenedor, falla de forma cerrada; no lo crea.
 `stop` conserva contenedores, redes, imágenes y volúmenes. El lanzador confirma
 el proyecto y los labels de propiedad antes de operar.
 
+`initialize`, `start`, `stop`, `seed`, `prepare-upgrade`,
+`recover-migration-memberships` y `upgrade-schema` toman el lock exclusivo
+`config/.dusema-lifecycle.lock` con permisos `0600`. Esto impide que dos
+actualizaciones, la preparación del SHA/configuración o una recuperación y un
+arranque se crucen y revoquen una membresía que otra migración todavía está
+usando. El directorio `config` debe
+pertenecer a `ubuntu` y no ser escribible por grupo/otros; el host debe tener
+`flock` de util-linux. Si el lock está ocupado, la segunda operación falla sin
+modificar servicios ni base de datos. `status` y `resources` siguen siendo de
+solo lectura.
+
 `resources` muestra CPU/RAM de los contenedores etiquetados como Dusema y espacio
 de `/home`; no ejecuta limpiezas globales. Revisar también `df -h /` si hace
 falta conocer el espacio de sistema.
+
+## Actualizar esquema y API conservando la demo
+
+El ciclo de mantenimiento solo está disponible para una base inicializada con
+el `migration-maintenance-provisioner` de esta versión. La instalación anterior
+del demo no tiene esa identidad ni sus rutinas: el lanzador falla antes de
+detener API/Web o ejecutar una migración. No se reactiva bootstrap ni se
+conceden permisos al runtime para recuperar esa base. Para esa instalación se
+requiere primero autorización explícita para sustituir solo la base de Dusema
+por una instalación limpia; este procedimiento nunca elimina su volumen.
+
+Para una instalación que ya tenga la identidad de mantenimiento, preparar cada
+release desde un checkout limpio, fijado a un SHA de `main` verificado. No usar
+`git pull` ni construir desde un árbol sucio:
+
+```bash
+cd /home/ubuntu/dusema-dev-clean/source
+test -z "$(git status --porcelain)"
+git fetch origin main
+SHA="$(git rev-parse origin/main)"
+git checkout --detach "$SHA"
+test "$(git rev-parse HEAD)" = "$SHA"
+bash deploy/vps-dev/prepare-upgrade.sh "$SHA"
+node deploy/vps-dev/verify-compose-contract.cjs
+bash deploy/vps-dev/dusema-dev.sh upgrade-schema
+```
+
+`prepare-upgrade.sh` exige que HEAD limpio coincida con el SHA y actualiza de
+forma atómica únicamente los campos no secretos de `config/demo.env` (SHA,
+tags locales de API/Web/E2E y cantidad esperada de migraciones). No lee ni
+imprime secretos. `verify-compose-contract.cjs` valida el contrato sin iniciar
+servicios. `upgrade-schema` compila API/Web en el host ARM64, verifica sus
+arquitecturas y la identidad del proyecto, PostgreSQL y su volumen nombrado.
+Después comprueba/revoca cualquier membresía residual mediante el login de
+mantenimiento, detiene solo API/Web, concede al migrator las dos membresías
+temporales `SET TRUE, INHERIT FALSE, ADMIN FALSE`, ejecuta el probe de
+privilegios y las migraciones, revoca y confirma la ausencia de membresías,
+verifica el esquema y los permisos runtime, y recrea únicamente API/Web con
+`--no-deps`. PostgreSQL, su contenedor, su volumen, Mail Sink, redes y datos
+sintéticos se conservan.
+
+La credencial de mantenimiento vive exclusivamente en
+`secrets/demo/db-maintenance-password` con modo `0400` y en su volumen
+file-backed dedicado. Solo bootstrap, los one-shots de concesión y revocación,
+y el servicio puntual `migration-maintenance` la montan. No se entrega a API,
+Web, workers, E2E ni al proceso migrator. El login no tiene `SUPERUSER`,
+`CREATEROLE`, `CREATEDB`, `BYPASSRLS` ni membresías; ejecuta funciones
+`SECURITY DEFINER` fijas cuyo propietario es un broker `NOLOGIN`.
+
+Si la actualización se interrumpe, el `EXIT/INT/TERM` trap intenta revocar y
+verificar las membresías antes de salir. Si el host pierde el proceso o la
+revocación falla, no reiniciar API/Web. Recuperar primero con:
+
+```bash
+bash /home/ubuntu/dusema-dev-clean/source/deploy/vps-dev/dusema-dev.sh recover-migration-memberships
+```
+
+Ese comando solo consulta estado y, si encuentra concesiones, las revoca con la
+identidad de mantenimiento; no inicia bootstrap, migraciones ni runtime. Si no
+puede probar que el estado terminó en `migration_memberships=none`, mantener
+API/Web detenidos y revisar el error. Una migración fallida no se deshace
+automáticamente; no falsificar `_prisma_migrations` ni reintentar hasta revisar
+el estado real con el verificador versionado. El volumen de PostgreSQL no se
+borra ni reemplaza en esta actualización.
+
+Después de un `PASS`, comprobar readiness/login por el túnel SSH y ejecutar la
+validación Browser E2E disponible para el SHA en el proyecto descartable. El
+ciclo PostgreSQL no sustituye las pruebas funcionales ni la validación RLS.
 
 ## Fijar y obtener el código
 
@@ -145,10 +224,10 @@ SRC="$ROOT/source"
 DEMO=(docker compose --project-name dusema-dev-clean-demo --env-file "$ROOT/config/demo.env" \
   --file "$SRC/deploy/local-staging/compose.yaml" \
   --file "$SRC/deploy/vps-dev/compose.demo.yaml")
-"${DEMO[@]}" build --pull secret-materializer web
+"${DEMO[@]}" build --pull=false api web
 "${DEMO[@]}" pull postgres mail-sink
-"${DEMO[@]}" --profile demo up --detach --no-build web mail-sink
-"${DEMO[@]}" --profile operations run --rm --no-deps verify-migration-state
+bash "$SRC/deploy/vps-dev/dusema-dev.sh" initialize
+"${DEMO[@]}" --profile operations run --rm --no-deps --pull never verify-runtime-role
 "${DEMO[@]}" ps --all
 ```
 
@@ -167,12 +246,24 @@ antes de iniciar API y Web. Para parar y volver a iniciar, usar los subcomandos
 `stop` y `start`. Si falta un contenedor, el lanzador falla cerrado en vez de
 recrear el grafo.
 
-El orden efectivo es: materializar secretos; crear PostgreSQL vacío; bootstrap
-de roles; aplicar todas las migraciones del SHA; cargar catálogos globales;
-provisionar la clave privada de AuditLog; retirar membresía privilegiada del
-migrator; convertir bootstrap en `NOLOGIN`; autenticar y verificar runtime; y
-solo entonces arrancar API/Web. Una migración fallida deja el stack detenido y
-no se conecta a bases de otro proyecto.
+El orden de la primera instalación es: materializar secretos; crear PostgreSQL
+vacío; bootstrap de roles y concesión inicial al `initial-migrator` de las dos
+únicas membresías `SET TRUE, INHERIT FALSE, ADMIN FALSE`; comprobar esas
+opciones; aplicar todas las migraciones del SHA; provisionar la clave privada
+de AuditLog; crear el login independiente de mantenimiento y el broker
+`NOLOGIN` con ADMIN-only sobre los dos roles propietarios; quitar las
+membresías iniciales del migrator usando el grantor bootstrap; cargar los
+catálogos; finalizar bootstrap como `NOLOGIN`; verificar runtime y, solo
+entonces, arrancar API/Web.
+
+Las actualizaciones usan el migrator distinto del perfil `operations`, sin
+dependencia de bootstrap. El login de mantenimiento concede temporalmente las
+dos membresías SET-only, el probe verifica la identidad y la imposibilidad de
+delegar ADMIN, y el migrator ejecuta Prisma. El launcher revoca las membresías
+en `finally`, comprueba `migration_memberships=none` y, si hubo interrupción, la
+siguiente ejecución detecta y recupera cualquier residual antes de migrar. Una
+migración fallida conserva su estado real; no se falsifica `_prisma_migrations`
+ni se vuelve a ejecutar bootstrap.
 
 Comprobar los healthchecks y las respuestas sin imprimir body ni cabeceras:
 
@@ -391,16 +482,29 @@ runtime. Si cambian componentes runtime, exigir espacio ARM64 suficiente, fijar
 tags por SHA, construir localmente y verificar arquitectura/digest. Validar
 primero instalación limpia, privilegios, API y Browser E2E en la base descartable.
 
-El candidato `20261209110000_grant_tax_capability_helper_to_runtime` se ha
-aplicado en una instalación limpia antes de revocar la membresía temporal del
-migrator. En una base ya finalizada, `staging_migrator` no conserva membresía en
-`saas_audit_log_function_owner`, que la migración necesita para `SET ROLE`. Por
-tanto, no ejecutar todavía esa migración sobre una demo existente con el
-bootstrap finalizado: falta un procedimiento aprobado de elevación temporal y
-revocación verificable para migraciones futuras. No reabrir `staging_bootstrap`,
-no ejecutar `up` para intentar repetir la cadena y no aplicar la migración como
-`staging_runtime`. Mantener la instancia persistente en su SHA actual hasta que
-ese paso privilegiado tenga un procedimiento aislado, reproducible y probado.
+La primera instalación tiene un ciclo separado: el bootstrap temporal concede
+al `initial-migrator` únicamente las dos membresías `SET TRUE, INHERIT FALSE,
+ADMIN FALSE` que exige la validación de migración existente. Tras aplicar las
+migraciones y provisionar AuditLog, se instala la identidad de mantenimiento,
+se retiran los grants iniciales usando el grantor bootstrap y este queda
+`NOLOGIN`. No se ejecuta el perfil de actualización durante el bootstrap.
+
+Las actualizaciones posteriores usan exclusivamente el perfil `operations`:
+antes de parar API/Web, el launcher autentica mantenimiento y recupera cualquier
+membresía residual del broker. Luego concede al migrator solo `SET TRUE,
+INHERIT FALSE, ADMIN FALSE`, comprueba que no puede delegar `ADMIN`, ejecuta
+Prisma Migrate y revoca/verifica las membresías mediante las rutinas fijas del
+broker. Una interrupción deja API/Web detenidos; el siguiente intento recupera
+residuales antes de volver a migrar. No se reabre `staging_bootstrap` ni se
+falsifica `_prisma_migrations`.
+
+La demo instalada en `5d2cf3a1bbf2430edc81f8eb9daabb77aca34441` precede a la
+identidad de mantenimiento y carece del volumen secreto y las rutinas
+requeridos. El launcher falla cerrado antes de detener API/Web o migrar. Para
+actualizar esa instancia, el propietario debe autorizar explícitamente la
+sustitución únicamente de la base/volumen de Dusema por una instalación limpia;
+el paquete nunca elimina ese volumen automáticamente ni toca recursos de
+`la-oficina-nitida`.
 
 Una vez satisfecho ese prerrequisito y aplicada la migración, reiniciar API y
 Web con `--profile demo up --no-deps` para sus servicios explícitos; nunca hacer

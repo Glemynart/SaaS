@@ -21,7 +21,37 @@ services:
     image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
     platform: linux/arm64
     labels: *vps_validation_owner_labels
+
+  migration-maintenance-provisioner:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+
+  migration-membership-grant:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+
+  migration-maintenance:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+
+  migration-membership-probe:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
   migrator:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+
+  initial-migrator:
+    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
+    platform: linux/arm64
+    labels: *vps_validation_owner_labels
+
+  initial-migration-membership-probe:
     image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
     platform: linux/arm64
     labels: *vps_validation_owner_labels
@@ -114,7 +144,7 @@ services:
     networks:
       - database
     depends_on:
-      migrator:
+      initial-migrator:
         condition: service_completed_successfully
       catalog-seed:
         condition: service_completed_successfully
@@ -185,6 +215,10 @@ volumes:
       com.dusema.owner: dusema-dev-clean-validation
       com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
   database_bootstrap_secrets:
+    labels:
+      com.dusema.owner: dusema-dev-clean-validation
+      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+  database_maintenance_secrets:
     labels:
       com.dusema.owner: dusema-dev-clean-validation
       com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}

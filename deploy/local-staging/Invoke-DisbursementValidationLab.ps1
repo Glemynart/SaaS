@@ -1,31 +1,52 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('initialize', 'verify', 'run-e2e')]
-  [string]$Operation
+  [ValidateSet('initialize', 'resume-validation', 'verify', 'run-maintenance-cycle', 'run-e2e')]
+  [string]$Operation,
+
+  [Parameter(Position = 1)]
+  [ValidatePattern('^[a-f0-9]{8}$')]
+  [string]$LabId = '73860bce',
+
+  [Parameter()]
+  [ValidateRange(0, 255)]
+  [int]$SubnetSecondOctet = 252,
+
+  [Parameter()]
+  [ValidatePattern('^[a-f0-9]{40}$')]
+  [string]$InitialMigrationBaselineSha
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'network-membership-guard.ps1')
 
-$project = 'dusema-goal02-disb-73860bce-v1'
-$apiImage = 'dusema-goal02-disb-73860bce-api:local-v1'
-$webImage = 'dusema-goal02-disb-73860bce-web:local-v1'
-$e2eImage = 'dusema-goal02-disb-73860bce-e2e:local-v1'
+$project = "dusema-goal02-disb-$LabId-v1"
+$apiImage = "dusema-goal02-disb-$LabId-api:local-v1"
+$webImage = "dusema-goal02-disb-$LabId-web:local-v1"
+$e2eImage = "dusema-goal02-disb-$LabId-e2e:local-v1"
 $composeFile = Join-Path $PSScriptRoot 'compose.yaml'
 $validationComposeFile = Join-Path $PSScriptRoot 'compose.disbursement-validation.yaml'
 $composeFiles = @($composeFile, $validationComposeFile)
+$upgradeValidationComposeFile = Join-Path $PSScriptRoot 'compose.upgrade-validation.yaml'
+$migrationBaselineDirectory = $null
+if ($InitialMigrationBaselineSha) {
+  $composeFiles += $upgradeValidationComposeFile
+  $migrationBaselineDirectory = Join-Path (
+    [Environment]::GetFolderPath('LocalApplicationData')
+  ) "Dusema\Goal02MigrationBaselines\$InitialMigrationBaselineSha\apps\api\prisma\migrations"
+}
 $expectedOwnerPath = [IO.Path]::GetFullPath($PSScriptRoot)
 $resourceOwnerLabel = 'com.dusema.staging.owner-path'
-$secretRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Dusema\Goal02DisbursementValidation\secrets'
+$secretRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Dusema\Goal02DisbursementValidation\$LabId\secrets"
 $secretFileNames = @(
   'db-bootstrap-password', 'db-migrator-password', 'db-runtime-password',
-  'jwt-secret', 'audit-signing-key', 'smtp-user', 'smtp-password'
+  'db-maintenance-password', 'db-e2e-fixture-password', 'jwt-secret',
+  'audit-signing-key', 'smtp-user', 'smtp-password'
 )
 $networks = [ordered]@{
-  frontend = '10.252.240.0/24'
-  database = '10.252.241.0/24'
-  mail = '10.252.242.0/24'
+  frontend = "10.$SubnetSecondOctet.240.0/24"
+  database = "10.$SubnetSecondOctet.241.0/24"
+  mail = "10.$SubnetSecondOctet.242.0/24"
 }
 $volumeNames = [ordered]@{
   postgres_data = 'postgres-data'
@@ -33,6 +54,9 @@ $volumeNames = [ordered]@{
   migrator_secrets = 'migrator-secrets'
   postgres_secrets = 'postgres-secrets'
   database_bootstrap_secrets = 'db-bootstrap-secrets'
+  database_maintenance_secrets = 'db-maintenance-secrets'
+  e2e_fixture_secrets = 'e2e-fixture-secrets'
+  e2e_fixture_provisioner_secrets = 'e2e-fixture-provisioner-secrets'
   audit_provisioner_secrets = 'audit-provisioner-secrets'
   postgres_integration_secrets = 'postgres-integration-secrets'
   uploads = 'uploads'
@@ -41,7 +65,10 @@ $expectedServiceNetworks = @{
   'secret-materializer' = @()
   postgres = @("$project-database")
   'database-role-bootstrap' = @("$project-database")
-  migrator = @("$project-database")
+  'initial-migrator' = @("$project-database")
+  'initial-migration-membership-probe' = @("$project-database")
+  'migration-maintenance-provisioner' = @("$project-database")
+  'e2e-fixture-role-provisioner' = @("$project-database")
   'catalog-seed' = @("$project-database")
   'mail-sink' = @("$project-mail")
   api = @("$project-database", "$project-frontend", "$project-mail")
@@ -54,13 +81,17 @@ $expectedServiceNetworks = @{
   'postgres-disbursement-integration' = @("$project-database")
 }
 $expectedServices = @(
-  'secret-materializer', 'postgres', 'database-role-bootstrap', 'migrator',
+  'secret-materializer', 'postgres', 'database-role-bootstrap', 'initial-migrator',
+  'initial-migration-membership-probe', 'migration-maintenance-provisioner',
+  'e2e-fixture-role-provisioner',
   'catalog-seed', 'mail-sink', 'api', 'web', 'audit-key-provisioner',
   'finalize-database-bootstrap', 'revoke-migrator-function-owner',
   'postgres-rls-integration', 'postgres-disbursement-integration'
 )
 $apiServices = @(
-  'secret-materializer', 'database-role-bootstrap', 'migrator', 'catalog-seed',
+  'secret-materializer', 'database-role-bootstrap', 'initial-migrator',
+  'initial-migration-membership-probe', 'catalog-seed', 'migration-maintenance-provisioner',
+  'e2e-fixture-role-provisioner',
   'api', 'audit-key-provisioner', 'finalize-database-bootstrap',
   'revoke-migrator-function-owner'
 )
@@ -99,10 +130,29 @@ function Invoke-Compose {
 
   Push-Location $PSScriptRoot
   try {
-    & docker compose --project-name $project -f $composeFile -f $validationComposeFile @ComposeArguments
+    $arguments = @('--project-name', $project)
+    foreach ($file in $composeFiles) { $arguments += @('-f', $file) }
+    $arguments += $ComposeArguments
+    & docker compose @arguments
     if ($LASTEXITCODE -ne 0) {
       throw 'The isolated disbursement validation Compose operation failed.'
     }
+  }
+  finally {
+    Pop-Location
+  }
+}
+
+function Invoke-ComposeExpectedFailure {
+  param([Parameter(Mandatory = $true)][string[]]$ComposeArguments)
+
+  Push-Location $PSScriptRoot
+  try {
+    $arguments = @('--project-name', $project)
+    foreach ($file in $composeFiles) { $arguments += @('-f', $file) }
+    $arguments += $ComposeArguments
+    $null = & docker compose @arguments 2>&1
+    return $LASTEXITCODE
   }
   finally {
     Pop-Location
@@ -131,6 +181,110 @@ function Set-ComposeEnvironment {
   $env:DUSEMA_DISBURSEMENT_API_IMAGE = $apiImage
   $env:DUSEMA_DISBURSEMENT_WEB_IMAGE = $webImage
   $env:DUSEMA_DISBURSEMENT_E2E_IMAGE = $e2eImage
+  if ($migrationBaselineDirectory) {
+    $env:DUSEMA_INITIAL_MIGRATIONS_DIR = $migrationBaselineDirectory
+  }
+  else {
+    Remove-Item Env:DUSEMA_INITIAL_MIGRATIONS_DIR -ErrorAction SilentlyContinue
+  }
+}
+
+function Ensure-MigrationBaselineSnapshot {
+  if (-not $InitialMigrationBaselineSha) { return }
+
+  $repositoryRoot = & git -C $PSScriptRoot rev-parse --show-toplevel 2>$null
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($repositoryRoot -join ''))) {
+    throw 'The migration baseline repository could not be verified.'
+  }
+  $repositoryRoot = [string]($repositoryRoot -join '')
+  $targetMigration = 'apps/api/prisma/migrations/20261209110000_grant_tax_capability_helper_to_runtime'
+  $targetMigrationFile = "$targetMigration/migration.sql"
+  $migrationCommit = & git -C $repositoryRoot log -1 --format=%H $InitialMigrationBaselineSha..HEAD -- $targetMigrationFile 2>$null
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($migrationCommit -join ''))) {
+    $migrationCommit = & git -C $repositoryRoot log -1 --format=%H HEAD -- $targetMigrationFile 2>$null
+  }
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($migrationCommit -join ''))) {
+    throw 'The blocked migration commit could not be identified from the checked-out source.'
+  }
+  $expectedParent = & git -C $repositoryRoot rev-parse "$(([string]($migrationCommit -join '')).Trim())^" 2>$null
+  if ($LASTEXITCODE -ne 0 -or ($expectedParent -join '').Trim() -ne $InitialMigrationBaselineSha) {
+    throw 'The migration baseline must be the immediate parent of the exact blocked migration commit.'
+  }
+  $targetSpec = "${InitialMigrationBaselineSha}:$targetMigration"
+  & git -C $repositoryRoot cat-file -e $targetSpec 2>$null
+  if ($LASTEXITCODE -eq 0) {
+    throw 'The selected migration baseline already contains the migration under test.'
+  }
+
+  $baselineRoot = Join-Path (
+    [Environment]::GetFolderPath('LocalApplicationData')
+  ) "Dusema\Goal02MigrationBaselines\$InitialMigrationBaselineSha"
+  $archiveFile = Join-Path $baselineRoot 'migrations.tar'
+  $migrationRelativePath = 'apps/api/prisma/migrations'
+  if (-not (Test-Path -LiteralPath $baselineRoot)) {
+    New-Item -ItemType Directory -Path $baselineRoot -Force | Out-Null
+    & git -C $repositoryRoot archive --format=tar "--output=$archiveFile" `
+      $InitialMigrationBaselineSha $migrationRelativePath
+    if ($LASTEXITCODE -ne 0) {
+      throw 'The exact historical migration directory could not be archived.'
+    }
+    if (-not (Test-Path -LiteralPath $archiveFile -PathType Leaf)) {
+      throw 'The historical migration archive was not created.'
+    }
+    & tar.exe -xf $archiveFile -C $baselineRoot
+    if ($LASTEXITCODE -ne 0) {
+      throw 'The historical migration archive could not be extracted.'
+    }
+  }
+
+  $rootItem = Get-Item -LiteralPath $baselineRoot -Force -ErrorAction Stop
+  if (-not $rootItem.PSIsContainer -or
+      ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'The migration baseline directory is not a regular directory.'
+  }
+  $gitPaths = @(& git -C $repositoryRoot ls-tree -r --name-only `
+      $InitialMigrationBaselineSha -- $migrationRelativePath)
+  if ($LASTEXITCODE -ne 0 -or $gitPaths.Count -eq 0) {
+    throw 'The historical migration file list could not be verified.'
+  }
+  foreach ($gitPath in $gitPaths) {
+    $relative = ([string]$gitPath).Replace('/', [IO.Path]::DirectorySeparatorChar)
+    $filePath = Join-Path $baselineRoot $relative
+    $file = Get-Item -LiteralPath $filePath -Force -ErrorAction Stop
+    if ($file.PSIsContainer -or
+        ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'The migration baseline contains a non-regular file.'
+    }
+    $expectedBlob = & git -C $repositoryRoot rev-parse "${InitialMigrationBaselineSha}:$gitPath"
+    if ($LASTEXITCODE -ne 0) { throw 'A migration baseline object could not be verified.' }
+    $actualBlob = & git -C $repositoryRoot hash-object -- $filePath
+    if ($LASTEXITCODE -ne 0 -or ($actualBlob -join '').Trim() -ne ($expectedBlob -join '').Trim()) {
+      throw 'The extracted migration baseline differs from its exact Git objects.'
+    }
+  }
+
+  $expectedRelativePaths = @(
+    $gitPaths | ForEach-Object {
+      ([string]$_).Substring($migrationRelativePath.Length + 1).Replace('/', [IO.Path]::DirectorySeparatorChar)
+    } | Sort-Object
+  )
+  $actualRelativePaths = @(
+    Get-ChildItem -LiteralPath $migrationBaselineDirectory -File -Recurse -Force -ErrorAction Stop |
+      ForEach-Object {
+        if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+          throw 'The historical migration snapshot contains a reparse point.'
+        }
+        $_.FullName.Substring($migrationBaselineDirectory.Length + 1)
+      } | Sort-Object
+  )
+  if (Compare-Object -ReferenceObject $expectedRelativePaths -DifferenceObject $actualRelativePaths) {
+    throw 'The historical migration snapshot has missing or unexpected files.'
+  }
+
+  if (Test-Path -LiteralPath (Join-Path $migrationBaselineDirectory '20261209110000_grant_tax_capability_helper_to_runtime')) {
+    throw 'The selected migration baseline unexpectedly contains the migration under test.'
+  }
+  Write-Output ("PASS: the initial migration set is an exact Git snapshot from {0}; the current migration remains pending for the maintenance upgrade." -f $InitialMigrationBaselineSha)
 }
 
 function Assert-SyntheticSecretsDirectory {
@@ -232,7 +386,7 @@ function Resolve-ExistingSecretsDirectory {
   if ($secretMounts.Count -ne $secretFileNames.Count -or
       $sourceDirectories.Count -ne 1 -or
       (Compare-Object -ReferenceObject $expectedNames -DifferenceObject $sourceNames)) {
-    throw 'Secret source metadata does not identify exactly the seven isolated input files.'
+    throw 'Secret source metadata does not identify exactly the nine isolated input files.'
   }
   return Assert-SyntheticSecretsDirectory -Path $sourceDirectories[0]
 }
@@ -292,6 +446,20 @@ function Assert-SubnetsAvailable {
       }
     }
   }
+
+  $hostRoutes = @(Get-NetRoute -AddressFamily IPv4 -ErrorAction Stop)
+  foreach ($route in $hostRoutes) {
+    $routeCidr = [string]$route.DestinationPrefix
+    if ($routeCidr -notmatch '/(\d+)$' -or [int]$Matches[1] -eq 0) { continue }
+    $routeRange = Get-CidrRange -Cidr $routeCidr
+    foreach ($candidateSubnet in $networks.Values) {
+      $candidateRange = Get-CidrRange -Cidr $candidateSubnet
+      if ($candidateRange.Start -le $routeRange.End -and
+          $routeRange.Start -le $candidateRange.End) {
+        throw 'An isolated validation subnet overlaps a host route; no resources were created.'
+      }
+    }
+  }
 }
 
 function Assert-NoExistingResources {
@@ -301,6 +469,14 @@ function Assert-NoExistingResources {
   $ownedVolumes = @(& docker volume ls -q --filter "label=com.docker.compose.project=$project" 2>$null)
   if ($ownedContainers.Count -gt 0 -or $ownedNetworks.Count -gt 0 -or $ownedVolumes.Count -gt 0) {
     throw 'The new validation project identity already has resources; initialization is refused.'
+  }
+  $containerServices = @($expectedServiceNetworks.Keys) + @('e2e') | Select-Object -Unique
+  foreach ($service in $containerServices) {
+    $containerName = "$project-$service-1"
+    $exists = & docker container inspect $containerName --format '{{.Id}}' 2>$null
+    if ($LASTEXITCODE -eq 0 -and $exists) {
+      throw 'A new validation container name is already occupied outside the project label; no resources were created.'
+    }
   }
   foreach ($networkName in @("$project-frontend", "$project-database", "$project-mail")) {
     $exists = & docker network inspect $networkName --format '{{.Name}}' 2>$null
@@ -321,7 +497,10 @@ function Assert-NoExistingResources {
 function Get-ComposeConfig {
   Push-Location $PSScriptRoot
   try {
-    $lines = & docker compose --project-name $project -f $composeFile -f $validationComposeFile --profile e2e config --format json 2>$null
+    $arguments = @('--project-name', $project)
+    foreach ($file in $composeFiles) { $arguments += @('-f', $file) }
+    $arguments += @('--profile', 'initialize', '--profile', 'validation', '--profile', 'e2e', 'config', '--format', 'json')
+    $lines = & docker compose @arguments 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'The isolated validation Compose configuration did not validate.' }
     return (($lines -join "`n") | ConvertFrom-Json)
   }
@@ -358,6 +537,27 @@ function Assert-ComposeConfig {
     if ($configured.name -ne "$project-$($volumeNames[$volume])" -or
         $labelOwner -ne $expectedOwnerPath -or $configured.external -eq $true) {
       throw "Validation volume $volume does not have a unique owned identity."
+    }
+  }
+
+  if ($migrationBaselineDirectory) {
+    $baselineMounts = @($config.services.'initial-migrator'.volumes | Where-Object {
+        $_.target -eq '/app/apps/api/prisma/migrations'
+      })
+    if ($baselineMounts.Count -ne 1 -or
+        $baselineMounts[0].read_only -ne $true -or
+        -not [string]::Equals(
+          [IO.Path]::GetFullPath($baselineMounts[0].source),
+          [IO.Path]::GetFullPath($migrationBaselineDirectory),
+          [StringComparison]::OrdinalIgnoreCase
+        )) {
+      throw 'The initial migrator must mount only the verified historical migrations read-only.'
+    }
+    $persistenceMounts = @($config.services.api.volumes | Where-Object {
+        $_.target -eq '/opt/verify-staging-persistence.cjs'
+      })
+    if ($persistenceMounts.Count -ne 1 -or $persistenceMounts[0].read_only -ne $true) {
+      throw 'The disposable API persistence verifier is not mounted read-only.'
     }
   }
 
@@ -410,7 +610,7 @@ function Assert-ComposeConfig {
   }
 
   $configuredSecrets = @($config.secrets.PSObject.Properties.Name | Sort-Object)
-  if (Compare-Object -ReferenceObject @('audit_signing_key', 'db_bootstrap_password', 'db_migrator_password', 'db_runtime_password', 'jwt_secret', 'smtp_password', 'smtp_user') -DifferenceObject $configuredSecrets) {
+  if (Compare-Object -ReferenceObject @('audit_signing_key', 'db_bootstrap_password', 'db_e2e_fixture_password', 'db_maintenance_password', 'db_migrator_password', 'db_runtime_password', 'jwt_secret', 'smtp_password', 'smtp_user') -DifferenceObject $configuredSecrets) {
     throw 'Validation Compose declares an unexpected secret source set.'
   }
   foreach ($secret in $config.secrets.PSObject.Properties) {
@@ -419,6 +619,37 @@ function Assert-ComposeConfig {
     if (-not $secretPath.StartsWith($secretRootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
       throw 'Validation secret source is outside the newly initialized local secret directory.'
     }
+  }
+
+  $fixtureUrlFile = [string]$config.services.e2e.environment.H2_FIXTURE_DATABASE_URL_FILE
+  $fixtureMounts = @($config.services.e2e.volumes | Where-Object {
+      $_.source -eq 'e2e_fixture_secrets' -and $_.target -eq '/run/e2e-fixture' -and $_.read_only
+    })
+  $fixtureProvisionerMounts = @($config.services.'e2e-fixture-role-provisioner'.volumes | Where-Object {
+      $_.source -eq 'e2e_fixture_provisioner_secrets' -and $_.target -eq '/run/secrets' -and $_.read_only
+    })
+  $e2eAdminMounts = @($config.services.e2e.volumes | Where-Object {
+      $_.source -eq 'e2e_fixture_provisioner_secrets'
+    })
+  $provisionerOtherSecretMounts = @($config.services.'e2e-fixture-role-provisioner'.volumes | Where-Object {
+      $_.source -in @('api_secrets', 'migrator_secrets', 'database_maintenance_secrets', 'e2e_fixture_secrets')
+    })
+  $apiFixtureMounts = @($config.services.api.volumes | Where-Object {
+      $_.source -in @('e2e_fixture_secrets', 'e2e_fixture_provisioner_secrets')
+    })
+  if ($fixtureUrlFile -ne '/run/e2e-fixture/database-url' -or
+      $fixtureMounts.Count -ne 1 -or
+      $fixtureProvisionerMounts.Count -ne 1 -or
+      $e2eAdminMounts.Count -ne 0 -or
+      $provisionerOtherSecretMounts.Count -ne 0 -or
+      $apiFixtureMounts.Count -ne 0 -or
+      $null -ne $config.services.api.environment.H2_FIXTURE_DATABASE_URL -or
+      $null -ne $config.services.e2e.environment.H2_FIXTURE_DATABASE_URL -or
+      $config.services.'e2e-fixture-role-provisioner'.environment.STAGING_DB_BOOTSTRAP_PASSWORD_FILE -ne '/run/secrets/db-bootstrap-password' -or
+      $config.services.'e2e-fixture-role-provisioner'.environment.STAGING_DB_E2E_FIXTURE_PASSWORD_FILE -ne '/run/secrets/db-e2e-fixture-password' -or
+      'e2e' -notin @($config.services.'e2e-fixture-role-provisioner'.profiles) -or
+      $config.services.'secret-materializer'.environment.STAGING_E2E_FIXTURE_ENABLED -ne 'true') {
+    throw 'The synthetic fixture identity is not isolated to the disposable E2E project.'
   }
 }
 
@@ -475,7 +706,6 @@ function Assert-ContainerIdentity {
 
 function Assert-ExistingLab {
   param(
-    [switch]$AllowFailedBootstrapRerunAfterFinalization,
     [switch]$AllowCreatedWebTlsBeforeStart
   )
 
@@ -524,7 +754,6 @@ function Assert-ExistingLab {
   }
   $containers = @($containerIds | ForEach-Object { Get-ContainerSnapshot -Name ([string]$_) })
   $servicesFound = @()
-  $bootstrapRerunFailed = $false
   foreach ($container in $containers) {
     Assert-ContainerIdentity -Container $container
     $service = [string]$container.Labels.'com.docker.compose.service'
@@ -544,11 +773,6 @@ function Assert-ExistingLab {
         throw 'The isolated E2E TLS proxy is not healthy.'
       }
     }
-    elseif ($service -eq 'database-role-bootstrap' -and
-        $AllowFailedBootstrapRerunAfterFinalization -and
-        $container.Status -eq 'exited' -and $container.ExitCode -eq 1) {
-      $bootstrapRerunFailed = $true
-    }
     elseif ($service -ne 'secret-materializer' -and
         ($container.Status -ne 'exited' -or $container.ExitCode -ne 0)) {
       throw "Validation prerequisite $service did not exit successfully."
@@ -560,16 +784,6 @@ function Assert-ExistingLab {
   if (@($servicesFound | Where-Object { $_ -notin $expectedServiceNetworks.Keys }).Count -gt 0) {
     throw 'The validation project contains an unrecognized service container.'
   }
-  if ($bootstrapRerunFailed) {
-    foreach ($service in @('finalize-database-bootstrap', 'postgres-rls-integration', 'postgres-disbursement-integration')) {
-      $completed = $containers | Where-Object { $_.Labels.'com.docker.compose.service' -eq $service } | Select-Object -First 1
-      if ($null -eq $completed -or $completed.Status -ne 'exited' -or $completed.ExitCode -ne 0) {
-        throw 'The post-finalization bootstrap retry failed without successful migration finalization and integration suites.'
-      }
-    }
-    Write-Warning 'Known harness incident: an earlier redundant Compose startup retried the one-shot database bootstrap after finalization and exited 1. The finalizer and both PostgreSQL suites are independently recorded as successful; this retry is not counted as a pass.'
-  }
-
   foreach ($network in $networkObjects) {
     $name = [string]$network.Name
     $logicalName = $name.Substring($project.Length + 1)
@@ -603,6 +817,95 @@ function Assert-ExistingLab {
   if ($LASTEXITCODE -ne 0) { throw 'The authenticated API runtime-role check failed.' }
 }
 
+function Assert-ResumableLab {
+  $expectedPartialServices = @(
+    'secret-materializer', 'postgres', 'mail-sink', 'database-role-bootstrap',
+    'initial-migrator', 'initial-migration-membership-probe', 'audit-key-provisioner',
+    'migration-maintenance-provisioner', 'revoke-migrator-function-owner',
+    'postgres-rls-integration'
+  )
+  $containerIds = @(Invoke-DockerLines -DockerArguments @(
+      'container', 'ls', '-aq', '--filter', "label=com.docker.compose.project=$project"
+    ))
+  $containers = @($containerIds | ForEach-Object { Get-ContainerSnapshot -Name ([string]$_) })
+  $servicesFound = @()
+  foreach ($container in $containers) {
+    Assert-ContainerIdentity -Container $container
+    $service = [string]$container.Labels.'com.docker.compose.service'
+    $servicesFound += $service
+    if ($service -in @('postgres', 'mail-sink')) {
+      if ($container.Status -ne 'running' -or $container.Health -ne 'healthy') {
+        throw "Resumable service $service is not healthy."
+      }
+    }
+    elseif ($service -eq 'postgres-rls-integration') {
+      if ($container.Status -ne 'exited' -or $container.ExitCode -ne 1) {
+        throw 'The resumable lab does not have the expected isolated RLS test failure state.'
+      }
+    }
+    elseif ($container.Status -ne 'exited' -or $container.ExitCode -ne 0) {
+      throw "Resumable prerequisite $service did not complete successfully."
+    }
+  }
+  if (Compare-Object -ReferenceObject ($expectedPartialServices | Sort-Object) -DifferenceObject ($servicesFound | Sort-Object)) {
+    throw 'The partial validation project does not match the known failed-RLS checkpoint.'
+  }
+  if ($servicesFound -contains 'api' -or $servicesFound -contains 'web') {
+    throw 'The partial validation project unexpectedly started the runtime application.'
+  }
+
+  $networkItems = @(Invoke-DockerLines -DockerArguments @(
+      'network', 'ls', '-q', '--filter', "label=com.docker.compose.project=$project"
+    ))
+  $networkObjects = @(
+    foreach ($networkId in $networkItems) {
+      @(Invoke-DockerJson -DockerArguments @('network', 'inspect', [string]$networkId))[0]
+    }
+  )
+  if ($networkObjects.Count -ne 2) { throw 'The failed validation project network set is incomplete or unexpected.' }
+  foreach ($logicalName in @('database', 'mail')) {
+    $name = "$project-$logicalName"
+    $matches = @($networkObjects | Where-Object { $_.Name -eq $name })
+    if ($matches.Count -ne 1) { throw "The resumable network $name is missing or ambiguous." }
+    $network = $matches[0]
+    if ($network.Labels.'com.docker.compose.project' -ne $project -or
+        $network.Labels.'com.docker.compose.network' -ne $logicalName -or
+        $network.Driver -ne 'bridge' -or $network.Internal -ne $true -or
+        $network.IPAM.Config[0].Subnet -ne $networks[$logicalName]) {
+      throw "The resumable network $name has unexpected identity or isolation metadata."
+    }
+    Assert-LocalStagingResourceOwner `
+      -ResourceName $name `
+      -ExpectedOwnerPath $expectedOwnerPath `
+      -ActualOwnerPath (Get-LocalStagingLabelValue -Labels $network.Labels -Name $resourceOwnerLabel)
+    if ($null -ne $network.Containers) {
+      foreach ($member in $network.Containers.PSObject.Properties) {
+        Assert-ContainerIdentity -Container (Get-ContainerSnapshot -Name $member.Name)
+      }
+    }
+  }
+
+  $volumeItems = @(Invoke-DockerLines -DockerArguments @(
+      'volume', 'ls', '-q', '--filter', "label=com.docker.compose.project=$project"
+    ))
+  if ($volumeItems.Count -ne $volumeNames.Count) {
+    throw 'The resumable validation project volume set is incomplete or unexpected.'
+  }
+  foreach ($logicalName in $volumeNames.Keys) {
+    $name = "$project-$($volumeNames[$logicalName])"
+    $volume = @(Invoke-DockerJson -DockerArguments @('volume', 'inspect', $name))[0]
+    if ($volume.Name -ne $name -or
+        $volume.Labels.'com.docker.compose.project' -ne $project -or
+        $volume.Labels.'com.docker.compose.volume' -ne $logicalName) {
+      throw "The resumable volume $name has unexpected identity."
+    }
+    Assert-LocalStagingResourceOwner `
+      -ResourceName $name `
+      -ExpectedOwnerPath $expectedOwnerPath `
+      -ActualOwnerPath (Get-LocalStagingLabelValue -Labels $volume.Labels -Name $resourceOwnerLabel)
+  }
+}
+
 function Set-NewSecrets {
   if (Test-Path -LiteralPath $secretRoot) {
     $root = Get-Item -LiteralPath $secretRoot -Force -ErrorAction Stop
@@ -620,7 +923,7 @@ function Set-NewSecrets {
     }
   }
   $initializer = Join-Path $PSScriptRoot 'initialize-local-secrets.ps1'
-  $createdPath = & $initializer -BaseDirectory $secretRoot
+  $createdPath = & $initializer -BaseDirectory $secretRoot -IncludeE2eFixture
   if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($createdPath -join ''))) {
     throw 'Synthetic validation credentials could not be initialized.'
   }
@@ -655,7 +958,7 @@ function Assert-DockerEngine {
 function Wait-ForContainerHealthy {
   param(
     [Parameter(Mandatory = $true)][string]$Name,
-    [ValidateRange(1, 120)][int]$TimeoutSeconds = 60
+    [ValidateRange(1, 300)][int]$TimeoutSeconds = 60
   )
 
   $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -663,31 +966,240 @@ function Wait-ForContainerHealthy {
     $container = Get-ContainerSnapshot -Name $Name
     if ($container.Status -eq 'running' -and $container.Health -eq 'healthy') { return }
     if ($container.Status -eq 'exited' -or $container.Status -eq 'dead') {
-      throw 'The isolated E2E TLS proxy exited before becoming healthy.'
+      throw "Isolated service $Name exited before becoming healthy."
     }
     Start-Sleep -Seconds 2
   } while ([DateTime]::UtcNow -lt $deadline)
-  throw 'The isolated E2E TLS proxy did not become healthy within the bounded startup window.'
+  throw "Isolated service $Name did not become healthy within the bounded startup window."
+}
+
+function Wait-ForContainerExitedSuccessfully {
+  param(
+    [Parameter(Mandatory = $true)][string]$Name,
+    [ValidateRange(1, 120)][int]$TimeoutSeconds = 90
+  )
+
+  $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+  do {
+    $container = Get-ContainerSnapshot -Name $Name
+    if ($container.Status -eq 'exited') {
+      if ($container.ExitCode -ne 0) { throw "One-shot service $Name did not complete successfully." }
+      return
+    }
+    if ($container.Status -in @('dead', 'removing')) {
+      throw "One-shot service $Name entered an invalid terminal state."
+    }
+    Start-Sleep -Seconds 2
+  } while ([DateTime]::UtcNow -lt $deadline)
+  throw "One-shot service $Name did not finish within the bounded startup window."
+}
+
+function Invoke-InitializeOneShot {
+  param(
+    [Parameter(Mandatory = $true)][string]$Service,
+    [string[]]$Profiles = @('initialize', 'validation'),
+    [switch]$ForceRecreate
+  )
+
+  $arguments = @()
+  foreach ($profile in $Profiles) { $arguments += @('--profile', $profile) }
+  $arguments += 'up'
+  if ($ForceRecreate) { $arguments += '--force-recreate' }
+  $arguments += @('--no-deps', '--no-build', '--exit-code-from', $Service, $Service)
+  Invoke-Compose -ComposeArguments $arguments
+  Wait-ForContainerExitedSuccessfully -Name "$project-$Service-1"
+}
+
+function Invoke-MaintenanceAction {
+  param(
+    [Parameter(Mandatory = $true)][ValidateSet('status', 'grant', 'revoke')][string]$Action,
+    [ValidateSet('migration-maintenance', 'migration-membership-grant')][string]$Service = 'migration-maintenance',
+    [Parameter(Mandatory = $true)][ValidateSet('migration_memberships=none', 'migration_memberships=expected-set-only')][string]$ExpectedOutput
+  )
+
+  $profiles = @('--profile', 'operations')
+  $arguments = @($profiles + @('run', '--no-deps', '--rm', $Service, $Action))
+  $output = @(Invoke-Compose -ComposeArguments $arguments | ForEach-Object { [string]$_ })
+  if (($output -join "`n").Trim() -notmatch "(?m)^$([regex]::Escape($ExpectedOutput))$") {
+    throw "Migration-maintenance action $Action did not satisfy its output contract."
+  }
+}
+
+function Invoke-DisposableMigration {
+  Invoke-Compose -ComposeArguments @(
+    '--profile', 'operations', 'run', '--no-deps', '--rm', 'migrator'
+  )
+}
+
+function Invoke-DisposableMigrationWithRecovery {
+  Assert-NoTemporaryMemberships
+  Invoke-MaintenanceAction -Action grant -ExpectedOutput 'migration_memberships=expected-set-only'
+  try {
+    Assert-TemporaryMembershipsPresent
+    Invoke-DisposableMigration
+    Assert-TemporaryMembershipsPresent
+  }
+  finally {
+    try {
+      Invoke-MaintenanceAction -Action revoke -ExpectedOutput 'migration_memberships=none'
+      Assert-NoTemporaryMemberships
+    }
+    catch {
+      throw 'The migration lifecycle could not prove membership revocation; run the authorized maintenance recovery before any further migration.'
+    }
+  }
+}
+
+function Assert-NoTemporaryMemberships {
+  Invoke-MaintenanceAction -Action status -ExpectedOutput 'migration_memberships=none'
+}
+
+function Assert-TemporaryMembershipsPresent {
+  Invoke-MaintenanceAction -Action status -ExpectedOutput 'migration_memberships=expected-set-only'
+}
+
+function Invoke-StartExactPostgres {
+  $name = "$project-postgres-1"
+  $snapshot = Get-ContainerSnapshot -Name $name
+  Assert-ContainerIdentity -Container $snapshot
+  if ($snapshot.Status -ne 'running') {
+    & docker start $name 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The exact disposable PostgreSQL container could not be restarted.' }
+  }
+  Wait-ForContainerHealthy -Name $name -TimeoutSeconds 120
+}
+
+function Invoke-ValidateMaintenanceRecovery {
+  $postgresName = "$project-postgres-1"
+  $membershipMayExist = $false
+  $postgresMayBeStopped = $false
+  try {
+    Assert-NoTemporaryMemberships
+    $membershipMayExist = $true
+    Invoke-MaintenanceAction -Action grant -ExpectedOutput 'migration_memberships=expected-set-only'
+    Assert-TemporaryMembershipsPresent
+
+    $postgres = Get-ContainerSnapshot -Name $postgresName
+    Assert-ContainerIdentity -Container $postgres
+    $postgresMayBeStopped = $true
+    & docker stop --time 10 $postgresName 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The exact disposable PostgreSQL container could not be stopped for the failure test.' }
+
+    $migrationExitCode = Invoke-ComposeExpectedFailure -ComposeArguments @(
+      '--profile', 'operations', 'run', '--no-deps', '--rm', 'migrator'
+    )
+    if ($migrationExitCode -eq 0) {
+      throw 'The migrator unexpectedly succeeded while the disposable database was stopped.'
+    }
+
+    Invoke-StartExactPostgres
+    $postgresMayBeStopped = $false
+    Assert-TemporaryMembershipsPresent
+  }
+  finally {
+    try {
+      if ($postgresMayBeStopped) { Invoke-StartExactPostgres }
+      if ($membershipMayExist) {
+        Invoke-MaintenanceAction -Action revoke -ExpectedOutput 'migration_memberships=none'
+        Assert-NoTemporaryMemberships
+      }
+    }
+    catch {
+      throw 'The interruption test left database or membership recovery incomplete; use the authorized maintenance recovery before continuing.'
+    }
+  }
+
+  Assert-NoTemporaryMemberships
+  Write-Output 'PASS: an interrupted migration was detected; maintenance recovered and revoked its residual SET-only memberships.'
 }
 
 Assert-DockerEngine
 
 if ($Operation -eq 'initialize') {
+  if (-not $InitialMigrationBaselineSha) {
+    throw 'Initialization requires the verified migration-parent SHA so the blocked migration can be tested as an actual upgrade.'
+  }
+  Ensure-MigrationBaselineSnapshot
   Assert-NoExistingResources
   $secretsDirectory = Set-NewSecrets
   Set-ComposeEnvironment -SecretsDirectory $secretsDirectory
   Assert-ComposeConfig
-  Invoke-Compose -ComposeArguments @('up', '--build', '--detach')
+  Invoke-Compose -ComposeArguments @(
+    '--profile', 'initialize', '--profile', 'validation', '--profile', 'e2e',
+    'build', '--pull=false', 'api', 'web', 'e2e'
+  )
+  Invoke-InitializeOneShot -Service 'secret-materializer'
+  Invoke-Compose -ComposeArguments @('--profile', 'validation', 'up', '--no-build', '--detach', 'postgres', 'mail-sink')
+  Wait-ForContainerHealthy -Name "$project-postgres-1" -TimeoutSeconds 120
+  Wait-ForContainerHealthy -Name "$project-mail-sink-1" -TimeoutSeconds 60
+
+  Invoke-InitializeOneShot -Service 'database-role-bootstrap'
+  Invoke-InitializeOneShot -Service 'initial-migrator'
+  Invoke-InitializeOneShot -Service 'initial-migration-membership-probe'
+  Invoke-InitializeOneShot -Service 'audit-key-provisioner'
+  Invoke-InitializeOneShot -Service 'migration-maintenance-provisioner'
+  Invoke-InitializeOneShot -Service 'revoke-migrator-function-owner'
+  Assert-NoTemporaryMemberships
+
+  Invoke-DisposableMigrationWithRecovery
+  Invoke-InitializeOneShot -Service 'postgres-rls-integration' -Profiles @('initialize', 'validation', 'e2e')
+  Invoke-InitializeOneShot -Service 'postgres-disbursement-integration' -Profiles @('initialize', 'validation', 'e2e')
+  Invoke-InitializeOneShot -Service 'catalog-seed' -Profiles @('initialize', 'validation', 'e2e')
+  Invoke-InitializeOneShot -Service 'e2e-fixture-role-provisioner' -Profiles @('initialize', 'validation', 'e2e')
+  Invoke-InitializeOneShot -Service 'finalize-database-bootstrap' -Profiles @('initialize', 'validation', 'e2e')
+  Invoke-Compose -ComposeArguments @(
+    '--profile', 'initialize', '--profile', 'validation', 'up',
+    '--no-deps', '--no-build', '--pull', 'never', '--detach', 'api', 'web'
+  )
+  Wait-ForContainerHealthy -Name "$project-api-1" -TimeoutSeconds 180
   Assert-ExistingLab
-  Write-Output 'PASS: new isolated disposable PostgreSQL lab initialized; RLS and disbursement PostgreSQL suites passed; runtime identity verified.'
+  & docker exec "$project-api-1" node /opt/verify-staging-persistence.cjs
+  if ($LASTEXITCODE -ne 0) { throw 'The seeded catalog did not persist after initial installation.' }
+  Assert-ExistingLab
+  Write-Output ("PASS: clean installation from {0}, temporary-membership migration upgrade, revocation, RLS/disbursement PostgreSQL suites, and runtime identity verified." -f $InitialMigrationBaselineSha)
   return
 }
 
 $secretsDirectory = Resolve-ExistingSecretsDirectory
 Set-ComposeEnvironment -SecretsDirectory $secretsDirectory
 Assert-ComposeConfig
+
+if ($Operation -eq 'resume-validation') {
+  Assert-ResumableLab
+  try {
+    Assert-NoTemporaryMemberships
+  }
+  catch {
+    Invoke-MaintenanceAction -Action revoke -ExpectedOutput 'migration_memberships=none'
+    Assert-NoTemporaryMemberships
+  }
+  Invoke-Compose -ComposeArguments @(
+    '--profile', 'operations', 'run', '--no-deps', '--rm', 'migrator'
+  )
+  Assert-NoTemporaryMemberships
+  Invoke-Compose -ComposeArguments @(
+    '--profile', 'initialize', '--profile', 'validation', '--profile', 'e2e',
+    'build', '--pull=false', 'e2e'
+  )
+  Invoke-InitializeOneShot -Service 'postgres-rls-integration' `
+    -Profiles @('initialize', 'validation', 'e2e') -ForceRecreate
+  Invoke-InitializeOneShot -Service 'postgres-disbursement-integration' `
+    -Profiles @('initialize', 'validation', 'e2e')
+  Invoke-InitializeOneShot -Service 'catalog-seed' -Profiles @('initialize', 'validation', 'e2e')
+  Invoke-InitializeOneShot -Service 'finalize-database-bootstrap' -Profiles @('initialize', 'validation', 'e2e')
+  Invoke-Compose -ComposeArguments @(
+    '--profile', 'initialize', '--profile', 'validation', 'up',
+    '--no-deps', '--no-build', '--pull', 'never', '--detach', 'api', 'web'
+  )
+  Wait-ForContainerHealthy -Name "$project-api-1" -TimeoutSeconds 180
+  Assert-ExistingLab
+  & docker exec "$project-api-1" node /opt/verify-staging-persistence.cjs
+  if ($LASTEXITCODE -ne 0) { throw 'The synthetic catalog did not persist after lab recovery.' }
+  Write-Output 'PASS: the verified failed-RLS checkpoint resumed without resetting PostgreSQL or bootstrap; remaining suites and runtime startup completed.'
+  return
+}
+
 Assert-ExistingLab `
-  -AllowFailedBootstrapRerunAfterFinalization:($Operation -in @('verify', 'run-e2e')) `
   -AllowCreatedWebTlsBeforeStart:($Operation -eq 'run-e2e')
 
 if ($Operation -eq 'verify') {
@@ -695,14 +1207,28 @@ if ($Operation -eq 'verify') {
   return
 }
 
+if ($Operation -eq 'run-maintenance-cycle') {
+  Invoke-ValidateMaintenanceRecovery
+  & docker restart "$project-api-1" 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'The exact isolated API container could not be restarted.' }
+  Wait-ForContainerHealthy -Name "$project-api-1" -TimeoutSeconds 180
+  & docker exec "$project-api-1" node /opt/verify-runtime-role.cjs
+  if ($LASTEXITCODE -ne 0) { throw 'The authenticated runtime-role check failed after maintenance recovery.' }
+  & docker exec "$project-api-1" node /opt/verify-staging-persistence.cjs
+  if ($LASTEXITCODE -ne 0) { throw 'The synthetic catalog did not persist through maintenance recovery and API restart.' }
+  Assert-ExistingLab
+  Write-Output 'PASS: maintenance lifecycle, interrupted-migration recovery, residual-membership revocation, runtime privilege, and synthetic-data persistence verified.'
+  return
+}
+
 if ($Operation -eq 'run-e2e') {
-  Invoke-Compose -ComposeArguments @('--profile', 'e2e', 'up', '--no-deps', '--no-build', '--detach', 'web-tls')
+  Invoke-Compose -ComposeArguments @('--profile', 'initialize', '--profile', 'validation', '--profile', 'e2e', 'up', '--no-deps', '--no-build', '--detach', 'web-tls')
   Wait-ForContainerHealthy -Name "$project-web-tls-1" -TimeoutSeconds 60
-  Assert-ExistingLab -AllowFailedBootstrapRerunAfterFinalization
+  Assert-ExistingLab
   Invoke-Compose -ComposeArguments @(
-    '--profile', 'e2e', 'run', '--no-deps', '--rm', 'e2e',
-    'node', 'deploy/local-staging/run-e2e.cjs', 'e2e/employee-disbursements-smoke.spec.ts'
+    '--profile', 'initialize', '--profile', 'validation', '--profile', 'e2e', 'run', '--no-deps', '--rm', 'e2e',
+    'node', 'deploy/local-staging/run-e2e.cjs'
   )
-  Assert-ExistingLab -AllowFailedBootstrapRerunAfterFinalization
-  Write-Output 'PASS: browser flow verified lost-response recovery, one-key retry, support access, and cross-tenant denial inside the isolated lab.'
+  Assert-ExistingLab
+  Write-Output 'PASS: the complete configured Browser E2E suite completed in the isolated disposable PostgreSQL lab.'
 }

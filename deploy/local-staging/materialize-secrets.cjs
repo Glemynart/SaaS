@@ -7,6 +7,7 @@ const INPUT_FILES = Object.freeze({
   'db-bootstrap-password': 'db_bootstrap_password',
   'db-migrator-password': 'db_migrator_password',
   'db-runtime-password': 'db_runtime_password',
+  'db-maintenance-password': 'db_maintenance_password',
   'db-e2e-fixture-password': 'db_e2e_fixture_password',
   'jwt-secret': 'jwt_secret',
   'audit-signing-key': 'audit_signing_key',
@@ -20,6 +21,11 @@ const OUTPUTS = {
   databaseBootstrap: {
     path: '/out/database-bootstrap',
     gid: 1002,
+    mode: 0o550,
+  },
+  databaseMaintenance: {
+    path: '/out/database-maintenance',
+    gid: 1007,
     mode: 0o550,
   },
   e2eFixture: {
@@ -111,6 +117,7 @@ try {
   const bootstrapPassword = requireHexPassword('db-bootstrap-password');
   const migratorPassword = requireHexPassword('db-migrator-password');
   const runtimePassword = requireHexPassword('db-runtime-password');
+  const maintenancePassword = requireHexPassword('db-maintenance-password');
   const e2eFixtureEnabled = process.env.STAGING_E2E_FIXTURE_ENABLED === 'true';
   if (
     process.env.STAGING_E2E_FIXTURE_ENABLED !== undefined &&
@@ -139,6 +146,7 @@ try {
   writeFile(OUTPUTS.databaseBootstrap, 'db-bootstrap-password', bootstrapPassword);
   writeFile(OUTPUTS.databaseBootstrap, 'db-migrator-password', migratorPassword);
   writeFile(OUTPUTS.databaseBootstrap, 'db-runtime-password', runtimePassword);
+  writeFile(OUTPUTS.databaseMaintenance, 'database-maintenance-password', maintenancePassword);
   if (e2eFixturePassword) {
     writeFile(OUTPUTS.e2eFixtureProvisioner, 'db-bootstrap-password', bootstrapPassword);
     writeFile(OUTPUTS.e2eFixtureProvisioner, 'db-e2e-fixture-password', e2eFixturePassword);

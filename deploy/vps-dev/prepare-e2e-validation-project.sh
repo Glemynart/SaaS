@@ -42,7 +42,7 @@ done
 [[ ! -e "$SECRET_DIR" && ! -L "$SECRET_DIR" ]] || fail 'The candidate validation secret directory already exists; refusing to overwrite it.'
 
 install -d -m 0700 "$SECRET_DIR"
-for name in db-bootstrap-password db-migrator-password db-runtime-password smtp-user smtp-password; do
+for name in db-bootstrap-password db-migrator-password db-runtime-password db-maintenance-password smtp-user smtp-password; do
   openssl rand -hex 32 >"$SECRET_DIR/$name"
   chmod 0400 "$SECRET_DIR/$name"
 done

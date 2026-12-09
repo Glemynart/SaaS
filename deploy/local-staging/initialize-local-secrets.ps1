@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-  [string]$BaseDirectory = (Join-Path $env:LOCALAPPDATA 'Dusema\Goal02ReleaseControl\secrets')
+  [string]$BaseDirectory = (Join-Path $env:LOCALAPPDATA 'Dusema\Goal02ReleaseControl\secrets'),
+  [switch]$IncludeE2eFixture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,6 +52,10 @@ try {
   Write-SecretFile 'db-bootstrap-password' (New-HexSecret 32)
   Write-SecretFile 'db-migrator-password' (New-HexSecret 32)
   Write-SecretFile 'db-runtime-password' (New-HexSecret 32)
+  Write-SecretFile 'db-maintenance-password' (New-HexSecret 32)
+  if ($IncludeE2eFixture) {
+    Write-SecretFile 'db-e2e-fixture-password' (New-HexSecret 32)
+  }
   Write-SecretFile 'jwt-secret' (New-HexSecret 64)
   $auditBytes = New-Object byte[] 32
   $auditGenerator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
