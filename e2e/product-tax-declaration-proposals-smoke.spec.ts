@@ -451,7 +451,7 @@ test('administra propuestas tributarias pendientes sin efectos financieros ni fi
       const changedUsers = await fixturePrisma.$executeRaw`
         UPDATE public.users
         SET rol = 'OPERADOR'::public."UserRole"
-        WHERE id = ${foreignUser.id}::uuid
+        WHERE id = ${foreignUser.id}
       `;
       expect(changedUsers).toBe(1);
     } finally {
