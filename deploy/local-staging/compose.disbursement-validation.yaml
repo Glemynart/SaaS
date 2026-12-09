@@ -1,0 +1,90 @@
+services:
+  secret-materializer:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  database-role-bootstrap:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  migrator:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  catalog-seed:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  api:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+    ports: !reset []
+
+  web:
+    image: ${DUSEMA_DISBURSEMENT_WEB_IMAGE:?Set the isolated Web image}
+    ports: !reset []
+
+  mail-sink:
+    ports: !reset []
+
+  e2e:
+    image: ${DUSEMA_DISBURSEMENT_E2E_IMAGE:?Set the isolated E2E image}
+
+  web-tls:
+    image: ${DUSEMA_DISBURSEMENT_E2E_IMAGE:?Set the isolated E2E image}
+
+  audit-key-provisioner:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  finalize-database-bootstrap:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+    depends_on:
+      postgres-disbursement-integration:
+        condition: service_completed_successfully
+
+  revoke-migrator-function-owner:
+    image: ${DUSEMA_DISBURSEMENT_API_IMAGE:?Set the isolated API image}
+
+  postgres-rls-integration:
+    image: ${DUSEMA_DISBURSEMENT_E2E_IMAGE:?Set the isolated E2E image}
+
+  postgres-disbursement-integration:
+    image: ${DUSEMA_DISBURSEMENT_E2E_IMAGE:?Set the isolated E2E image}
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.e2e
+    user: '1000:1004'
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: test
+      DATABASE_URL_FILE: /run/secrets/database-url
+      AUDIT_LOG_SIGNING_KEY_FILE: /run/secrets/audit-signing-key
+      AUDIT_LOG_SIGNING_KEY_ID: staging-local-v1
+      DUSEMA_LOCAL_STAGING_POSTGRES_TEST: 'true'
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1004'
+    command:
+      [
+        'pnpm',
+        '--filter',
+        '@saas/api',
+        'test',
+        '--',
+        '--runInBand',
+        'src/payroll/employee-disbursements.postgres.spec.ts',
+      ]
+    volumes:
+      - postgres_integration_secrets:/run/secrets:ro
+      - ../../apps/api/src/payroll/employee-disbursements.postgres.spec.ts:/workspace/apps/api/src/payroll/employee-disbursements.postgres.spec.ts:ro
+    networks:
+      - database
+    depends_on:
+      catalog-seed:
+        condition: service_completed_successfully
+    restart: 'no'
+    mem_limit: 1536m
+    cpus: 1.00
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import {
   ArrowDownToLine,
@@ -24,6 +24,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
+  clampDisbursementPage,
   useAttachEmployeeDisbursementSupport,
   useCancelEmployeeDisbursement,
   useCreateEmployeeDisbursement,
@@ -34,7 +35,13 @@ import {
   useReverseEmployeeDisbursement,
   useVerifyEmployeeDisbursement,
 } from '../hooks/use-employee-disbursements';
-import { payrollApi } from '../services/payroll-api';
+import { PayrollApiError, payrollApi } from '../services/payroll-api';
+import {
+  employeeDisbursementAttemptStorageKey,
+  restoreEmployeeDisbursementAttempt,
+} from './employee-disbursement-attempt-storage';
+import { executeEmployeeDisbursementCreate } from './employee-disbursement-create-attempt';
+import { takeSelectedSupportFile } from './employee-disbursement-file-input';
 import type {
   DisbursementObligation,
   EmployeeDisbursement,
@@ -43,6 +50,7 @@ import type {
   EmployeeDisbursementReconciliationReport,
   PendingEmployeeDisbursement,
 } from '../services/payroll-api';
+import type { EmployeeDisbursementCreateAttempt } from './employee-disbursement-attempt-storage';
 
 type View = 'obligations' | 'pending';
 
@@ -108,14 +116,25 @@ function StatusPill({ status }: { status: EmployeeDisbursement['status'] }) {
 export function EmployeeDisbursementsWorkspace() {
   const me = useMe();
   const isAdmin = me.data?.user.rol === 'ADMIN';
+  const currentUserId = me.data?.user.id ?? null;
+  const currentTenantId = me.data?.user.tenantId ?? null;
+  const attemptStorageKey =
+    currentUserId && currentTenantId
+      ? employeeDisbursementAttemptStorageKey(currentTenantId, currentUserId)
+      : null;
   const [view, setView] = useState<View>('obligations');
   const [sourceType, setSourceType] = useState<EmployeeDisbursementSourceType>('PAYROLL_RUN');
   const [page, setPage] = useState(1);
   const [pendingPage, setPendingPage] = useState(1);
   const [selected, setSelected] = useState<DisbursementObligation | null>(null);
+  const [createAttempt, setCreateAttempt] = useState<EmployeeDisbursementCreateAttempt | null>(
+    null,
+  );
   const obligations = useDisbursementObligations(sourceType, page);
   const pending = usePendingDisbursements(pendingPage);
-  const summary = useDisbursementSummary(selected?.sourceType ?? null, selected?.sourceId ?? null);
+  const summarySourceType = selected?.sourceType ?? createAttempt?.sourceType ?? null;
+  const summarySourceId = selected?.sourceId ?? createAttempt?.sourceId ?? null;
+  const summary = useDisbursementSummary(summarySourceType, summarySourceId);
   const createMutation = useCreateEmployeeDisbursement();
   const attachMutation = useAttachEmployeeDisbursementSupport();
   const verifyMutation = useVerifyEmployeeDisbursement();
@@ -127,15 +146,9 @@ export function EmployeeDisbursementsWorkspace() {
   const [paidAt, setPaidAt] = useState(todayInBogota);
   const [method, setMethod] = useState<EmployeeDisbursementMethod>('BANK_TRANSFER');
   const [reference, setReference] = useState('');
-  const [createAttempt, setCreateAttempt] = useState<{
-    sourceType: EmployeeDisbursementSourceType;
-    sourceId: string;
-    amount: string;
-    paidAt: string;
-    method: EmployeeDisbursementMethod;
-    reference?: string;
-    idempotencyKey: string;
-  } | null>(null);
+  const [attemptRecoveryScope, setAttemptRecoveryScope] = useState<string | null>(null);
+  const [blockedAttemptStorageKey, setBlockedAttemptStorageKey] = useState<string | null>(null);
+  const createSubmitLock = useRef(false);
   const [cancelDrafts, setCancelDrafts] = useState<Record<string, string>>({});
   const [cancelOpenId, setCancelOpenId] = useState<string | null>(null);
   const [reverseDrafts, setReverseDrafts] = useState<
@@ -143,20 +156,162 @@ export function EmployeeDisbursementsWorkspace() {
   >({});
   const [reverseOpenId, setReverseOpenId] = useState<string | null>(null);
 
+  const attemptRecoveryReady =
+    attemptStorageKey !== null &&
+    attemptRecoveryScope === attemptStorageKey &&
+    blockedAttemptStorageKey !== attemptStorageKey;
+  const attemptStorageBlocked =
+    attemptStorageKey !== null && blockedAttemptStorageKey === attemptStorageKey;
+
+  useEffect(() => {
+    setAttemptRecoveryScope(null);
+    if (!attemptStorageKey) {
+      setCreateAttempt(null);
+      return;
+    }
+
+    try {
+      const restored = restoreEmployeeDisbursementAttempt(window.sessionStorage, attemptStorageKey);
+      if (restored.status === 'invalid') {
+        setCreateAttempt(null);
+        setBlockedAttemptStorageKey(attemptStorageKey);
+        return;
+      }
+
+      setBlockedAttemptStorageKey((current) => (current === attemptStorageKey ? null : current));
+      if (restored.status === 'found') {
+        setCreateAttempt(restored.attempt);
+        setSourceType(restored.attempt.sourceType);
+        setAmount(restored.attempt.amount);
+        setPaidAt(restored.attempt.paidAt);
+        setMethod(restored.attempt.method);
+        setReference(restored.attempt.reference ?? '');
+      } else {
+        setCreateAttempt(null);
+      }
+      setAttemptRecoveryScope(attemptStorageKey);
+    } catch {
+      setCreateAttempt(null);
+      setBlockedAttemptStorageKey(attemptStorageKey);
+    }
+  }, [attemptStorageKey]);
+
   useEffect(() => {
     setPage(1);
     setSelected((current) => (current?.sourceType === sourceType ? current : null));
   }, [sourceType]);
 
   useEffect(() => {
-    if (!selected && obligations.data?.data[0]) {
-      setSelected(obligations.data.data[0]);
+    if (pending.data) {
+      const validPage = clampDisbursementPage(pendingPage, pending.data.meta.totalPages);
+      if (validPage !== pendingPage) setPendingPage(validPage);
     }
-  }, [obligations.data, selected]);
+  }, [pending.data, pendingPage]);
+
+  useEffect(() => {
+    if (!selected && obligations.data?.data.length) {
+      const matchingAttempt = createAttempt
+        ? obligations.data.data.find(
+            (obligation) =>
+              obligation.sourceType === createAttempt.sourceType &&
+              obligation.sourceId === createAttempt.sourceId,
+          )
+        : undefined;
+      if (matchingAttempt) {
+        setSelected(matchingAttempt);
+      } else if (!createAttempt) {
+        setSelected(obligations.data.data[0]);
+      }
+    } else if (
+      createAttempt &&
+      selected &&
+      (selected.sourceType !== createAttempt.sourceType ||
+        selected.sourceId !== createAttempt.sourceId)
+    ) {
+      setSelected(null);
+    }
+  }, [obligations.data, selected, createAttempt]);
+
+  async function sendCreateAttempt(payload: EmployeeDisbursementCreateAttempt) {
+    if (!attemptRecoveryReady || !attemptStorageKey) return;
+    if (createMutation.isPending) return;
+
+    let storage: Storage;
+    try {
+      storage = window.sessionStorage;
+    } catch {
+      toast.error('No se pudo acceder al resguardo de esta pestaña; no se envió la solicitud.');
+      return;
+    }
+
+    const outcome = await executeEmployeeDisbursementCreate({
+      storage,
+      storageKey: attemptStorageKey,
+      payload,
+      lock: createSubmitLock,
+      send: (attempt) => createMutation.mutateAsync(attempt),
+      onPersisted: () => setCreateAttempt(payload),
+    });
+
+    if (outcome.status === 'busy') return;
+
+    if (outcome.status === 'blocked') {
+      setBlockedAttemptStorageKey(attemptStorageKey);
+      toast.error(
+        outcome.reason === 'different-attempt'
+          ? 'Existe otro intento pendiente con datos distintos; no se envió una nueva solicitud.'
+          : 'No se pudo verificar el intento guardado; no se envió una nueva solicitud.',
+      );
+      return;
+    }
+
+    if (outcome.status === 'rejected') {
+      setCreateAttempt(null);
+      toast.error(
+        outcome.error instanceof Error ? outcome.error.message : 'La API rechazó el registro.',
+      );
+      return;
+    }
+
+    if (outcome.status === 'rejected-but-retained') {
+      setCreateAttempt(payload);
+      toast.error(
+        'La API rechazó el registro, pero no se pudo retirar el bloqueo local. Conserva los mismos datos hasta resolverlo.',
+      );
+      return;
+    }
+
+    if (outcome.status === 'uncertain') {
+      setCreateAttempt(payload);
+      const message =
+        outcome.error instanceof Error
+          ? outcome.error.message
+          : 'No se pudo confirmar el registro.';
+      toast.error(
+        outcome.error instanceof PayrollApiError && outcome.error.status === 409
+          ? `${message} No generes otra clave; verifica primero el historial de esta obligación.`
+          : message,
+      );
+      return;
+    }
+
+    if (outcome.status === 'confirmed-but-retained') {
+      setCreateAttempt(payload);
+      toast.error(
+        'La API confirmó el registro, pero el bloqueo local no pudo cerrarse. Reintenta con la misma clave; no se duplicará.',
+      );
+      return;
+    }
+
+    setCreateAttempt(null);
+    setAmount('');
+    setReference('');
+    toast.success('Desembolso declarado. Adjunta el soporte para solicitar su revisión.');
+  }
 
   async function submitDeclaration(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected) return;
+    if (!selected || !attemptRecoveryReady || attemptStorageBlocked) return;
     const payload = createAttempt ?? {
       sourceType: selected.sourceType,
       sourceId: selected.sourceId,
@@ -166,17 +321,7 @@ export function EmployeeDisbursementsWorkspace() {
       ...(reference.trim() ? { reference: reference.trim() } : {}),
       idempotencyKey: globalThis.crypto.randomUUID(),
     };
-    setCreateAttempt(payload);
-    try {
-      const created = await createMutation.mutateAsync(payload);
-      setCreateAttempt(null);
-      setAmount('');
-      setReference('');
-      toast.success('Desembolso declarado. Adjunta el soporte para solicitar su revisión.');
-      setSelected({ ...selected, sourceId: created.sourceId });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'No se pudo confirmar el registro.');
-    }
+    await sendCreateAttempt(payload);
   }
 
   async function attachSupport(id: string, file: File | undefined) {
@@ -273,12 +418,21 @@ export function EmployeeDisbursementsWorkspace() {
   }
 
   function openObligation(obligation: DisbursementObligation) {
+    if (
+      createAttempt &&
+      (createAttempt.sourceType !== obligation.sourceType ||
+        createAttempt.sourceId !== obligation.sourceId)
+    ) {
+      toast.error('Resuelve primero el intento pendiente con la misma clave de idempotencia.');
+      return;
+    }
     setSourceType(obligation.sourceType);
     setSelected(obligation);
     setView('obligations');
-    setCreateAttempt(null);
-    setAmount('');
-    setReference('');
+    if (!createAttempt) {
+      setAmount('');
+      setReference('');
+    }
   }
 
   function openFromPending(payment: PendingEmployeeDisbursement) {
@@ -329,6 +483,62 @@ export function EmployeeDisbursementsWorkspace() {
         )}
       </div>
 
+      {attemptStorageBlocked && (
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"
+        >
+          No se pudo recuperar con seguridad un posible intento anterior en esta sesión. No se
+          enviarán nuevos desembolsos desde esta vista para evitar duplicados. Revisa el historial
+          con el mismo tenant y usuario antes de resolver el bloqueo local.
+        </div>
+      )}
+
+      {createAttempt && attemptRecoveryReady && (
+        <section
+          role="alert"
+          aria-label="Intento de desembolso pendiente"
+          className="space-y-3 rounded-lg border border-warning/30 bg-warning/5 p-4"
+        >
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">
+              Intento de desembolso pendiente de confirmar
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {createAttempt.sourceType === 'PAYROLL_RUN' ? 'Nómina' : 'Liquidación'}{' '}
+              {createAttempt.sourceId} · {money(createAttempt.amount)} ·{' '}
+              {dateLabel(createAttempt.paidAt)}. Se conservan el payload y la misma clave en esta
+              pestaña. No registres otra operación ni cambies la clave hasta resolver este intento.
+            </p>
+            {summary.isFetching ? (
+              <p className="mt-2 text-xs text-muted-foreground">Consultando el historial…</p>
+            ) : summary.isError ? (
+              <p className="mt-2 text-xs text-warning">
+                El historial no se pudo actualizar; el reintento mantiene la misma clave.
+              </p>
+            ) : summary.data ? (
+              <p className="mt-2 text-xs text-muted-foreground">
+                Historial disponible: {summary.data.payments.length} registros. El reintento seguro
+                resolverá el intento con su clave original.
+              </p>
+            ) : null}
+          </div>
+          <Button
+            type="button"
+            className="min-h-11"
+            disabled={createMutation.isPending || !attemptRecoveryReady}
+            onClick={() => void sendCreateAttempt(createAttempt)}
+          >
+            {createMutation.isPending ? (
+              <Loader2 className="size-4 animate-spin" />
+            ) : (
+              <FileClock className="size-4" />
+            )}
+            Reintentar con los mismos datos y clave
+          </Button>
+        </section>
+      )}
+
       <div
         className="flex flex-wrap gap-2 border-b border-border pb-3"
         role="tablist"
@@ -366,6 +576,7 @@ export function EmployeeDisbursementsWorkspace() {
               <Button
                 size="sm"
                 variant={sourceType === 'PAYROLL_RUN' ? 'default' : 'outline'}
+                disabled={!!createAttempt && createAttempt.sourceType !== 'PAYROLL_RUN'}
                 onClick={() => setSourceType('PAYROLL_RUN')}
               >
                 Nómina
@@ -373,6 +584,7 @@ export function EmployeeDisbursementsWorkspace() {
               <Button
                 size="sm"
                 variant={sourceType === 'LIQUIDATION' ? 'default' : 'outline'}
+                disabled={!!createAttempt && createAttempt.sourceType !== 'LIQUIDATION'}
                 onClick={() => setSourceType('LIQUIDATION')}
               >
                 Liquidaciones
@@ -392,6 +604,11 @@ export function EmployeeDisbursementsWorkspace() {
                     <button
                       key={item.sourceId}
                       type="button"
+                      disabled={
+                        !!createAttempt &&
+                        (createAttempt.sourceType !== item.sourceType ||
+                          createAttempt.sourceId !== item.sourceId)
+                      }
                       onClick={() => openObligation(item)}
                       className={`w-full rounded-xl border p-4 text-left transition-colors ${selected?.sourceId === item.sourceId && selected.sourceType === item.sourceType ? 'border-primary bg-primary/5' : 'border-border bg-surface hover:bg-muted/40'}`}
                     >
@@ -478,107 +695,114 @@ export function EmployeeDisbursementsWorkspace() {
                   </p>
                 </div>
 
-                {Number(summary.data.availableToDeclare) > 0 && (
-                  <form
-                    className="space-y-4 rounded-lg border border-border p-4"
-                    onSubmit={submitDeclaration}
-                  >
-                    <div>
-                      <h3 className="text-sm font-semibold text-foreground">
-                        Registrar desembolso
-                      </h3>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Este paso declara el pago y reserva saldo; no lo considera cubierto hasta
-                        adjuntar soporte y completar la verificación.
-                      </p>
-                    </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <div className="space-y-1.5">
-                        <Label htmlFor="disbursement-amount">Importe del desembolso (COP)</Label>
-                        <Input
-                          id="disbursement-amount"
-                          inputMode="decimal"
-                          value={amount}
-                          disabled={!!createAttempt || createMutation.isPending}
-                          onChange={(event) => setAmount(event.target.value)}
-                          required
-                          placeholder="250000"
-                        />
+                {!createAttempt &&
+                  !attemptStorageBlocked &&
+                  attemptRecoveryReady &&
+                  Number(summary.data.availableToDeclare) > 0 && (
+                    <form
+                      className="space-y-4 rounded-lg border border-border p-4"
+                      onSubmit={submitDeclaration}
+                    >
+                      <div>
+                        <h3 className="text-sm font-semibold text-foreground">
+                          Registrar desembolso
+                        </h3>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Este paso declara el pago y reserva saldo; no lo considera cubierto hasta
+                          adjuntar soporte y completar la verificación.
+                        </p>
                       </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="disbursement-date">Fecha del desembolso</Label>
-                        <Input
-                          id="disbursement-date"
-                          type="date"
-                          value={paidAt}
-                          disabled={!!createAttempt || createMutation.isPending}
-                          onChange={(event) => setPaidAt(event.target.value)}
-                          required
-                        />
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="disbursement-amount">Importe del desembolso (COP)</Label>
+                          <Input
+                            id="disbursement-amount"
+                            inputMode="decimal"
+                            value={amount}
+                            disabled={
+                              !attemptRecoveryReady ||
+                              attemptStorageBlocked ||
+                              createMutation.isPending
+                            }
+                            onChange={(event) => setAmount(event.target.value)}
+                            required
+                            placeholder="250000"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="disbursement-date">Fecha del desembolso</Label>
+                          <Input
+                            id="disbursement-date"
+                            type="date"
+                            value={paidAt}
+                            disabled={
+                              !attemptRecoveryReady ||
+                              attemptStorageBlocked ||
+                              createMutation.isPending
+                            }
+                            onChange={(event) => setPaidAt(event.target.value)}
+                            required
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="disbursement-method">Medio</Label>
+                          <select
+                            id="disbursement-method"
+                            className="h-10 w-full rounded-md border border-input bg-control px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/20"
+                            value={method}
+                            disabled={
+                              !attemptRecoveryReady ||
+                              attemptStorageBlocked ||
+                              createMutation.isPending
+                            }
+                            onChange={(event) =>
+                              setMethod(event.target.value as EmployeeDisbursementMethod)
+                            }
+                          >
+                            {Object.entries(methodLabels).map(([value, label]) => (
+                              <option key={value} value={value}>
+                                {label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="disbursement-reference">Referencia (opcional)</Label>
+                          <Input
+                            id="disbursement-reference"
+                            maxLength={128}
+                            value={reference}
+                            disabled={
+                              !attemptRecoveryReady ||
+                              attemptStorageBlocked ||
+                              createMutation.isPending
+                            }
+                            onChange={(event) => setReference(event.target.value)}
+                            placeholder="Referencia interna o bancaria"
+                          />
+                        </div>
                       </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="disbursement-method">Medio</Label>
-                        <select
-                          id="disbursement-method"
-                          className="h-10 w-full rounded-md border border-input bg-control px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/20"
-                          value={method}
-                          disabled={!!createAttempt || createMutation.isPending}
-                          onChange={(event) =>
-                            setMethod(event.target.value as EmployeeDisbursementMethod)
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="submit"
+                          className="min-h-11"
+                          disabled={
+                            !attemptRecoveryReady ||
+                            attemptStorageBlocked ||
+                            createMutation.isPending ||
+                            !amount.trim()
                           }
                         >
-                          {Object.entries(methodLabels).map(([value, label]) => (
-                            <option key={value} value={value}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label htmlFor="disbursement-reference">Referencia (opcional)</Label>
-                        <Input
-                          id="disbursement-reference"
-                          maxLength={128}
-                          value={reference}
-                          disabled={!!createAttempt || createMutation.isPending}
-                          onChange={(event) => setReference(event.target.value)}
-                          placeholder="Referencia interna o bancaria"
-                        />
-                      </div>
-                    </div>
-                    {createAttempt && (
-                      <p className="text-xs text-warning">
-                        No se confirmó el resultado. Reintenta con los mismos datos y la misma clave
-                        para evitar duplicados. Si prefieres editar, consulta primero el historial
-                        para descartar que se haya registrado.
-                      </p>
-                    )}
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="submit"
-                        className="min-h-11"
-                        disabled={createMutation.isPending || (!createAttempt && !amount.trim())}
-                      >
-                        {createMutation.isPending ? (
-                          <Loader2 className="size-4 animate-spin" />
-                        ) : (
-                          <FileClock className="size-4" />
-                        )}
-                        {createAttempt ? 'Reintentar registro' : 'Registrar declaración'}
-                      </Button>
-                      {createAttempt && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="min-h-11"
-                          onClick={() => setCreateAttempt(null)}
-                        >
-                          Consultar y editar
+                          {createMutation.isPending ? (
+                            <Loader2 className="size-4 animate-spin" />
+                          ) : (
+                            <FileClock className="size-4" />
+                          )}
+                          Registrar declaración
                         </Button>
-                      )}
-                    </div>
-                  </form>
-                )}
+                      </div>
+                    </form>
+                  )}
 
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-3">
@@ -790,7 +1014,10 @@ function PaymentHistoryCard({
                 type="file"
                 accept="application/pdf,image/jpeg,image/png,image/webp"
                 disabled={busy}
-                onChange={(event) => onAttach(event.currentTarget.files?.[0])}
+                onChange={(event) => {
+                  const file = takeSelectedSupportFile(event.currentTarget);
+                  void onAttach(file);
+                }}
               />
             </label>
           )}

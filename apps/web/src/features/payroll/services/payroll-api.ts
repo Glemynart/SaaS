@@ -474,6 +474,20 @@ export interface PayrollBlock {
 
 type ApiEnvelope = { message?: string };
 
+export class PayrollApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'PayrollApiError';
+  }
+}
+
+export function isDefinitivePayrollRejection(error: unknown): error is PayrollApiError {
+  return error instanceof PayrollApiError && [400, 401, 403, 404].includes(error.status);
+}
+
 export type EmployeeDisbursementSourceType = 'PAYROLL_RUN' | 'LIQUIDATION';
 export type EmployeeDisbursementStatus = 'DECLARED' | 'SUPPORTED' | 'VERIFIED' | 'CANCELLED';
 export type EmployeeDisbursementMethod = 'BANK_TRANSFER' | 'CASH' | 'CHECK' | 'OTHER';
@@ -579,7 +593,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...init?.headers },
   });
   const b = (await r.json().catch(() => ({}))) as ApiEnvelope;
-  if (!r.ok) throw new Error(b.message ?? 'Error');
+  if (!r.ok) throw new PayrollApiError(r.status, b.message ?? 'Error');
   return b as T;
 }
 

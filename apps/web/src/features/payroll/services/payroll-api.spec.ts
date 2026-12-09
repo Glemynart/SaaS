@@ -1,4 +1,9 @@
-import { MAX_EMPLOYEE_DISBURSEMENT_SUPPORT_BYTES, payrollApi } from './payroll-api';
+import {
+  MAX_EMPLOYEE_DISBURSEMENT_SUPPORT_BYTES,
+  PayrollApiError,
+  isDefinitivePayrollRejection,
+  payrollApi,
+} from './payroll-api';
 
 describe('payrollApi.contabilizar', () => {
   const originalFetch = global.fetch;
@@ -201,6 +206,39 @@ describe('payrollApi employee disbursements', () => {
       '/api/payroll/disbursements?sourceType=PAYROLL_RUN&sourceId=run-1',
       { headers: { 'Content-Type': 'application/json' } },
     );
+  });
+
+  it('conserva el estado HTTP para separar rechazos definitivos de resultados ambiguos', async () => {
+    const payload = {
+      sourceType: 'PAYROLL_RUN' as const,
+      sourceId: 'run-1',
+      amount: '125000.00',
+      paidAt: '2026-12-08',
+      method: 'BANK_TRANSFER' as const,
+      idempotencyKey: 'synthetic-create-key-001',
+    };
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 422,
+      json: async () => ({ message: 'El importe no es válido.' }),
+    });
+
+    const request = payrollApi.createDisbursement(payload);
+
+    await expect(request).rejects.toMatchObject({
+      name: 'PayrollApiError',
+      status: 422,
+      message: 'El importe no es válido.',
+    });
+    for (const status of [400, 401, 403, 404]) {
+      expect(isDefinitivePayrollRejection(new PayrollApiError(status, 'Rechazo'))).toBe(true);
+    }
+    for (const status of [408, 409, 422, 429, 500]) {
+      expect(isDefinitivePayrollRejection(new PayrollApiError(status, 'Resultado incierto'))).toBe(
+        false,
+      );
+    }
+    expect(isDefinitivePayrollRejection(new TypeError('Network error'))).toBe(false);
   });
 
   it('sube soporte privado como multipart sin forzar Content-Type JSON', async () => {
