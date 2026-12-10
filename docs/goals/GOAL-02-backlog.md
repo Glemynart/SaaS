@@ -3794,6 +3794,44 @@ contable.
 La entrega queda sujeta a validación local/API/Web, PostgreSQL/RLS y Browser
 E2E. Tras integrar los checks, actualizar la demo existente con el procedimiento
 de mantenimiento fijado por SHA; conservar PostgreSQL y los datos Alfa/Beta.
-Siguiente requisito fiscal: definir y verificar la autoridad y evidencia de
-vigencia para el mapeo de `NATURAL`/`JURIDICA` a la referencia DIAN de tipo de
-persona. El valor congelado comercial no constituye aprobación de ese mapping.
+En el momento de integrar esa entrega, la referencia DIAN para el tipo de
+persona del adquirente seguía pendiente. La revisión posterior de esa referencia
+y sus límites queda registrada a continuación; el snapshot comercial no
+constituye por sí solo el mapping fiscal.
+
+### H2 — Referencia DIAN de tipo de persona del adquirente — 2026-12-10
+
+La identidad de la tabla queda sustentada en el Anexo Técnico FEV 1.9 §13.2.7.3:
+`cbc:AdditionalAccountID` representa el tipo de organización y remite a la tabla
+13.2.3. La Resolución DIAN 227 de 2025, arts. 1.5.1.10.1–1.5.1.10.4, mantiene
+las tablas referenciadas en el repositorio de la Caja de Herramientas, adopta el
+Anexo FEV 1.9 y establece que cada versión rige hasta que entre en vigor otra.
+La Resolución DIAN 8 de 2024, art. 2, fijó la adopción de la versión 1.9 para el
+1 de mayo de 2024. Al 2026-12-10, el índice técnico DIAN publica el Anexo FEV
+1.9 y la Caja de Herramientas FEV 1.9; no lista una versión posterior.
+
+En el workbook `Anexo técnico/Tablas referenciadas/13.2.3. Tipo de organización
+jurídica (Personas Natural y Juridica) cbc AdditionalAccountID.xlsx`, hoja
+`Hoja1`, la celda B4 contiene `1` (“Persona Jurídica y asimiladas”) y B5
+contiene `2` (“Persona Natural y asimiladas”). SHA-256 del workbook:
+`9656a0689aa5516aecac1131f6f841c5305f579a76df379ca916d41bb80b295c`. El
+archivo oficial descargado como Caja de Herramientas FEV 1.9 v2026-2 conserva el
+SHA-256 `868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5`,
+coincidente con la verificación byte a byte registrada el 2026-12-04; no se
+publicó o verificó firma digital. El libro `ControlDeCambios.xlsx` llama
+“13.2.3 Tributos” a una fila y no individualiza esta tabla, por lo que no se usa
+para atribuirle historial de cambios. La identidad y fecha de adopción se
+derivan de la referencia normativa directa, no del nombre del archivo ni de su
+fecha de descarga.
+
+El registro fiscal ahora resuelve `JURIDICA → 1` y `NATURAL → 2` únicamente para
+preparación con el snapshot inmutable de Billing y fechas desde el 2024-05-01.
+Conserva en la referencia la procedencia oficial, hash del archivo, workbook,
+hoja y celda. La fecha anterior a esa vigencia, códigos desconocidos y snapshots
+históricos ausentes siguen pendientes; nunca se completa el dato histórico
+desde el maestro mutable. Los valores son códigos DIAN `cbc:AdditionalAccountID`;
+no se equiparan con identificadores de MATIAS. No es una autorización fiscal ni
+habilita emisión: los requisitos restantes conservan `NOT_BUILDABLE` y
+`NOT_AUTHORIZED`.
+
+Fuentes primarias: [índice técnico DIAN](https://micrositios.dian.gov.co/sistema-de-facturacion-electronica/documentacion-tecnica/), [Anexo Técnico FEV 1.9](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf), [Resolución DIAN 8 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0008_2024.htm), [Resolución DIAN 227 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0227_2025.htm).

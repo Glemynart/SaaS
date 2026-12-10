@@ -36,6 +36,19 @@ export interface FiscalCatalogReferenceV2 {
   readonly label: string;
   readonly validFrom: string;
   readonly validTo?: string;
+  readonly sourceEvidence?: {
+    readonly provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED';
+    readonly verifiedAt: string;
+    readonly officialReferenceUrl: string;
+    readonly directDownloadUrl: string;
+    readonly sourceReleaseLabel: string;
+    readonly archiveSha256: string;
+    readonly sourceWorkbookPath: string;
+    readonly sourceWorkbookSha256: string;
+    readonly worksheet: string;
+    readonly sourceCell: string;
+    readonly authorityReference: string;
+  };
 }
 
 /**

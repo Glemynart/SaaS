@@ -325,18 +325,21 @@ export function buildElectronicInvoicePreparationDraftV2(
       : 'The frozen buyer document type is absent.',
     'DIAN_FE_IDENTIFICATION_TYPE',
   );
-  addPending(
-    'BUYER_PERSON_TYPE_MAPPING',
-    'buyer.commercialSnapshot.thirdParty.personType',
-    'BILLING_FROZEN_SNAPSHOT',
-    input.invoice.thirdPartyPersonTypeSnapshot
-      ? buyerPersonType.status === 'PENDING' &&
-        buyerPersonType.reason === 'CATALOG_VALIDITY_NOT_VERIFIED'
-        ? 'The frozen internal person type maps to a source-backed DIAN candidate, but the table identity and effective date are not independently verified.'
-        : 'The frozen internal person type has no curated DIAN mapping.'
-      : 'This historical Billing invoice has no frozen buyer person type.',
-    'DIAN_FE_PERSON_TYPE',
-  );
+  if (buyerPersonType.status === 'PENDING') {
+    addPending(
+      'BUYER_PERSON_TYPE_MAPPING',
+      'buyer.commercialSnapshot.thirdParty.personType',
+      'BILLING_FROZEN_SNAPSHOT',
+      input.invoice.thirdPartyPersonTypeSnapshot
+        ? buyerPersonType.reason === 'OUTSIDE_CATALOG_VALIDITY'
+          ? 'The frozen buyer person type is outside the verified validity of the DIAN FEV 1.9 catalog.'
+          : buyerPersonType.reason === 'CATALOG_VALIDITY_NOT_VERIFIED'
+            ? 'The DIAN Toolbox table does not have a verified catalog version or effective date.'
+            : 'The frozen internal person type has no curated DIAN mapping.'
+        : 'This historical Billing invoice has no frozen buyer person type.',
+      'DIAN_FE_PERSON_TYPE',
+    );
+  }
 
   for (const [index] of input.invoice.lines.entries()) {
     addPending(

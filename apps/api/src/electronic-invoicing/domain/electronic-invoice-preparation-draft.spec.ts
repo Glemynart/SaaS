@@ -197,7 +197,7 @@ describe('electronic invoice preparation draft v2', () => {
     });
   });
 
-  it('keeps unknown unit, product, tax and identity mappings pending', () => {
+  it('keeps unknown unit, product, tax and document-identity mappings pending', () => {
     const draft = buildElectronicInvoicePreparationDraftV2(input());
 
     expect(draft.references.documentType.status).toBe('RESOLVED');
@@ -227,7 +227,6 @@ describe('electronic invoice preparation draft v2', () => {
         'ISSUER_IDENTIFICATION_TYPE_MAPPING',
         'ISSUER_MUNICIPALITY_REFERENCE',
         'ISSUER_TAX_RESPONSIBILITY_MAPPING',
-        'BUYER_PERSON_TYPE_MAPPING',
         'UNIT_OF_MEASURE_REFERENCE',
         'PRODUCT_SERVICE_REFERENCE',
         'TAX_CLASSIFICATION',
@@ -342,7 +341,7 @@ describe('electronic invoice preparation draft v2', () => {
     ['JURIDICA', '1'],
     ['NATURAL', '2'],
   ])(
-    'keeps the frozen %s party-type crosswalk as an unverified DIAN candidate',
+    'resolves the frozen %s party type using the versioned DIAN organization table',
     (personType, code) => {
       const base = input();
       const draft = buildElectronicInvoicePreparationDraftV2(
@@ -357,12 +356,18 @@ describe('electronic invoice preparation draft v2', () => {
       expect(draft.buyer.personType).toMatchObject({
         sourceValue: personType,
         resolution: {
-          status: 'PENDING',
-          catalogId: 'DIAN_FE_PERSON_TYPE',
-          reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
-          candidate: { code },
+          status: 'RESOLVED',
+          applicability: 'PREPARATION_DATE_ONLY',
+          reference: {
+            catalogId: 'DIAN_FE_PERSON_TYPE',
+            catalogVersion: '1.9',
+            code,
+          },
         },
       });
+      expect(draft.pendingRequirements).not.toContainEqual(
+        expect.objectContaining({ code: 'BUYER_PERSON_TYPE_MAPPING' }),
+      );
       expect(draft.candidateSnapshotV2.status).toBe('NOT_BUILDABLE');
       expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
     },
