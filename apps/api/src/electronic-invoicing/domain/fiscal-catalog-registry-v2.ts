@@ -1,6 +1,7 @@
 import type {
   FiscalCatalogCandidateV2,
   FiscalCatalogIdV2,
+  FiscalCatalogReferenceV2,
   FiscalCatalogResolutionV2,
 } from '@saas/types';
 import {
@@ -29,6 +30,7 @@ interface CatalogDescriptor {
   readonly sourceWorkbookSha256?: string;
   readonly worksheet?: string;
   readonly controlChangeEvidence?: string;
+  readonly authorityReference?: string;
   readonly entries: readonly CatalogEntry[];
 }
 
@@ -48,6 +50,8 @@ function toolboxCatalog(
     sourceWorkbookSha256: table.sourceWorkbookSha256,
     worksheet: table.worksheet,
     controlChangeEvidence: table.controlChangeEvidence,
+    authorityReference:
+      'authorityReference' in table ? table.authorityReference : undefined,
     entries: table.entries,
   };
 }
@@ -215,6 +219,7 @@ export function resolveFiscalCatalogReference(
     };
   }
 
+  const sourceEvidence = toSourceEvidence(catalog, entry);
   return {
     status: 'RESOLVED',
     applicability: 'PREPARATION_DATE_ONLY',
@@ -226,6 +231,7 @@ export function resolveFiscalCatalogReference(
       label: entry.label,
       validFrom: catalog.validFrom,
       ...(catalog.validTo ? { validTo: catalog.validTo } : {}),
+      ...(sourceEvidence ? { sourceEvidence } : {}),
     },
   };
 }
@@ -251,6 +257,8 @@ function toCandidate(
 ): FiscalCatalogCandidateV2 | null {
   if (
     catalog.source !== 'DIAN_FE_TOOLBOX' ||
+    catalog.version !== null ||
+    catalog.validFrom !== null ||
     !catalog.sourceWorkbookPath ||
     !catalog.sourceWorkbookSha256 ||
     !catalog.worksheet ||
@@ -275,6 +283,37 @@ function toCandidate(
     label: entry.label,
     ...(entry.sourceCode ? { sourceCode: entry.sourceCode } : {}),
     ...(entry.note ? { note: entry.note } : {}),
+  };
+}
+
+function toSourceEvidence(
+  catalog: CatalogDescriptor,
+  entry: CatalogEntry,
+): FiscalCatalogReferenceV2['sourceEvidence'] | undefined {
+  if (
+    catalog.source !== 'DIAN_FE_TOOLBOX' ||
+    !catalog.authorityReference ||
+    !catalog.sourceWorkbookPath ||
+    !catalog.sourceWorkbookSha256 ||
+    !catalog.worksheet ||
+    !entry.sourceCell
+  ) {
+    return undefined;
+  }
+
+  return {
+    provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
+    verifiedAt: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.verifiedAt,
+    officialReferenceUrl:
+      DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.officialReferencePage,
+    directDownloadUrl: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.directDownload,
+    sourceReleaseLabel: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.packageLabel,
+    archiveSha256: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.archiveSha256,
+    sourceWorkbookPath: catalog.sourceWorkbookPath,
+    sourceWorkbookSha256: catalog.sourceWorkbookSha256,
+    worksheet: catalog.worksheet,
+    sourceCell: entry.sourceCell,
+    authorityReference: catalog.authorityReference,
   };
 }
 

@@ -1,8 +1,9 @@
 /**
  * Offline, curated candidate snapshot from selected DIAN FEV 1.9 Toolbox tables.
- * The official direct download was byte-identical to the supplied archive. The
- * source still does not establish individual table versions or effective dates.
- * No MATIAS values.
+ * The official direct download was byte-identical to the supplied archive.
+ * Table version/effective-date metadata is assigned only when the Annex,
+ * applicable legal instrument, and pinned table source establish it; other
+ * toolbox tables remain candidates. No MATIAS values.
  */
 export interface DianToolboxCandidateEntryV1 {
   readonly code: string;
@@ -21,9 +22,10 @@ export interface DianToolboxCandidateTableV1 {
   readonly sourceWorkbookPath: string;
   readonly sourceWorkbookSha256: string;
   readonly worksheet: string;
-  readonly catalogVersion: null;
-  readonly validFrom: null;
+  readonly catalogVersion: string | null;
+  readonly validFrom: string | null;
   readonly controlChangeEvidence: string;
+  readonly authorityReference?: string;
   readonly controlChangeRow?: number;
   readonly controlChangeLabel?: string;
   readonly entries: readonly DianToolboxCandidateEntryV1[];
@@ -550,9 +552,10 @@ export const DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2 = {
     "sourceWorkbookPath": "Anexo técnico/Tablas referenciadas/13.2.3. Tipo de organización jurídica (Personas Natural y Juridica) cbc AdditionalAccountID.xlsx",
     "sourceWorkbookSha256": "9656a0689aa5516aecac1131f6f841c5305f579a76df379ca916d41bb80b295c",
     "worksheet": "Hoja1",
-    "catalogVersion": null,
-    "validFrom": null,
-    "controlChangeEvidence": "El control no identifica esta tabla jurídica de forma inequívoca; su fila 9 llama 13.2.3 a Tributos.",
+    "catalogVersion": "1.9",
+    "validFrom": "2024-05-01",
+    "controlChangeEvidence": "El libro de control fila 9 etiqueta 13.2.3 como Tributos y no permite establecer cambios de esta tabla; no se usa para identificarla ni atribuirle cambios.",
+    "authorityReference": "Anexo Técnico FEV 1.9 §13.2.7.3 (cbc:AdditionalAccountID y tabla 13.2.3); Resolución DIAN 165 de 2023, arts. 59–60; Resolución DIAN 8 de 2024, art. 2; compilación vigente en Resolución DIAN 227 de 2025, arts. 1.5.1.10.1, 1.5.1.10.2 y 1.5.1.10.4.",
     "entries": [
       {
         "code": "1",

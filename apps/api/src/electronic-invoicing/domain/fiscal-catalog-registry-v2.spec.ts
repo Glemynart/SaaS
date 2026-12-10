@@ -1,5 +1,6 @@
 import {
   FISCAL_CATALOGS_V2,
+  findFiscalCatalogCandidates,
   resolveFiscalCatalogReference,
 } from './fiscal-catalog-registry-v2';
 
@@ -91,13 +92,6 @@ describe('fiscal catalog registry v2', () => {
       candidate: { code: 'O-13', label: 'Gran contribuyente' },
     });
     expect(
-      resolveFiscalCatalogReference('DIAN_FE_PERSON_TYPE', '1', AS_OF),
-    ).toMatchObject({
-      status: 'PENDING',
-      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
-      candidate: { code: '1', label: 'Persona Jurídica y asimiladas' },
-    });
-    expect(
       resolveFiscalCatalogReference('DIAN_FE_PRODUCT_SCHEME', '001', AS_OF),
     ).toMatchObject({
       status: 'PENDING',
@@ -123,6 +117,72 @@ describe('fiscal catalog registry v2', () => {
     if (taxpayerScheme.status === 'PENDING') {
       expect(taxpayerScheme.candidate?.note).toContain('@schemeAgencyID');
     }
+  });
+
+  it.each([
+    ['1', 'Persona Jurídica y asimiladas', 'B4'],
+    ['2', 'Persona Natural y asimiladas', 'B5'],
+  ])(
+    'resolves DIAN organization type %s with pinned source evidence',
+    (code, label, sourceCell) => {
+      expect(
+        resolveFiscalCatalogReference('DIAN_FE_PERSON_TYPE', code, AS_OF),
+      ).toMatchObject({
+        status: 'RESOLVED',
+        applicability: 'PREPARATION_DATE_ONLY',
+        reference: {
+          source: 'DIAN_FE_TOOLBOX',
+          catalogId: 'DIAN_FE_PERSON_TYPE',
+          catalogVersion: '1.9',
+          code,
+          label,
+          validFrom: '2024-05-01',
+          sourceEvidence: {
+            provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
+            verifiedAt: '2026-12-04',
+            archiveSha256:
+              '868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5',
+            sourceWorkbookPath:
+              'Anexo técnico/Tablas referenciadas/13.2.3. Tipo de organización jurídica (Personas Natural y Juridica) cbc AdditionalAccountID.xlsx',
+            sourceWorkbookSha256:
+              '9656a0689aa5516aecac1131f6f841c5305f579a76df379ca916d41bb80b295c',
+            worksheet: 'Hoja1',
+            sourceCell,
+            authorityReference:
+              'Anexo Técnico FEV 1.9 §13.2.7.3 (cbc:AdditionalAccountID y tabla 13.2.3); Resolución DIAN 165 de 2023, arts. 59–60; Resolución DIAN 8 de 2024, art. 2; compilación vigente en Resolución DIAN 227 de 2025, arts. 1.5.1.10.1, 1.5.1.10.2 y 1.5.1.10.4.',
+          },
+        },
+      });
+    },
+  );
+
+  it('keeps dates outside v1.9 and unmapped person types pending', () => {
+    expect(
+      resolveFiscalCatalogReference('DIAN_FE_PERSON_TYPE', '1', '2024-04-30'),
+    ).toMatchObject({
+      status: 'PENDING',
+      catalogVersion: '1.9',
+      reason: 'OUTSIDE_CATALOG_VALIDITY',
+    });
+    expect(
+      resolveFiscalCatalogReference('DIAN_FE_PERSON_TYPE', 'MATIAS-1', AS_OF),
+    ).toMatchObject({
+      status: 'PENDING',
+      catalogVersion: '1.9',
+      reason: 'CODE_NOT_FOUND',
+    });
+    expect(
+      resolveFiscalCatalogReference('DIAN_FE_PERSON_TYPE', '', AS_OF),
+    ).toMatchObject({ status: 'PENDING', reason: 'CODE_NOT_FOUND' });
+  });
+
+  it('does not expose a resolved person-type mapping as an unresolved candidate', () => {
+    expect(
+      findFiscalCatalogCandidates(
+        'DIAN_FE_PERSON_TYPE',
+        (entry) => entry.code === '1',
+      ),
+    ).toEqual([]);
   });
 
   it('keeps country, department, municipality, unit, and tax-type values traceable candidates', () => {
@@ -271,10 +331,17 @@ describe('fiscal catalog registry v2', () => {
       ['DIAN_FE_TAX_CLASSIFICATION', 0],
     ]);
     for (const catalog of FISCAL_CATALOGS_V2.filter(
-      (candidate) => candidate.source === 'DIAN_FE_TOOLBOX',
+      (candidate) =>
+        candidate.source === 'DIAN_FE_TOOLBOX' &&
+        candidate.id !== 'DIAN_FE_PERSON_TYPE',
     )) {
       expect(catalog.version).toBeNull();
       expect(catalog.validFrom).toBeNull();
     }
+    expect(
+      FISCAL_CATALOGS_V2.find(
+        (candidate) => candidate.id === 'DIAN_FE_PERSON_TYPE',
+      ),
+    ).toMatchObject({ version: '1.9', validFrom: '2024-05-01' });
   });
 });

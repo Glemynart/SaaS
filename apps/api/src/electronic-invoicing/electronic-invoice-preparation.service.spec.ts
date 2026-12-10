@@ -463,12 +463,16 @@ describe('ElectronicInvoicePreparationService', () => {
     expect(draft.buyer.currentMasterSuggestions.thirdParty?.personType).toBe(
       'JURIDICA',
     );
-    expect(draft.buyer.personType.resolution.status).toBe('PENDING');
-    expect(draft.pendingRequirements).toContainEqual(
-      expect.objectContaining({
-        code: 'BUYER_PERSON_TYPE_MAPPING',
-        path: 'buyer.commercialSnapshot.thirdParty.personType',
-      }),
+    expect(draft.buyer.personType.resolution).toMatchObject({
+      status: 'RESOLVED',
+      reference: {
+        code: '2',
+        catalogVersion: '1.9',
+        validFrom: '2024-05-01',
+      },
+    });
+    expect(draft.pendingRequirements).not.toContainEqual(
+      expect.objectContaining({ code: 'BUYER_PERSON_TYPE_MAPPING' }),
     );
     expect(draft.candidateSnapshotV2.status).toBe('NOT_BUILDABLE');
     expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
