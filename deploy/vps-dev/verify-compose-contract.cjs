@@ -284,6 +284,13 @@ const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dusema-compose-cont
 try {
   const e2eDockerfileContents = fs.readFileSync(e2eDockerfile, 'utf8');
   const demoLauncherContents = fs.readFileSync(demoLauncher, 'utf8');
+  const normalizedDemoLauncherContents = demoLauncherContents.replace(/\r\n/gu, '\n');
+  const initializeDemoStart = normalizedDemoLauncherContents.indexOf('initialize_demo() {');
+  const initializeDemoEnd = normalizedDemoLauncherContents.indexOf('\n}\n\ndemo_value()', initializeDemoStart);
+  const initializeDemoContents = normalizedDemoLauncherContents.slice(
+    initializeDemoStart,
+    initializeDemoEnd,
+  );
   const roleBootstrapContents = fs.readFileSync(roleBootstrap, 'utf8');
   const maintenanceProvisionerContents = fs.readFileSync(maintenanceProvisionerScript, 'utf8');
   const maintenanceCommandContents = fs.readFileSync(maintenanceCommand, 'utf8');
@@ -431,6 +438,10 @@ try {
       demoNetworkIdentityContents.includes('actual_driver" == bridge') &&
       demoNetworkIdentityContents.includes('docker inspect --format') &&
       demoLauncherContents.includes('assert_demo_networks') &&
+      initializeDemoStart >= 0 &&
+      initializeDemoEnd > initializeDemoStart &&
+      initializeDemoContents.includes('assert_pinned_source "$source_sha"') &&
+      initializeDemoContents.includes('assert_demo_networks') &&
       demoLauncherContents.includes('dusema_verify_demo_networks') &&
       /maintenance_action\(\)\s*\{\s*local action="\$1"\s*assert_demo_networks/u.test(
         demoLauncherContents,

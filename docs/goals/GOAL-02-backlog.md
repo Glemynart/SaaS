@@ -3654,9 +3654,11 @@ al cambiar el SHA del release. El arreglo propuesto usa nombres explícitos y
 volúmenes externos a Compose, conserva etiquetas y nombres lógicos estables,
 verifica propiedad, ruta y consumidores antes de preparar un release, iniciar
 servicios, ejecutar seeds, recovery o migraciones, y solo aprovisiona volúmenes
-nuevos cuando todos están ausentes. `status` y `stop` permanecen disponibles
-para diagnóstico y parada segura. El guard no lee contenido de volúmenes ni
-secretos; rechaza colisiones y consumidores de otros proyectos. Sus pruebas
-cubren metadata válida, falta de volumen, owner/project/nombre/path incorrectos,
-consumidor ajeno, inicialización completa y rechazo de volúmenes preexistentes.
-El PR y sus checks quedan pendientes antes de reintentar el upgrade.
+nuevos cuando todos están ausentes. La inicialización verifica también las
+redes y subredes existentes antes de crear volúmenes o iniciar contenedores.
+`status` y `stop` permanecen disponibles para diagnóstico y parada segura. El
+guard no lee contenido de volúmenes ni secretos; rechaza colisiones y
+consumidores de otros proyectos. Sus pruebas cubren metadata válida, falta de
+volumen, owner/project/nombre/path incorrectos, consumidor ajeno, inicialización
+completa y rechazo de volúmenes preexistentes. El PR y sus checks quedan
+pendientes antes de reintentar el upgrade.

@@ -171,6 +171,10 @@ están ausentes; si alguno ya existe, la inicialización se detiene y requiere
 revisar su propiedad. Nunca confirmar un prompt de Compose para recrear un
 volumen persistente.
 
+La inicialización también verifica primero que las redes existentes coincidan
+con la identidad y subredes autorizadas, antes de crear volúmenes o iniciar
+contenedores.
+
 La credencial de mantenimiento vive exclusivamente en
 `secrets/demo/db-maintenance-password` con modo `0400` y en su volumen
 file-backed dedicado. Solo bootstrap, los one-shots de concesión y revocación,

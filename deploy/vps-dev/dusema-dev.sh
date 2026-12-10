@@ -93,6 +93,7 @@ initialize_demo() {
   local resource_prefix owner_path
   source_sha="$(demo_value DUSEMA_SOURCE_SHA)" || fail 'The demo config does not have one source SHA.'
   assert_pinned_source "$source_sha"
+  assert_demo_networks
   resource_prefix="$(demo_value DUSEMA_STAGING_RESOURCE_PREFIX)" || fail 'The demo resource prefix is missing.'
   owner_path="$(demo_value DUSEMA_STAGING_OWNER_PATH)" || fail 'The demo owner path is missing.'
   [[ "$resource_prefix" == "$DEMO_PROJECT" && "$owner_path" == "$SOURCE/deploy/vps-dev" ]] || \
