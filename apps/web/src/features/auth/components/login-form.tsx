@@ -10,7 +10,12 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useLogin } from '@/features/auth/hooks/use-auth';
-import { authCopy, mapLoginError } from '@/features/auth/services/auth-copy';
+import { useAuthRateLimitCooldown } from '@/features/auth/hooks/use-auth-rate-limit-cooldown';
+import {
+  authCopy,
+  mapLoginError,
+  shouldClearLoginPassword,
+} from '@/features/auth/services/auth-copy';
 import { loginSchema, type LoginFormValues } from '@/features/auth/schemas/auth-schemas';
 import { AuthField } from './auth-field';
 import { PasswordInput } from './password-input';
@@ -36,6 +41,7 @@ const signals = [
 export function LoginForm() {
   const searchParams = useSearchParams();
   const login = useLogin();
+  const rateLimitCooldown = useAuthRateLimitCooldown(login.error, login.isError);
   const passwordRef = useRef<HTMLInputElement | null>(null);
   const form = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
@@ -56,11 +62,11 @@ export function LoginForm() {
   // Tras un error de credenciales: NIT y correo se conservan, la contraseña
   // se limpia y recibe el foco (AUTH-EXPERIENCE §5.3).
   useEffect(() => {
-    if (login.isError) {
+    if (login.isError && shouldClearLoginPassword(login.error)) {
       form.resetField('passwordPlain');
       passwordRef.current?.focus();
     }
-  }, [login.isError, form]);
+  }, [login.error, login.isError, form]);
 
   const passwordField = form.register('passwordPlain');
 
@@ -169,7 +175,12 @@ export function LoginForm() {
               </Link>
             </div>
 
-            <Button className="w-full" size="lg" type="submit" disabled={login.isPending}>
+            <Button
+              className="w-full"
+              size="lg"
+              type="submit"
+              disabled={login.isPending || rateLimitCooldown > 0}
+            >
               {login.isPending ? (
                 <Loader2 className="size-4 animate-spin" aria-hidden="true" />
               ) : null}

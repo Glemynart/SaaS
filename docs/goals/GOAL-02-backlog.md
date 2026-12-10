@@ -3585,3 +3585,41 @@ escritura hasta obtener sesión y consultar el estado existente. Browser E2E
 38/38 corresponde al check post-merge histórico; no se reejecutó contra la
 demo persistente. El detalle, recursos y comando de túnel constan en el informe
 de readiness citado arriba.
+
+### Corrección de límites de autenticación y manejo HTTP 429 — 2026-12-10
+
+La caracterización HTTP local reprodujo que las rutas de login, registro y
+refresh excluían únicamente `validateResetToken`; por ello una llamada podía
+consumir también otros buckets nombrados. Con los límites de producción, el
+cuarto login desde una misma IP se rechazaba por el bucket `register` (3/min),
+aunque no se hubiera registrado una cuenta. Las rutas compartían además los
+buckets de `forgotPassword` (3/hora) y `resetPassword` (5/15 min). El tracker
+observado es `req.ip`; Express conserva `trust proxy=false`, por lo que una
+cabecera `X-Forwarded-For` manipulada no sustituye la IP del socket.
+
+El candidato local centraliza los límites y aplica a cada operación solo su
+bucket previsto, conserva los valores de producción y comparte la política
+entre AppModule, controlador y pruebas. El BFF normaliza `Retry-After` sin
+exponer el nombre interno del bucket y devuelve 429 sin convertirlo en error de
+credenciales; la interfaz conserva el borrador/contraseña ante throttling,
+muestra el tiempo informado y no reintenta automáticamente las consultas de
+sesión tras un 429. Las pruebas HTTP API con límites de producción y las
+pruebas BFF/UI son locales: no equivalen a Browser E2E contra Dusema Dev ni a
+prueba de PostgreSQL/RLS.
+
+El 429 observado anteriormente en Dusema Dev no se atribuye retrospectivamente
+a un bucket exacto: el BFF antiguo no conservó su cabecera de diagnóstico y no
+hay registro remoto que permita reconstruir tracker/contador. No se reiniciaron
+servicios para limpiar contadores, no se repitieron escrituras de Alfa y el
+estado de contratos/desembolsos/soportes de Alfa sigue pendiente de conciliación
+GET después de actualizar la aplicación. El cambio local aún debe pasar por PR,
+CI y Browser E2E antes de actualizar Dusema Dev mediante su procedimiento
+existente.
+
+Validación de este candidato local: API `2 suites/20 pruebas` con entorno de
+test, más `1 suite/9 pruebas` ejecutada con límites de producción; Web
+`6 suites/9 pruebas`; typecheck API/Web, ESLint de los archivos afectados,
+Prettier y builds API/Web aprobados. Supertest ejercita HTTP/Nest/Throttler con
+servicios de dominio simulados; las pruebas BFF son unitarias. No es evidencia
+de dos sesiones reales, Browser E2E, persistencia ni PostgreSQL/RLS. Ningún
+servicio remoto fue actualizado durante esta validación.

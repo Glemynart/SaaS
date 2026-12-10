@@ -8,7 +8,12 @@ import { useForm } from 'react-hook-form';
 import { Alert } from '@/components/ui/alert';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { useResetPassword, useResetTokenValidation } from '@/features/auth/hooks/use-auth';
-import { authCopy, mapResetError } from '@/features/auth/services/auth-copy';
+import { useAuthRateLimitCooldown } from '@/features/auth/hooks/use-auth-rate-limit-cooldown';
+import {
+  authCopy,
+  mapResetError,
+  mapResetValidationError,
+} from '@/features/auth/services/auth-copy';
 import { resetSchema, type ResetFormValues } from '@/features/auth/schemas/auth-schemas';
 import { cn } from '@/lib/utils';
 import { AuthField } from './auth-field';
@@ -19,6 +24,11 @@ export function ResetForm() {
   const [tokenReady, setTokenReady] = useState(false);
   const reset = useResetPassword();
   const validation = useResetTokenValidation(token, tokenReady);
+  const validationCooldown = useAuthRateLimitCooldown(
+    validation.error,
+    validation.status === 'error',
+  );
+  const resetCooldown = useAuthRateLimitCooldown(reset.error, reset.isError);
   const terminalRef = useRef<HTMLDivElement | null>(null);
 
   const form = useForm<ResetFormValues>({
@@ -133,8 +143,14 @@ export function ResetForm() {
           {authCopy.resetValidationTitle}
         </h1>
         <div className="mt-8 w-full max-w-md space-y-4">
-          <Alert variant="destructive">{authCopy.resetValidationError}</Alert>
-          <Button className="w-full" size="lg" type="button" onClick={validation.retry}>
+          <Alert variant="destructive">{mapResetValidationError(validation.error)}</Alert>
+          <Button
+            className="w-full"
+            size="lg"
+            type="button"
+            disabled={validationCooldown > 0}
+            onClick={validation.retry}
+          >
             {authCopy.resetValidationRetry}
           </Button>
           <Link
@@ -200,7 +216,12 @@ export function ResetForm() {
               <span>{authCopy.resetNotice}</span>
             </p>
 
-            <Button className="w-full" size="lg" type="submit" disabled={reset.isPending}>
+            <Button
+              className="w-full"
+              size="lg"
+              type="submit"
+              disabled={reset.isPending || resetCooldown > 0}
+            >
               {reset.isPending ? (
                 <Loader2 className="size-4 animate-spin" aria-hidden="true" />
               ) : null}

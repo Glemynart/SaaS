@@ -1,3 +1,5 @@
+import { AuthRequestError, isRateLimitedAuthError } from '@/lib/auth-client';
+
 /**
  * Diccionario único de la superficie de entrada (AUTH-EXPERIENCE.md §10).
  * La interfaz nunca imprime mensajes crudos del backend: todo error
@@ -73,6 +75,7 @@ export function mapLoginError(error: unknown): string {
     // fetch falló antes de llegar al servidor (sin conexión / DNS)
     return authErrors.network;
   }
+  if (isRateLimitedAuthError(error)) return rateLimitMessage(error);
 
   const raw = error instanceof Error ? error.message : '';
 
@@ -95,6 +98,9 @@ export function mapRegisterError(error: unknown): { message: string; nitTaken: b
   if (/nit/i.test(raw) && /(registrad|exist|duplicad|uso)/i.test(raw)) {
     return { message: authErrors.nitTaken, nitTaken: true };
   }
+  if (isRateLimitedAuthError(error)) {
+    return { message: rateLimitMessage(error), nitTaken: false };
+  }
   if (/too many requests|throttler/i.test(raw)) {
     return { message: authErrors.tooManyAttempts, nitTaken: false };
   }
@@ -112,6 +118,7 @@ export function recoverConfirmationBody(email: string): string {
 /** Mapeo de errores de recuperación (§7.0/§7.7): sin estado "cuenta no encontrada". */
 export function mapForgotError(error: unknown): string {
   if (error instanceof TypeError) return authErrors.network;
+  if (isRateLimitedAuthError(error)) return rateLimitMessage(error);
   const raw = error instanceof Error ? error.message : '';
   if (/too many requests|throttler/i.test(raw)) return authErrors.tooManyAttempts;
   return authErrors.service;
@@ -125,6 +132,9 @@ export function mapResetError(error: unknown): { message: string; invalidToken: 
   if (error instanceof TypeError) {
     return { message: authErrors.network, invalidToken: false };
   }
+  if (isRateLimitedAuthError(error)) {
+    return { message: rateLimitMessage(error), invalidToken: false };
+  }
   const raw = error instanceof Error ? error.message : '';
   if (/too many requests|throttler/i.test(raw)) {
     return { message: authErrors.tooManyAttempts, invalidToken: false };
@@ -133,4 +143,29 @@ export function mapResetError(error: unknown): { message: string; invalidToken: 
     return { message: '', invalidToken: true };
   }
   return { message: authErrors.service, invalidToken: false };
+}
+
+export function mapResetValidationError(error: unknown): string {
+  if (isRateLimitedAuthError(error)) return rateLimitMessage(error);
+  if (error instanceof TypeError) return authErrors.network;
+  return authCopy.resetValidationError;
+}
+
+export function shouldClearLoginPassword(error: unknown): boolean {
+  return !isRateLimitedAuthError(error);
+}
+
+function rateLimitMessage(error: AuthRequestError): string {
+  const seconds = error.retryAfterSeconds;
+  if (seconds === undefined || seconds <= 0) return authErrors.tooManyAttempts;
+
+  if (seconds >= 3600) {
+    const hours = Math.ceil(seconds / 3600);
+    return `Demasiados intentos. Espera ${hours} ${hours === 1 ? 'hora' : 'horas'} antes de volver a intentarlo.`;
+  }
+  if (seconds >= 60) {
+    const minutes = Math.ceil(seconds / 60);
+    return `Demasiados intentos. Espera ${minutes} ${minutes === 1 ? 'minuto' : 'minutos'} antes de volver a intentarlo.`;
+  }
+  return `Demasiados intentos. Espera ${seconds} ${seconds === 1 ? 'segundo' : 'segundos'} antes de volver a intentarlo.`;
 }

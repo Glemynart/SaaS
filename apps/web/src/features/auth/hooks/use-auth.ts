@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
-import { authClient } from '@/lib/auth-client';
+import { authClient, isRateLimitedAuthError } from '@/lib/auth-client';
 import type {
   ForgotPasswordPayload,
   LoginPayload,
@@ -18,6 +18,7 @@ export function useResetTokenValidation(token: string, enabled: boolean) {
   const [result, setResult] = useState<{
     token: string;
     status: ResetTokenValidation;
+    error?: unknown;
   }>({ token: '', status: 'idle' });
 
   useEffect(() => {
@@ -34,8 +35,8 @@ export function useResetTokenValidation(token: string, enabled: boolean) {
       .then(({ valid }) => {
         if (current) setResult({ token, status: valid ? 'valid' : 'invalid' });
       })
-      .catch(() => {
-        if (current) setResult({ token, status: 'error' });
+      .catch((error: unknown) => {
+        if (current) setResult({ token, status: 'error', error });
       });
 
     return () => {
@@ -47,6 +48,7 @@ export function useResetTokenValidation(token: string, enabled: boolean) {
 
   return {
     status,
+    error: result.token === token ? result.error : undefined,
     retry: () => setAttempt((current) => current + 1),
   };
 }
@@ -55,6 +57,7 @@ export function useMe() {
   return useQuery({
     queryKey: ['auth', 'me'],
     queryFn: authClient.me,
+    retry: (failureCount, error) => !isRateLimitedAuthError(error) && failureCount < 3,
   });
 }
 
