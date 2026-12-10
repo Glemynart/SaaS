@@ -3662,3 +3662,48 @@ consumidores de otros proyectos. Sus pruebas cubren metadata válida, falta de
 volumen, owner/project/nombre/path incorrectos, consumidor ajeno, inicialización
 completa y rechazo de volúmenes preexistentes. El PR y sus checks quedan
 pendientes antes de reintentar el upgrade.
+
+### Seguimiento de autenticación y demo financiera persistente — 2026-12-10
+
+Esta actualización supersede los estados operativos anteriores de las
+secciones «Corrección de límites de autenticación» e «Identidad estable de
+volúmenes». PR #431 se integró en `1b90b7f17104e5f8e9bc5d3f6fdcb0eab8b8a261`
+y PR #433 en `60a0d9bf399d429e266d1af9f05b5d39d5a9665c`. CI y Browser E2E
+post-merge pasaron. La corrección conserva los límites productivos, asigna un
+solo bucket por operación, propaga `Retry-After` y evita que el BFF/UI trate
+429 como credenciales inválidas. El 429 histórico de la demo no puede
+atribuirse retrospectivamente a un bucket exacto.
+
+La instancia Dusema Dev existente se actualizó mediante su launcher, sin
+sustituir PostgreSQL ni su volumen. API, Web, PostgreSQL y Mail Sink están
+saludables; no hay migraciones pendientes y el manifiesto autenticado coincide
+con `133/133`. Bootstrap permanece `NOLOGIN`, runtime no puede modificar
+`_prisma_migrations`, y no quedaron membresías temporales del migrator. API y
+Web son imágenes ARM64 locales; sus digests y la evidencia operativa completa
+están en el [informe de readiness](GOAL-02-api-release-readiness-2026-12-09.md).
+
+La conciliación autenticada de la demo confirmó en Alfa y Beta: 2 clientes,
+3 productos, 4 facturas internas, 3 aplicaciones de recaudo y un balance de
+prueba de 8 filas cuadrado. Cada empresa tiene un contrato sintético vigente y
+un desembolso activo con soporte privado; ambos permanecen `SUPPORTED`, nunca
+`VERIFIED`, y no representan transferencias reales. Las pruebas GET cruzadas
+de contratos, desembolsos y soportes entre empresas respondieron 404. Los
+desembolsos sintéticos con fecha futura se cancelaron antes de registrar los
+reemplazos con fecha válida; el historial y los soportes previos se
+conservaron. No se repitió ninguna alta ambigua sin consultar primero su
+estado.
+
+La suite Browser E2E `38/38` pertenece al runner descartable de CI, no a la
+base persistente de demostración. La demo se comprobó aquí mediante login y
+lecturas autenticadas del BFF, APIs de nómina/desembolsos y descargas privadas;
+no se ejecutó un recorrido Playwright interactivo contra la base persistente.
+El acceso del propietario sigue usando túnel SSH a IP privadas actuales de
+contenedores, que pueden cambiar al recrearlos. No se verificaron en esta
+actualización la factura/costo real de Vercel u OCI. MATIAS permanece NO-GO
+para emitir; no hubo transmisión fiscal ni intervención de PILA.
+
+Siguiente prioridad: completar un smoke visual en navegador de la demo
+persistente a través del túnel privado y dejar al propietario
+un recorrido guiado por Alfa y Beta. Después, continuar H2 solo con tareas del
+backlog que no dependan de emisión MATIAS ni de decisiones comerciales
+pendientes.
