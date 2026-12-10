@@ -27,7 +27,11 @@ const validationHarness = path.join(
 );
 const localStagingRunbook = path.join(root, 'deploy/local-staging/README.md');
 const prepareUpgrade = path.join(__dirname, 'prepare-upgrade.sh');
+const prepareInstance = path.join(__dirname, 'prepare-instance.sh');
+const prepareE2EValidationProject = path.join(__dirname, 'prepare-e2e-validation-project.sh');
 const sha = 'a'.repeat(40);
+const demoNetworkSha = 'b'.repeat(40);
+const demoNetworkIdentity = path.join(__dirname, 'demo-network-identity.sh');
 const secretNames = [
   'db-bootstrap-password',
   'db-migrator-password',
@@ -181,7 +185,7 @@ function assertFileBackedRuntime(model, label, nodeEnv = 'production') {
   );
 }
 
-function assertLabels(model, label, owner) {
+function assertLabels(model, label, owner, networkSourceSha = sha) {
   for (const [serviceName, service] of Object.entries(model.services ?? {})) {
     const labels = service.labels ?? {};
     assert(labels['com.dusema.owner'] === owner, `${label} service ownership label is missing.`);
@@ -217,7 +221,7 @@ function assertLabels(model, label, owner) {
     const labels = resource.labels ?? {};
     assert(labels['com.dusema.owner'] === owner, `${label} network ownership label is missing.`);
     assert(
-      labels['com.dusema.source-sha'] === sha,
+      labels['com.dusema.source-sha'] === networkSourceSha,
       `${label} network source SHA label is missing.`,
     );
   }
@@ -250,6 +254,9 @@ try {
   const validationHarnessContents = fs.readFileSync(validationHarness, 'utf8');
   const localStagingRunbookContents = fs.readFileSync(localStagingRunbook, 'utf8');
   const prepareUpgradeContents = fs.readFileSync(prepareUpgrade, 'utf8');
+  const prepareInstanceContents = fs.readFileSync(prepareInstance, 'utf8');
+  const prepareE2EValidationContents = fs.readFileSync(prepareE2EValidationProject, 'utf8');
+  const demoNetworkIdentityContents = fs.readFileSync(demoNetworkIdentity, 'utf8');
   assert(
     e2eDockerfileContents.includes('pnpm --filter @saas/types build'),
     'E2E image must build @saas/types from the pinned source checkout.',
@@ -365,9 +372,32 @@ try {
   );
   assert(
     prepareUpgradeContents.includes('git -C "$SOURCE" status --porcelain') &&
+      prepareUpgradeContents.includes('dusema_verify_demo_networks') &&
+      prepareUpgradeContents.includes('replacement["DUSEMA_NETWORK_SOURCE_SHA"] = network_sha') &&
+      !prepareUpgradeContents.includes('replacement["DUSEMA_NETWORK_SOURCE_SHA"] = sha') &&
       prepareUpgradeContents.includes('mv -f -- "$temporary" "$CONFIG"') &&
-      !prepareUpgradeContents.includes('git -C "$SOURCE" pull'),
-    'Upgrade preparation must require a clean pinned SHA and update only its configuration atomically.',
+      !prepareUpgradeContents.includes('git -C "$SOURCE" pull') &&
+      prepareInstanceContents.includes('DUSEMA_NETWORK_SOURCE_SHA=$SHA') &&
+      prepareE2EValidationContents.includes('DUSEMA_NETWORK_SOURCE_SHA=$SHA'),
+    'Upgrade preparation must verify existing networks, preserve their creation SHA, require a clean source, and update only its configuration atomically.',
+  );
+  assert(
+    demoNetworkIdentityContents.includes('docker network inspect') &&
+      demoNetworkIdentityContents.includes('com.dusema.owner') &&
+      demoNetworkIdentityContents.includes('com.dusema.source-sha') &&
+      demoNetworkIdentityContents.includes('com.docker.compose.project') &&
+      demoNetworkIdentityContents.includes('com.docker.compose.network') &&
+      demoNetworkIdentityContents.includes('com.dusema.staging.owner-path') &&
+      demoNetworkIdentityContents.includes('actual_internal" == true') &&
+      demoNetworkIdentityContents.includes('actual_driver" == bridge') &&
+      demoNetworkIdentityContents.includes('docker inspect --format') &&
+      demoLauncherContents.includes('assert_demo_networks') &&
+      demoLauncherContents.includes('dusema_verify_demo_networks') &&
+      /maintenance_action\(\)\s*\{\s*local action="\$1"\s*assert_demo_networks/u.test(
+        demoLauncherContents,
+      ) &&
+      /assert_pinned_source "\$source_sha"\s*assert_demo_networks/u.test(demoLauncherContents),
+    'Persistent demo network operations must fail closed on any ownership or isolation mismatch.',
   );
   const vpsRunbookContents = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
   assert(
@@ -401,6 +431,7 @@ try {
   const demoEnv = path.join(temporaryRoot, 'demo.env');
   writeEnv(demoEnv, {
     DUSEMA_SOURCE_SHA: sha,
+    DUSEMA_NETWORK_SOURCE_SHA: demoNetworkSha,
     DUSEMA_STAGING_RESOURCE_PREFIX: 'dusema-contract-demo',
     DUSEMA_STAGING_OWNER_PATH: '/tmp/dusema-contract/demo',
     DUSEMA_STAGING_SECRETS_DIR: demoSecrets,
@@ -421,6 +452,7 @@ try {
   const validationEnv = path.join(temporaryRoot, 'validation.env');
   writeEnv(validationEnv, {
     DUSEMA_SOURCE_SHA: sha,
+    DUSEMA_NETWORK_SOURCE_SHA: sha,
     DUSEMA_STAGING_RESOURCE_PREFIX: 'dusema-contract-validation',
     DUSEMA_STAGING_OWNER_PATH: '/tmp/dusema-contract/validation',
     DUSEMA_STAGING_SECRETS_DIR: validationSecrets,
@@ -651,13 +683,14 @@ try {
       ),
     'The maintenance secret volume is mounted outside its five explicit provisioning/operation consumers.',
   );
-  assertLabels(demo, 'Persistent demo', 'dusema-dev-clean');
+  assertLabels(demo, 'Persistent demo', 'dusema-dev-clean', demoNetworkSha);
   assertLabels(
     demoAllProfiles,
     'Persistent demo with validation services modeled',
     'dusema-dev-clean',
+    demoNetworkSha,
   );
-  assertLabels(validation, 'Disposable validation', 'dusema-dev-clean-validation');
+  assertLabels(validation, 'Disposable validation', 'dusema-dev-clean-validation', sha);
   for (const serviceName of ['api', 'web', 'e2e']) {
     const demoImage = demoAllProfiles.services?.[serviceName]?.image;
     const validationImage = validation.services?.[serviceName]?.image;

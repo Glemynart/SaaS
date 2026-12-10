@@ -3612,9 +3612,21 @@ a un bucket exacto: el BFF antiguo no conservó su cabecera de diagnóstico y no
 hay registro remoto que permita reconstruir tracker/contador. No se reiniciaron
 servicios para limpiar contadores, no se repitieron escrituras de Alfa y el
 estado de contratos/desembolsos/soportes de Alfa sigue pendiente de conciliación
-GET después de actualizar la aplicación. El cambio local aún debe pasar por PR,
-CI y Browser E2E antes de actualizar Dusema Dev mediante su procedimiento
-existente.
+GET después de actualizar la aplicación. PR #431 integró la corrección en
+`main@1b90b7f17104e5f8e9bc5d3f6fdcb0eab8b8a261`; CI y Browser E2E pasaron y el
+flujo 38/38 también pasó en el proyecto descartable. La demo persistente aún
+requiere el upgrade del API/Web para recibir esa corrección.
+
+El primer upgrade a `1b90b7f` se detuvo antes de apagar API/Web y antes de
+ejecutar migraciones porque el contenedor one-shot de mantenimiento no quedó
+conectado a la red database existente. La diferencia se reprodujo como drift de
+la etiqueta `com.dusema.source-sha`: Compose la estaba tratando como identidad
+de red aunque cambia con cada release. No hubo cambio de base, volumen ni
+servicios. El incremento actual separa esa etiqueta como
+`DUSEMA_NETWORK_SOURCE_SHA`, verifica los nombres, propietario, proyecto,
+checkout propietario, internal, CIDR y contenedores de cada red, y backfillea la
+clave solo desde las tres etiquetas coincidentes. Hasta que el PR pase CI y se
+actualice el launcher remoto, no reintentar el upgrade ni modificar las redes.
 
 Validación de este candidato local: API `2 suites/20 pruebas` con entorno de
 test, más `1 suite/9 pruebas` ejecutada con límites de producción; Web

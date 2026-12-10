@@ -185,6 +185,9 @@ jobs:
       - name: Validate clean VPS deployment Compose contracts
         run: node deploy/vps-dev/verify-compose-contract.cjs
 
+      - name: Test persistent Dusema network identity guard
+        run: bash deploy/vps-dev/test-demo-network-identity.sh
+
       - name: Test E2E fixture role column privilege model
         run: node --test deploy/local-staging/provision-e2e-fixture-role.spec.cjs
 
@@ -192,6 +195,9 @@ jobs:
         run: |
           for script in \
             deploy/vps-dev/dusema-dev.sh \
+            deploy/vps-dev/demo-network-identity.sh \
+            deploy/vps-dev/prepare-upgrade.sh \
+            deploy/vps-dev/test-demo-network-identity.sh \
             deploy/vps-dev/prepare-e2e-validation-project.sh \
             deploy/vps-dev/prepare-instance.sh \
             deploy/vps-dev/prepare-validation-e2e-fixture-secret.sh; do

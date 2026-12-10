@@ -272,17 +272,17 @@ networks:
     internal: true
     labels:
       com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+      com.dusema.source-sha: ${DUSEMA_NETWORK_SOURCE_SHA:?Set DUSEMA_NETWORK_SOURCE_SHA}
   database:
     internal: true
     labels:
       com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+      com.dusema.source-sha: ${DUSEMA_NETWORK_SOURCE_SHA:?Set DUSEMA_NETWORK_SOURCE_SHA}
   mail:
     internal: true
     labels:
       com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+      com.dusema.source-sha: ${DUSEMA_NETWORK_SOURCE_SHA:?Set DUSEMA_NETWORK_SOURCE_SHA}
 
 volumes:
   postgres_data:
