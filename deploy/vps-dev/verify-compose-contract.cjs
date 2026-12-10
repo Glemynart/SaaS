@@ -467,10 +467,14 @@ try {
       vpsRunbookContents.includes(
         'Las actualizaciones posteriores usan exclusivamente el perfil `operations`',
       ) &&
+      vpsRunbookContents.includes('git checkout --detach "$SHA"') &&
+      vpsRunbookContents.includes('`detached HEAD`') &&
+      !vpsRunbookContents.includes('branch --show-current)" = main') &&
+      !vpsRunbookContents.includes('merge --ff-only "$SHA"') &&
       !vpsRunbookContents.includes(
         'La instalación nueva y las actualizaciones usan el mismo ciclo',
       ),
-    'The operator runbook must distinguish first-install bootstrap from maintenance upgrades.',
+    'The operator runbook must distinguish bootstrap from maintenance upgrades and pin releases on clean detached HEADs.',
   );
 
   const demoSecrets = path.join(temporaryRoot, 'demo-secrets');

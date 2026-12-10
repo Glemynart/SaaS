@@ -2220,6 +2220,7 @@ model Invoice {
   customerNitSnapshot               String?
   terceroRazonSocialSnapshot        String?
   terceroTipoDocumentoSnapshot      TipoDocIdentidad?
+  terceroTipoPersonaSnapshot        TipoPersona?
   terceroNumeroDocumentoSnapshot    String?
   terceroDigitoVerificacionSnapshot String?
 

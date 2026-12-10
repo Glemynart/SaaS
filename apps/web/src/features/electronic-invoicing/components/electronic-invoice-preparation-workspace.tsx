@@ -504,6 +504,14 @@ function PreparationDraftDetails({
               </dd>
             </div>
             <div>
+              <dt className="text-xs text-muted-foreground">Origen del tipo de persona</dt>
+              <dd>
+                {draft.buyer.commercialSnapshot.thirdParty.personType
+                  ? 'Tercero contable vinculado y validado al emitir esta factura.'
+                  : 'No existe en el snapshot histórico; no se completa desde el maestro actual.'}
+              </dd>
+            </div>
+            <div>
               <dt className="text-xs text-muted-foreground">Referencia fiscal</dt>
               <dd>{resolutionLabel(draft.buyer.documentType.resolution)}</dd>
             </div>
@@ -515,6 +523,11 @@ function PreparationDraftDetails({
           <p className="mt-3 text-xs text-muted-foreground">
             Maestro actual disponible:{' '}
             {draft.buyer.currentMasterSuggestions.customer ? 'sí, solo como referencia' : 'no'}.
+          </p>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Tipo de persona en el maestro actual (referencia mutable):{' '}
+            {draft.buyer.currentMasterSuggestions.thirdParty?.personType ?? 'no disponible'}. Esta
+            referencia no reemplaza el tipo congelado en la factura.
           </p>
         </article>
       </section>

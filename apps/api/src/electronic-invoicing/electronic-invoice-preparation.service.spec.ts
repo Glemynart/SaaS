@@ -98,6 +98,7 @@ function makeFixture(
             customerNitSnapshot: '900000001',
             terceroRazonSocialSnapshot: 'Tercero congelado',
             terceroTipoDocumentoSnapshot: 'NIT',
+            terceroTipoPersonaSnapshot: null,
             terceroNumeroDocumentoSnapshot: '900000001',
             terceroDigitoVerificacionSnapshot: '1',
             items: [
@@ -213,9 +214,9 @@ describe('ElectronicInvoicePreparationService', () => {
     });
     expect(f.getCapturedTenantSelect()).not.toHaveProperty('direccion');
     expect(f.getCapturedTenantSelect()).not.toHaveProperty('municipio');
-    expect(f.getCapturedInvoiceSelect()).not.toHaveProperty(
-      'terceroTipoPersonaSnapshot',
-    );
+    expect(f.getCapturedInvoiceSelect()).toMatchObject({
+      terceroTipoPersonaSnapshot: true,
+    });
     expect(f.prisma.perfilEmisorElectronico.findFirst).toHaveBeenCalledWith({
       where: { tenantId: 'tenant-a', ambiente: 'PRODUCCION' },
       select: {
@@ -391,7 +392,9 @@ describe('ElectronicInvoicePreparationService', () => {
   });
 
   it('does not silently treat changed buyer master identity as matching the frozen invoice', async () => {
-    const f = makeFixture();
+    const f = makeFixture(UserRole.ADMIN, {
+      terceroTipoPersonaSnapshot: 'NATURAL',
+    });
     f.prisma.customer.findFirst.mockResolvedValue({
       id: 'customer-a',
       razonSocial: 'Cliente cambiado',
@@ -434,6 +437,10 @@ describe('ElectronicInvoicePreparationService', () => {
         }),
         expect.objectContaining({
           code: 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          path: 'buyer.currentMasterSuggestions.thirdParty.personType',
+        }),
+        expect.objectContaining({
+          code: 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT',
           path: 'buyer.currentMasterSuggestions.thirdParty.documentNumber',
         }),
         expect.objectContaining({
@@ -449,7 +456,7 @@ describe('ElectronicInvoicePreparationService', () => {
     expect(draft.buyer.commercialSnapshot.thirdParty).toEqual({
       legalName: 'Tercero congelado',
       documentType: 'NIT',
-      personType: null,
+      personType: 'NATURAL',
       documentNumber: '900000001',
       verificationDigit: '1',
     });

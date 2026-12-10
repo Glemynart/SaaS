@@ -829,6 +829,7 @@ export class BillingService {
         terceroId: thirdParty.id,
         terceroRazonSocialSnapshot: this.thirdPartyName(thirdParty),
         terceroTipoDocumentoSnapshot: thirdParty.tipoDocumento,
+        terceroTipoPersonaSnapshot: thirdParty.tipoPersona,
         terceroNumeroDocumentoSnapshot: thirdParty.numeroDocumento,
         terceroDigitoVerificacionSnapshot: thirdParty.digitoVerificacion,
       },

@@ -94,6 +94,7 @@ export class ElectronicInvoicePreparationService {
             customerNitSnapshot: true,
             terceroRazonSocialSnapshot: true,
             terceroTipoDocumentoSnapshot: true,
+            terceroTipoPersonaSnapshot: true,
             terceroNumeroDocumentoSnapshot: true,
             terceroDigitoVerificacionSnapshot: true,
             items: {
@@ -255,6 +256,12 @@ export class ElectronicInvoicePreparationService {
           );
           addFrozenBuyerMismatch(
             sourceIntegrityIssues,
+            'buyer.currentMasterSuggestions.thirdParty.personType',
+            invoice.terceroTipoPersonaSnapshot,
+            thirdParty.tipoPersona,
+          );
+          addFrozenBuyerMismatch(
+            sourceIntegrityIssues,
             'buyer.currentMasterSuggestions.thirdParty.documentNumber',
             invoice.terceroNumeroDocumentoSnapshot,
             thirdParty.numeroDocumento,
@@ -296,9 +303,7 @@ export class ElectronicInvoicePreparationService {
             thirdPartyLegalNameSnapshot: invoice.terceroRazonSocialSnapshot,
             thirdPartyDocumentTypeSnapshot:
               invoice.terceroTipoDocumentoSnapshot,
-            // Billing does not persist a frozen person-type snapshot today.
-            // Do not promote the mutable ThirdParty master into that authority.
-            thirdPartyPersonTypeSnapshot: null,
+            thirdPartyPersonTypeSnapshot: invoice.terceroTipoPersonaSnapshot,
             thirdPartyDocumentNumberSnapshot:
               invoice.terceroNumeroDocumentoSnapshot,
             thirdPartyVerificationDigitSnapshot:

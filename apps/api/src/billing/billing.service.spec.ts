@@ -531,6 +531,7 @@ describe('BillingService', () => {
     status,
     customerRazonSocialSnapshot: 'Cliente Demo SAS',
     customerNitSnapshot: '900123456-7',
+    terceroTipoPersonaSnapshot: null,
     subtotal: new Prisma.Decimal(100),
     impuestos: new Prisma.Decimal(19),
     total: new Prisma.Decimal(119),
@@ -642,6 +643,7 @@ describe('BillingService', () => {
       customerRazonSocialSnapshot: 'Cliente Demo SAS',
       customerNitSnapshot: '900123456-7',
       terceroRazonSocialSnapshot: 'Cliente Demo SAS',
+      terceroTipoPersonaSnapshot: 'JURIDICA',
     });
     expect(result).toEqual(
       expect.objectContaining({
@@ -675,6 +677,29 @@ describe('BillingService', () => {
       data: { fechaEmision: Date };
     };
     expect(invoiceUpdate.data.fechaEmision).toEqual(emittedAt);
+  });
+
+  it('no modifica la identidad congelada ni vuelve a contabilizar una factura ya emitida', async () => {
+    const issuedInvoice = {
+      ...preparedInvoice(PrismaInvoiceStatus.ISSUED),
+      terceroTipoPersonaSnapshot: 'JURIDICA' as const,
+    };
+    txMock.invoice.findFirst.mockResolvedValue(issuedInvoice);
+    txMock.comprobanteContable.findFirst.mockResolvedValue({
+      id: 'voucher-1',
+      numero: 1,
+    });
+
+    const result = await service.updateInvoiceStatus(
+      'tenant-1',
+      'user-1',
+      'invoice-1',
+      { status: PrismaInvoiceStatus.ISSUED },
+    );
+
+    expect(result).toMatchObject({ terceroTipoPersonaSnapshot: 'JURIDICA' });
+    expect(txMock.invoice.update).not.toHaveBeenCalled();
+    expect(ledgerMock.registrarComprobante).not.toHaveBeenCalled();
   });
 
   it('impide emitir una factura cuyo vencimiento antecede la fecha comercial de emisión', async () => {
