@@ -57,10 +57,11 @@ function toolboxCatalog(
 }
 
 /**
- * Resolved entries require a proven validity interval. Toolbox values with a
- * pinned source are exposed only as candidates until their individual table
- * version and effective date are established. No MATIAS identifiers belong
- * in this registry.
+ * Resolved entries require a proven validity interval. A Toolbox table is
+ * resolvable only when its own Annex reference, legal adoption date, pinned
+ * workbook and source cell are documented. Other Toolbox tables remain
+ * candidates until their individual validity is established. No MATIAS
+ * identifiers belong in this registry.
  */
 export const FISCAL_CATALOGS_V2: readonly CatalogDescriptor[] = [
   {

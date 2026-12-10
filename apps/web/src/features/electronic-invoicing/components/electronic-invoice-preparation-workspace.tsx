@@ -830,6 +830,14 @@ function PaymentTermsDeclarationForm({
             <dd>{declaration.paymentDueDate ?? 'No aplica para contado'}</dd>
           </div>
           <div>
+            <dt className="text-xs text-muted-foreground">Referencia DIAN de forma de pago</dt>
+            <dd>
+              {payment.formCatalogResolution
+                ? resolutionLabel(payment.formCatalogResolution)
+                : 'Sin resolución de catálogo disponible.'}
+            </dd>
+          </div>
+          <div>
             <dt className="text-xs text-muted-foreground">Medio declarado</dt>
             <dd>
               {payment.means.declaration

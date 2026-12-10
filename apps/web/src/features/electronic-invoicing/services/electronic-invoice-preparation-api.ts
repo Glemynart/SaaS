@@ -417,11 +417,10 @@ function isFiscalPaymentDeclaration(value: unknown): boolean {
 
 function isOptionalPaymentFormResolution(value: unknown): boolean {
   if (value === undefined || value === null) return true;
-  return (
-    isCatalogResolution(value) &&
-    value.status === 'PENDING' &&
-    value.catalogId === 'DIAN_FE_PAYMENT_FORM'
-  );
+  if (!isCatalogResolution(value)) return false;
+  return value.status === 'PENDING'
+    ? value.catalogId === 'DIAN_FE_PAYMENT_FORM'
+    : value.reference.catalogId === 'DIAN_FE_PAYMENT_FORM';
 }
 
 function isPaymentMeansDeclaration(value: unknown): boolean {

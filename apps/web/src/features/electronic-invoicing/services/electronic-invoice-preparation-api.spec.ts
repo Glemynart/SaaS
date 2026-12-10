@@ -313,6 +313,64 @@ describe('electronic invoice preparation API client', () => {
     ).toBe(false);
   });
 
+  it('accepts a resolved payment-form reference while keeping payment means separate', () => {
+    const draft = electronicInvoicePreparationDraftFixture();
+    const withResolvedForm = {
+      ...draft,
+      payment: {
+        ...draft.payment,
+        status: 'TERMS_DECLARED',
+        declaration: {
+          id: 'declaration-synthetic-credit-1',
+          revision: 1,
+          paymentForm: 'CREDITO',
+          paymentDueDate: '2026-12-30',
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+          captureStage: 'AFTER_BILLING_ISSUE',
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+          technicalReferenceVersion: 'FEV_1.9',
+          attestedTermsAtSale: true,
+          actorType: 'HUMAN',
+          declaredAt: '2026-12-04T12:00:00.000Z',
+          capturedAt: '2026-12-04T12:00:00.000Z',
+        },
+        formCatalogResolution: {
+          status: 'RESOLVED',
+          applicability: 'PREPARATION_DATE_ONLY',
+          reference: {
+            source: 'DIAN_FE_TOOLBOX',
+            catalogId: 'DIAN_FE_PAYMENT_FORM',
+            catalogVersion: '1.9',
+            code: '2',
+            label: 'Crédito',
+            validFrom: '2024-05-01',
+          },
+        },
+        means: {
+          ...draft.payment.means,
+          declaration: null,
+        },
+      },
+    };
+
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(withResolvedForm)).toBe(true);
+    expect(
+      electronicInvoicePreparationApiContract.isPreparationDraft({
+        ...withResolvedForm,
+        payment: {
+          ...withResolvedForm.payment,
+          formCatalogResolution: {
+            ...withResolvedForm.payment.formCatalogResolution,
+            reference: {
+              ...withResolvedForm.payment.formCatalogResolution.reference,
+              catalogId: 'DIAN_FE_PAYMENT_MEANS',
+            },
+          },
+        },
+      }),
+    ).toBe(false);
+  });
+
   it('rejects a valid-looking draft for another invoice, environment, or tenant', async () => {
     const draft = electronicInvoicePreparationDraftFixture();
     jest.spyOn(global, 'fetch').mockResolvedValue({

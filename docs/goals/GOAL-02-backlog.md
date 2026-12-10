@@ -3835,3 +3835,71 @@ habilita emisión: los requisitos restantes conservan `NOT_BUILDABLE` y
 `NOT_AUTHORIZED`.
 
 Fuentes primarias: [índice técnico DIAN](https://micrositios.dian.gov.co/sistema-de-facturacion-electronica/documentacion-tecnica/), [Anexo Técnico FEV 1.9](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf), [Resolución DIAN 8 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0008_2024.htm), [Resolución DIAN 227 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0227_2025.htm).
+
+### H2 — Identificación fiscal y forma de pago DIAN — 2026-12-10
+
+Se completó la referencia de catálogo para preparación fiscal, sin habilitar
+emisión ni modificar facturas existentes. El Anexo Técnico FEV 1.9 §13.2.7.1
+vincula `cbc:CompanyID.@schemeName` y `sts:ProviderID.@schemeName` con la tabla
+13.2.1; §13.2.8.4.1 vincula la forma de pago `cbc:PaymentMeans/ID` con la tabla
+13.3.4.1. §13.2.8.4.2 trata por separado los medios de pago
+`cbc:PaymentMeansCode` y la tabla 13.3.4.2.
+
+La Resolución DIAN 165 de 2023 adopta el Anexo FEV 1.9; la Resolución 8 de 2024,
+art. 2, fijó su adopción para el 1 de mayo de 2024. La Resolución 227 de 2025
+compila las disposiciones vigentes sobre adopción y publicación de anexos. La
+revisión de las resoluciones 119/2024, 189/2024 y 202/2025 no encontró una
+modificación de las secciones 13.2.7.1, 13.2.8.4.1 ni de sus códigos de tabla;
+la documentación técnica DIAN consultada continúa ofreciendo el Anexo y la
+Caja de Herramientas FEV 1.9. La vigencia se deriva de la referencia normativa
+directa y de la adopción del Anexo, no de la fecha de descarga ni de la tabla de
+tipo de persona.
+
+La evidencia de Toolbox corresponde a `Caja de herramientas FE - V1.9 -
+(v2026-2)`, cuyo archivo ZIP fue registrado byte-idéntico al origen oficial con
+SHA-256 `868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5`.
+La tabla 13.2.1 está en `Hoja1` del workbook
+`13.2.1 Documento de identificación (Tipo de Identificador Fiscal).xlsx`, SHA
+`cddf3b2f221487925377c70650ed928d39fdfcf16e4ceb0f8122b34ea7e70fa2`; la tabla
+13.3.4.1 está en `Hoja1` de `13.3.4.1. Formas de Pago cbc PaymentMeans ID.xlsx`,
+SHA `c21d2095f77defade00d98bf730e0e9b695111bc38fa303e5cf749cb45e89da8`. Las
+hojas de control no dan versión/fecha individual para estas dos tablas; esa
+limitación queda registrada y no se utiliza como fecha de vigencia. No se
+publicó o verificó firma digital de la Caja.
+
+El cruce explícito entre el enum interno `TipoDocIdentidad` y el catálogo DIAN
+queda limitado a los valores ya soportados por SaaS: `CC → 13` (B6), `CE → 22`
+(B8), `TI → 12` (B5), `PA → 41` (B10), `NIT → 31` (B9), `PEP → 47` (B12) y
+`PPT → 48` (B13). El tipo interno `PC` (PEP-TUTOR) no tiene equivalencia
+curada en la tabla FEV y sigue pendiente; no se convierte a PEP o PPT. Los
+códigos DIAN permanecen separados de identificadores MATIAS. La referencia de
+NIT solo identifica el tipo documental: no prueba existencia, inscripción
+tributaria ni validez del número o dígito.
+
+Para el emisor, el tipo proviene explícitamente del campo NIT del Tenant. Para
+el adquirente, la resolución usa exclusivamente el snapshot congelado de la
+factura. Un snapshot histórico ausente, desconocido o fuera de vigencia sigue
+pendiente; diferencias y contradicciones con el maestro mutable se siguen
+presentando como alertas independientes y jamás completan o reemplazan el dato
+histórico. La resolución solo aplica a preparaciones desde el 2024-05-01 y no
+realiza backfills.
+
+En forma de pago, la declaración explícita `CONTADO → 1` (B5) o `CREDITO → 2`
+(B6) se resuelve para fechas de preparación desde el 2024-05-01. El plazo
+acordado/fecha de vencimiento continúa siendo un hecho de la declaración; no se
+deduce del saldo de cartera ni de recaudos posteriores. Los medios de pago
+siguen sin equivalencia resuelta porque la tabla 13.3.4.2 no tiene vigencia
+individual sustentada y ciertas categorías internas aún pueden ser ambiguas.
+La forma resuelta tampoco autoriza emisión, consume numeración, altera Ledger ni
+crea transmisiones.
+
+Pruebas focalizadas: los códigos soportados conservan evidencia de fuente,
+workbook, hoja y celda; códigos desconocidos, `PC`, snapshot ausente, fechas
+inválidas/anteriores y catálogos sin referencia directa permanecen pendientes.
+Las formas contado/crédito se resuelven desde la declaración explícita,
+mientras que el medio continúa pendiente y la emisión permanece
+`NOT_AUTHORIZED`. El borrador sigue `INCOMPLETE` y el candidato no es
+`BUILDABLE` por los demás requisitos abiertos (incluidos clasificación fiscal,
+precondiciones y autorización).
+
+Fuentes primarias: [Anexo Técnico FEV 1.9, §13.2.7.1 y tabla 13.2.1](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=723), [Anexo Técnico FEV 1.9, §13.2.8.4.1–.2](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=723), [documentación técnica DIAN](https://micrositios.dian.gov.co/sistema-de-facturacion-electronica/documentacion-tecnica/), [Resolución DIAN 165 de 2023, arts. 60–62, compilada](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0165_2023.htm), [Resolución DIAN 227 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0227_2025.htm), [Resolución DIAN 119 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0119_2024.htm), [Resolución DIAN 189 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0189_2024.htm), [Resolución DIAN 202 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0202_2025.htm).

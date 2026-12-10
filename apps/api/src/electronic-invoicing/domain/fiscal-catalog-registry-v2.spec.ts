@@ -50,35 +50,95 @@ describe('fiscal catalog registry v2', () => {
     ).toMatchObject({
       status: 'PENDING',
       reason: 'CODE_NOT_FOUND',
-      catalogVersion: null,
+      catalogVersion: '1.9',
     });
   });
 
-  it('exposes toolbox source candidates without asserting catalog validity', () => {
+  it.each([
+    [
+      'DIAN_FE_IDENTIFICATION_TYPE',
+      '31',
+      'NIT',
+      'B9',
+      'cddf3b2f221487925377c70650ed928d39fdfcf16e4ceb0f8122b34ea7e70fa2',
+      '13.2.7.1',
+    ],
+    [
+      'DIAN_FE_IDENTIFICATION_TYPE',
+      '13',
+      'Cédula de ciudadanía',
+      'B6',
+      'cddf3b2f221487925377c70650ed928d39fdfcf16e4ceb0f8122b34ea7e70fa2',
+      '13.2.7.1',
+    ],
+    [
+      'DIAN_FE_PAYMENT_FORM',
+      '1',
+      'Contado',
+      'B5',
+      'c21d2095f77defade00d98bf730e0e9b695111bc38fa303e5cf749cb45e89da8',
+      '13.2.8.4.1',
+    ],
+    [
+      'DIAN_FE_PAYMENT_FORM',
+      '2',
+      'Crédito',
+      'B6',
+      'c21d2095f77defade00d98bf730e0e9b695111bc38fa303e5cf749cb45e89da8',
+      '13.2.8.4.1',
+    ],
+  ] as const)(
+    'resolves %s code %s only with table-specific normative and workbook evidence',
+    (
+      catalogId,
+      code,
+      label,
+      sourceCell,
+      sourceWorkbookSha256,
+      annexSection,
+    ) => {
+      const resolution = resolveFiscalCatalogReference(catalogId, code, AS_OF);
+      expect(resolution).toMatchObject({
+        status: 'RESOLVED',
+        applicability: 'PREPARATION_DATE_ONLY',
+        reference: {
+          source: 'DIAN_FE_TOOLBOX',
+          catalogId,
+          catalogVersion: '1.9',
+          code,
+          label,
+          validFrom: '2024-05-01',
+          sourceEvidence: {
+            provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
+            verifiedAt: '2026-12-04',
+            archiveSha256:
+              '868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5',
+            sourceWorkbookSha256,
+            worksheet: 'Hoja1',
+            sourceCell,
+          },
+        },
+      });
+      if (resolution.status !== 'RESOLVED') {
+        throw new Error(`Expected ${catalogId} code ${code} to resolve`);
+      }
+      expect(resolution.reference.sourceEvidence?.authorityReference).toContain(
+        annexSection,
+      );
+    },
+  );
+
+  it('keeps other toolbox catalogs and later-table codes unresolved', () => {
     expect(
-      resolveFiscalCatalogReference('DIAN_FE_IDENTIFICATION_TYPE', '31', AS_OF),
+      resolveFiscalCatalogReference(
+        'DIAN_FE_IDENTIFICATION_TYPE',
+        'MATIAS-1',
+        AS_OF,
+      ),
     ).toMatchObject({
       status: 'PENDING',
-      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
-      catalogId: 'DIAN_FE_IDENTIFICATION_TYPE',
-      catalogVersion: null,
-      candidate: {
-        status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
-        provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
-        source: 'DIAN_FE_TOOLBOX',
-        code: '31',
-        label: 'NIT',
-        sourceCell: 'B9',
-        sourceWorkbookSha256:
-          'cddf3b2f221487925377c70650ed928d39fdfcf16e4ceb0f8122b34ea7e70fa2',
-      },
-    });
-    expect(
-      resolveFiscalCatalogReference('DIAN_FE_PAYMENT_FORM', '1', AS_OF),
-    ).toMatchObject({
-      status: 'PENDING',
-      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
-      candidate: { code: '1', label: 'Contado', sourceCell: 'B5' },
+      catalogVersion: '1.9',
+      reason: 'CODE_NOT_FOUND',
     });
     expect(
       resolveFiscalCatalogReference(
@@ -308,6 +368,31 @@ describe('fiscal catalog registry v2', () => {
         '2024-02-30',
       ),
     ).toMatchObject({ status: 'PENDING', reason: 'INVALID_AS_OF_DATE' });
+    for (const [catalogId, code] of [
+      ['DIAN_FE_IDENTIFICATION_TYPE', '31'],
+      ['DIAN_FE_PAYMENT_FORM', '1'],
+    ] as const) {
+      expect(
+        resolveFiscalCatalogReference(catalogId, code, '2024-04-30'),
+      ).toMatchObject({
+        status: 'PENDING',
+        catalogVersion: '1.9',
+        reason: 'OUTSIDE_CATALOG_VALIDITY',
+      });
+      expect(
+        resolveFiscalCatalogReference(catalogId, code, '2024-02-30'),
+      ).toMatchObject({
+        status: 'PENDING',
+        catalogVersion: '1.9',
+        reason: 'INVALID_AS_OF_DATE',
+      });
+      expect(
+        resolveFiscalCatalogReference(catalogId, code, '2024-05-01'),
+      ).toMatchObject({
+        status: 'RESOLVED',
+        applicability: 'PREPARATION_DATE_ONLY',
+      });
+    }
   });
 
   it('records candidate coverage without claiming unverified tables are usable', () => {
@@ -333,7 +418,11 @@ describe('fiscal catalog registry v2', () => {
     for (const catalog of FISCAL_CATALOGS_V2.filter(
       (candidate) =>
         candidate.source === 'DIAN_FE_TOOLBOX' &&
-        candidate.id !== 'DIAN_FE_PERSON_TYPE',
+        ![
+          'DIAN_FE_PERSON_TYPE',
+          'DIAN_FE_IDENTIFICATION_TYPE',
+          'DIAN_FE_PAYMENT_FORM',
+        ].includes(candidate.id),
     )) {
       expect(catalog.version).toBeNull();
       expect(catalog.validFrom).toBeNull();
@@ -343,5 +432,27 @@ describe('fiscal catalog registry v2', () => {
         (candidate) => candidate.id === 'DIAN_FE_PERSON_TYPE',
       ),
     ).toMatchObject({ version: '1.9', validFrom: '2024-05-01' });
+    expect(
+      FISCAL_CATALOGS_V2.find(
+        (candidate) => candidate.id === 'DIAN_FE_IDENTIFICATION_TYPE',
+      ),
+    ).toMatchObject({ version: '1.9', validFrom: '2024-05-01' });
+    expect(
+      FISCAL_CATALOGS_V2.find(
+        (candidate) => candidate.id === 'DIAN_FE_PAYMENT_FORM',
+      ),
+    ).toMatchObject({ version: '1.9', validFrom: '2024-05-01' });
+    for (const catalogId of [
+      'DIAN_FE_IDENTIFICATION_TYPE',
+      'DIAN_FE_PAYMENT_FORM',
+    ] as const) {
+      const catalog = FISCAL_CATALOGS_V2.find(
+        (candidate) => candidate.id === catalogId,
+      );
+      expect(catalog).toBeDefined();
+      expect(catalog?.entries.map(({ code }) => code).length).toBe(
+        new Set(catalog?.entries.map(({ code }) => code)).size,
+      );
+    }
   });
 });

@@ -62,9 +62,10 @@ export const DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2 = {
     "sourceWorkbookPath": "Anexo técnico/Tablas referenciadas/13.3.4.1. Formas de Pago cbc PaymentMeans ID.xlsx",
     "sourceWorkbookSha256": "c21d2095f77defade00d98bf730e0e9b695111bc38fa303e5cf749cb45e89da8",
     "worksheet": "Hoja1",
-    "catalogVersion": null,
-    "validFrom": null,
-    "controlChangeEvidence": "La tabla 13.3.4.1 no aparece en el control de cambios.",
+    "catalogVersion": "1.9",
+    "validFrom": "2024-05-01",
+    "controlChangeEvidence": "El control de cambios no individualiza la tabla 13.3.4.1. Su identidad se establece por la referencia expresa del Anexo Técnico FEV 1.9 §13.2.8.4.1; la vigencia se deriva de la adopción legal del Anexo, no de la hoja de control ni de la edición de descarga.",
+    "authorityReference": "Anexo Técnico FEV 1.9 §13.2.8.4.1 (cbc:PaymentMeans/@PaymentMeansID y tabla 13.3.4.1); Resolución DIAN 165 de 2023, arts. 59–60; Resolución DIAN 8 de 2024, art. 2 (adopción desde 2024-05-01); Resolución DIAN 227 de 2025, arts. 1.5.1.10.1, 1.5.1.10.2 y 1.5.1.10.4.",
     "entries": [
       {
         "code": "1",
@@ -474,11 +475,12 @@ export const DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2 = {
     "sourceWorkbookPath": "Anexo técnico/Tablas referenciadas/13.2.1 Documento de identificación (Tipo de Identificador Fiscal).xlsx",
     "sourceWorkbookSha256": "cddf3b2f221487925377c70650ed928d39fdfcf16e4ceb0f8122b34ea7e70fa2",
     "worksheet": "Hoja1",
-    "catalogVersion": null,
-    "validFrom": null,
-    "controlChangeEvidence": "El control (fila 8) enumera la tabla pero no registra versión, fecha ni modificación.",
+    "catalogVersion": "1.9",
+    "validFrom": "2024-05-01",
+    "controlChangeEvidence": "El control de cambios (fila 8) etiqueta la tabla 13.2.1, pero no registra versión, fecha ni modificación. Su identidad se establece por la referencia expresa del Anexo Técnico FEV 1.9 §13.2.7.1; la vigencia se deriva de la adopción legal del Anexo, no de la hoja de control ni de la edición de descarga.",
     "controlChangeRow": 8,
     "controlChangeLabel": "13.2.1 Documento de identificación (Tipo de Identificador Fiscal)",
+    "authorityReference": "Anexo Técnico FEV 1.9 §13.2.7.1 (cbc:CompanyID/@schemeName y sts:ProviderID/@schemeName; tabla 13.2.1); Resolución DIAN 165 de 2023, arts. 59–60; Resolución DIAN 8 de 2024, art. 2 (adopción desde 2024-05-01); Resolución DIAN 227 de 2025, arts. 1.5.1.10.1, 1.5.1.10.2 y 1.5.1.10.4.",
     "entries": [
       {
         "code": "10",
