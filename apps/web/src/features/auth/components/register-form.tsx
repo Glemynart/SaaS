@@ -8,6 +8,7 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useRegister } from '@/features/auth/hooks/use-auth';
+import { useAuthRateLimitCooldown } from '@/features/auth/hooks/use-auth-rate-limit-cooldown';
 import { registerSchema, type RegisterFormValues } from '@/features/auth/schemas/auth-schemas';
 import { authCopy, mapRegisterError } from '@/features/auth/services/auth-copy';
 import { AuthField } from './auth-field';
@@ -15,6 +16,7 @@ import { PasswordInput } from './password-input';
 
 export function RegisterForm() {
   const register = useRegister();
+  const rateLimitCooldown = useAuthRateLimitCooldown(register.error, register.isError);
   const form = useForm<RegisterFormValues>({
     resolver: zodResolver(registerSchema),
     defaultValues: {
@@ -216,7 +218,12 @@ export function RegisterForm() {
 
           {/* Pie del folio: la firma de fundación */}
           <div className="border-t border-border-soft p-6 sm:px-8">
-            <Button className="w-full" size="lg" type="submit" disabled={register.isPending}>
+            <Button
+              className="w-full"
+              size="lg"
+              type="submit"
+              disabled={register.isPending || rateLimitCooldown > 0}
+            >
               {register.isPending ? (
                 <Loader2 className="size-4 animate-spin" aria-hidden="true" />
               ) : null}

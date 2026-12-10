@@ -9,6 +9,7 @@ import { Alert } from '@/components/ui/alert';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useForgotPassword } from '@/features/auth/hooks/use-auth';
+import { useAuthRateLimitCooldown } from '@/features/auth/hooks/use-auth-rate-limit-cooldown';
 import {
   authCopy,
   mapForgotError,
@@ -20,6 +21,7 @@ import { AuthField } from './auth-field';
 
 export function RecoverForm() {
   const forgot = useForgotPassword();
+  const rateLimitCooldown = useAuthRateLimitCooldown(forgot.error, forgot.isError);
   const [sentTo, setSentTo] = useState('');
   const confirmationRef = useRef<HTMLDivElement | null>(null);
   const [confirmationVisible, setConfirmationVisible] = useState(false);
@@ -166,7 +168,12 @@ export function RecoverForm() {
               />
             </AuthField>
 
-            <Button className="w-full" size="lg" type="submit" disabled={forgot.isPending}>
+            <Button
+              className="w-full"
+              size="lg"
+              type="submit"
+              disabled={forgot.isPending || rateLimitCooldown > 0}
+            >
               {forgot.isPending ? (
                 <Loader2 className="size-4 animate-spin" aria-hidden="true" />
               ) : null}

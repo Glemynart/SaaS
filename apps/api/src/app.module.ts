@@ -26,6 +26,7 @@ import { StorageModule } from './storage/storage.module';
 import { PdfRenderModule } from './pdf-render/pdf-render.module';
 import { AccountingModule } from './accounting/accounting.module';
 import { ThrottlerModule } from '@nestjs/throttler';
+import { authThrottlerOptions } from './security/auth-rate-limiting';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TenantContextModule } from './tenant-context/tenant-context.module';
 import { TenantPrismaModule } from './tenant-prisma/tenant-prisma.module';
@@ -38,16 +39,6 @@ import { HealthModule } from './health/health.module';
 import { HttpObservabilityMiddleware } from './observability/http-observability.middleware';
 import { PlatformAdminModule } from './platform-admin/platform-admin.module';
 import { ElectronicInvoicingModule } from './electronic-invoicing/electronic-invoicing.module';
-
-// The browser smoke suite creates four tenants from one local IP. The guard
-// evaluates every global bucket on each auth route, so test-only headroom for
-// registration and login avoids cross-bucket interference without changing
-// production limits.
-const REGISTER_RATE_LIMIT = process.env.NODE_ENV === 'test' ? 50 : 3;
-const LOGIN_RATE_LIMIT = process.env.NODE_ENV === 'test' ? 50 : 5;
-const FORGOT_PASSWORD_RATE_LIMIT = process.env.NODE_ENV === 'test' ? 10 : 3;
-const VALIDATE_RESET_TOKEN_RATE_LIMIT =
-  process.env.NODE_ENV === 'test' ? 50 : 5;
 
 @Module({
   imports: [
@@ -86,39 +77,7 @@ const VALIDATE_RESET_TOKEN_RATE_LIMIT =
     BatchDocumentGenerationModule,
     HealthModule,
     PlatformAdminModule,
-    ThrottlerModule.forRoot([
-      {
-        name: 'login',
-        ttl: 60000,
-        limit: LOGIN_RATE_LIMIT,
-      },
-      {
-        name: 'register',
-        ttl: 60000,
-        limit: REGISTER_RATE_LIMIT,
-      },
-      {
-        name: 'refresh',
-        ttl: 60000,
-        limit: process.env.NODE_ENV === 'test' ? 50 : 10,
-      },
-      {
-        name: 'forgotPassword',
-        ttl: 3600000,
-        limit:
-          process.env.NODE_ENV === 'test' ? 50 : FORGOT_PASSWORD_RATE_LIMIT,
-      },
-      {
-        name: 'resetPassword',
-        ttl: 900000,
-        limit: process.env.NODE_ENV === 'test' ? 50 : 5,
-      },
-      {
-        name: 'validateResetToken',
-        ttl: 900000,
-        limit: VALIDATE_RESET_TOKEN_RATE_LIMIT,
-      },
-    ]),
+    ThrottlerModule.forRoot(authThrottlerOptions()),
     ScheduleModule.forRoot(),
   ],
   controllers: [AppController],

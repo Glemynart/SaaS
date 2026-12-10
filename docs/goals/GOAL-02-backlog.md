@@ -3559,3 +3559,67 @@ incremental previsto es USD 0 sobre la VM existente; la factura OCI no fue
 consultada. El SHA de instalación se fijará al `main` resultante del PR, y el
 backlog no considera la instancia aceptada hasta verificar migraciones por
 manifest exacto, roles, RLS, Browser E2E, Chromium/PDF y acceso por túnel.
+
+### Instalación limpia de Dusema Dev y mantenimiento PostgreSQL — 2026-12-09
+
+La anotación anterior refleja el estado previo al merge y a la instalación; ya
+no describe el estado remoto actual. El PR #429 quedó integrado y se instaló en
+el VPS ARM64 el SHA `eb73c384cbe84ce3dfcc765ab4bdf814a8f8ae12`, que coincide
+con `origin/main`. Las imágenes API/Web son ARM64 nativas, con digests
+registrados en `GOAL-02-api-release-readiness-2026-12-09.md`. El volumen
+`dusema-dev-clean-demo-postgres-data` es exclusivo del proyecto Dusema y la
+verificación autenticada pasó `133/133` migraciones con manifiesto exacto.
+
+La comprobación real de runtime confirmó `staging_bootstrap` en `NOLOGIN`,
+`staging_runtime` restringido y sin acceso a `_prisma_migrations`; el estado de
+mantenimiento es `migration_memberships=none`. API, Web, PostgreSQL y Mail Sink
+están saludables, no publican puertos y solo usan redes internas del proyecto.
+Esto cierra el incidente de actualización de PostgreSQL mediante instalación
+limpia, no certifica GOAL-02 ni producción.
+
+Seeds sintéticos de dos tenants terminaron para nómina causada, Ledger,
+facturas y recaudos. El recorrido de contratos y desembolsos aún no puede
+declararse completo: una llamada de escritura de Alfa tuvo salida truncada y la
+lectura de reconciliación quedó bloqueada por HTTP 429 en login. No repetir esa
+escritura hasta obtener sesión y consultar el estado existente. Browser E2E
+38/38 corresponde al check post-merge histórico; no se reejecutó contra la
+demo persistente. El detalle, recursos y comando de túnel constan en el informe
+de readiness citado arriba.
+
+### Corrección de límites de autenticación y manejo HTTP 429 — 2026-12-10
+
+La caracterización HTTP local reprodujo que las rutas de login, registro y
+refresh excluían únicamente `validateResetToken`; por ello una llamada podía
+consumir también otros buckets nombrados. Con los límites de producción, el
+cuarto login desde una misma IP se rechazaba por el bucket `register` (3/min),
+aunque no se hubiera registrado una cuenta. Las rutas compartían además los
+buckets de `forgotPassword` (3/hora) y `resetPassword` (5/15 min). El tracker
+observado es `req.ip`; Express conserva `trust proxy=false`, por lo que una
+cabecera `X-Forwarded-For` manipulada no sustituye la IP del socket.
+
+El candidato local centraliza los límites y aplica a cada operación solo su
+bucket previsto, conserva los valores de producción y comparte la política
+entre AppModule, controlador y pruebas. El BFF normaliza `Retry-After` sin
+exponer el nombre interno del bucket y devuelve 429 sin convertirlo en error de
+credenciales; la interfaz conserva el borrador/contraseña ante throttling,
+muestra el tiempo informado y no reintenta automáticamente las consultas de
+sesión tras un 429. Las pruebas HTTP API con límites de producción y las
+pruebas BFF/UI son locales: no equivalen a Browser E2E contra Dusema Dev ni a
+prueba de PostgreSQL/RLS.
+
+El 429 observado anteriormente en Dusema Dev no se atribuye retrospectivamente
+a un bucket exacto: el BFF antiguo no conservó su cabecera de diagnóstico y no
+hay registro remoto que permita reconstruir tracker/contador. No se reiniciaron
+servicios para limpiar contadores, no se repitieron escrituras de Alfa y el
+estado de contratos/desembolsos/soportes de Alfa sigue pendiente de conciliación
+GET después de actualizar la aplicación. El cambio local aún debe pasar por PR,
+CI y Browser E2E antes de actualizar Dusema Dev mediante su procedimiento
+existente.
+
+Validación de este candidato local: API `2 suites/20 pruebas` con entorno de
+test, más `1 suite/9 pruebas` ejecutada con límites de producción; Web
+`6 suites/9 pruebas`; typecheck API/Web, ESLint de los archivos afectados,
+Prettier y builds API/Web aprobados. Supertest ejercita HTTP/Nest/Throttler con
+servicios de dominio simulados; las pruebas BFF son unitarias. No es evidencia
+de dos sesiones reales, Browser E2E, persistencia ni PostgreSQL/RLS. Ningún
+servicio remoto fue actualizado durante esta validación.

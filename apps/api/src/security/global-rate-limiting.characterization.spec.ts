@@ -21,43 +21,13 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../app.module';
 import { AuthController } from '../auth/auth.controller';
+import {
+  AUTH_RATE_LIMIT_BUCKETS,
+  authThrottlerOptions,
+  type AuthRateLimitBucket,
+} from './auth-rate-limiting';
 
-const THROTTLER_LIMIT = 'THROTTLER:LIMIT';
-const THROTTLER_TTL = 'THROTTLER:TTL';
 const THROTTLER_SKIP = 'THROTTLER:SKIP';
-
-const AUTH_THROTTLERS = [
-  {
-    name: 'login',
-    ttl: 60_000,
-    limit: process.env.NODE_ENV === 'test' ? 50 : 5,
-  },
-  {
-    name: 'register',
-    ttl: 60_000,
-    limit: process.env.NODE_ENV === 'test' ? 50 : 3,
-  },
-  {
-    name: 'refresh',
-    ttl: 60_000,
-    limit: process.env.NODE_ENV === 'test' ? 50 : 10,
-  },
-  {
-    name: 'forgotPassword',
-    ttl: 3_600_000,
-    limit: process.env.NODE_ENV === 'test' ? 50 : 3,
-  },
-  {
-    name: 'resetPassword',
-    ttl: 900_000,
-    limit: process.env.NODE_ENV === 'test' ? 50 : 5,
-  },
-  {
-    name: 'validateResetToken',
-    ttl: 900_000,
-    limit: process.env.NODE_ENV === 'test' ? 50 : 5,
-  },
-] as const;
 
 type AuthThrottleMethod =
   | 'register'
@@ -65,7 +35,18 @@ type AuthThrottleMethod =
   | 'refresh'
   | 'forgotPassword'
   | 'resetPassword'
-  | 'validateResetToken';
+  | 'validateResetToken'
+  | 'acceptInvitation';
+
+const AUTH_ROUTE_BUCKETS: Record<AuthThrottleMethod, AuthRateLimitBucket> = {
+  register: 'register',
+  login: 'login',
+  refresh: 'refresh',
+  forgotPassword: 'forgotPassword',
+  resetPassword: 'resetPassword',
+  validateResetToken: 'validateResetToken',
+  acceptInvitation: 'resetPassword',
+};
 
 function getAuthHandler(methodName: AuthThrottleMethod): object {
   const handler = Object.getOwnPropertyDescriptor(
@@ -101,7 +82,7 @@ describe('Global Rate Limiting operational characterization', () => {
     await ipApplication.close();
   });
 
-  it('keeps production Auth throttlers unchanged', () => {
+  it('keeps production and test Auth policies centralized in AppModule', () => {
     const imports = (Reflect.getMetadata('imports', AppModule) ??
       []) as unknown[];
     const throttlerModule = imports.find(
@@ -121,7 +102,18 @@ describe('Global Rate Limiting operational characterization', () => {
     ) as { useValue?: ThrottlerModuleOptions } | undefined;
     const options = optionsProvider?.useValue;
 
-    expect(options).toEqual(AUTH_THROTTLERS);
+    expect(options).toEqual(authThrottlerOptions());
+    expect(authThrottlerOptions('production')).toEqual([
+      { name: 'login', ttl: 60_000, limit: 5 },
+      { name: 'register', ttl: 60_000, limit: 3 },
+      { name: 'refresh', ttl: 60_000, limit: 10 },
+      { name: 'forgotPassword', ttl: 3_600_000, limit: 3 },
+      { name: 'resetPassword', ttl: 900_000, limit: 5 },
+      { name: 'validateResetToken', ttl: 900_000, limit: 5 },
+    ]);
+    expect(authThrottlerOptions('test').map(({ limit }) => limit)).toEqual(
+      Array(6).fill(50),
+    );
     expect(Array.isArray(options)).toBe(true);
     expect(
       (options as Array<{ name?: string }>).some(
@@ -140,99 +132,22 @@ describe('Global Rate Limiting operational characterization', () => {
     expect(Reflect.getMetadata(HTTP_CODE_METADATA, handler)).toBe(200);
   });
 
-  it.each([
-    // Browser smoke tests register four independent tenants in NODE_ENV=test;
-    // production keeps the existing limit of three registrations per minute.
-    ['register', 'register', process.env.NODE_ENV === 'test' ? 50 : 3, 60_000],
-    ['login', 'login', process.env.NODE_ENV === 'test' ? 50 : 5, 60_000],
-    ['refresh', 'refresh', process.env.NODE_ENV === 'test' ? 50 : 10, 60_000],
-    [
-      'forgotPassword',
-      'forgotPassword',
-      process.env.NODE_ENV === 'test' ? 50 : 3,
-      3_600_000,
-    ],
-    [
-      'resetPassword',
-      'resetPassword',
-      process.env.NODE_ENV === 'test' ? 50 : 5,
-      900_000,
-    ],
-    [
-      'validateResetToken',
-      'validateResetToken',
-      process.env.NODE_ENV === 'test' ? 50 : 5,
-      900_000,
-    ],
-  ] as const)(
-    'preserves the %s endpoint metadata',
-    (methodName, throttlerName, limit, ttl) => {
+  it.each(
+    Object.entries(AUTH_ROUTE_BUCKETS) as Array<
+      [AuthThrottleMethod, AuthRateLimitBucket]
+    >,
+  )(
+    'applies only the %s operation bucket to its route',
+    (methodName, activeBucket) => {
       const handler = getAuthHandler(methodName);
 
-      expect(
-        Reflect.getMetadata(`${THROTTLER_LIMIT}${throttlerName}`, handler),
-      ).toBe(limit);
-      expect(
-        Reflect.getMetadata(`${THROTTLER_TTL}${throttlerName}`, handler),
-      ).toBe(ttl);
-    },
-  );
-
-  it('records the current Auth bucket coexistence without changing it', () => {
-    for (const methodName of ['register', 'login', 'refresh'] as const) {
-      const handler = getAuthHandler(methodName);
-      for (const { name } of AUTH_THROTTLERS) {
-        expect(Reflect.getMetadata(`${THROTTLER_SKIP}${name}`, handler)).toBe(
-          name === 'validateResetToken' ? true : undefined,
+      for (const bucket of Object.keys(AUTH_RATE_LIMIT_BUCKETS)) {
+        expect(Reflect.getMetadata(`${THROTTLER_SKIP}${bucket}`, handler)).toBe(
+          bucket !== activeBucket,
         );
       }
-    }
-
-    const forgotPassword = getAuthHandler('forgotPassword');
-    expect(Reflect.getMetadata(`${THROTTLER_SKIP}login`, forgotPassword)).toBe(
-      true,
-    );
-    expect(
-      Reflect.getMetadata(`${THROTTLER_SKIP}register`, forgotPassword),
-    ).toBe(true);
-    expect(
-      Reflect.getMetadata(`${THROTTLER_SKIP}refresh`, forgotPassword),
-    ).toBe(true);
-    expect(
-      Reflect.getMetadata(`${THROTTLER_SKIP}resetPassword`, forgotPassword),
-    ).toBe(true);
-    expect(
-      Reflect.getMetadata(
-        `${THROTTLER_SKIP}validateResetToken`,
-        forgotPassword,
-      ),
-    ).toBe(true);
-
-    const resetPassword = getAuthHandler('resetPassword');
-    expect(Reflect.getMetadata(`${THROTTLER_SKIP}login`, resetPassword)).toBe(
-      true,
-    );
-    expect(
-      Reflect.getMetadata(`${THROTTLER_SKIP}register`, resetPassword),
-    ).toBe(true);
-    expect(Reflect.getMetadata(`${THROTTLER_SKIP}refresh`, resetPassword)).toBe(
-      true,
-    );
-    expect(
-      Reflect.getMetadata(`${THROTTLER_SKIP}forgotPassword`, resetPassword),
-    ).toBe(true);
-    expect(
-      Reflect.getMetadata(`${THROTTLER_SKIP}validateResetToken`, resetPassword),
-    ).toBe(true);
-
-    const validateResetToken = getAuthHandler('validateResetToken');
-    for (const { name } of AUTH_THROTTLERS) {
-      if (name === 'validateResetToken') continue;
-      expect(
-        Reflect.getMetadata(`${THROTTLER_SKIP}${name}`, validateResetToken),
-      ).toBe(true);
-    }
-  });
+    },
+  );
 
   it('confirms that no global guard is registered in AppModule', () => {
     const providers = (Reflect.getMetadata('providers', AppModule) ??

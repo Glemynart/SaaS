@@ -15,6 +15,31 @@ type ApiEnvelope<T> = T & {
   message?: string;
 };
 
+export class AuthRequestError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly retryAfterSeconds?: number,
+  ) {
+    super(message);
+    this.name = 'AuthRequestError';
+  }
+}
+
+export function isRateLimitedAuthError(error: unknown): error is AuthRequestError {
+  return error instanceof AuthRequestError && error.status === 429;
+}
+
+function parseRetryAfterSeconds(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+
+  const retryAt = Date.parse(value);
+  if (Number.isNaN(retryAt)) return undefined;
+  return Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
@@ -27,7 +52,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const body = (await response.json().catch(() => ({}))) as ApiEnvelope<T>;
 
   if (!response.ok) {
-    throw new Error(body.message ?? 'No se pudo completar la solicitud.');
+    throw new AuthRequestError(
+      body.message ?? 'No se pudo completar la solicitud.',
+      response.status,
+      parseRetryAfterSeconds(response.headers.get('Retry-After')),
+    );
   }
 
   return body as T;

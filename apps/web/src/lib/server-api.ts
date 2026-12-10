@@ -27,9 +27,45 @@ export class BackendError extends Error {
   constructor(
     message: string,
     public readonly status: number,
+    public readonly retryAfterSeconds?: number,
   ) {
     super(message);
   }
+}
+
+const AUTH_THROTTLER_BUCKETS = [
+  'login',
+  'register',
+  'refresh',
+  'forgotPassword',
+  'resetPassword',
+  'validateResetToken',
+] as const;
+
+function retryAfterSeconds(headers: Headers): number | undefined {
+  const standard = headers.get('retry-after');
+  if (standard) {
+    const seconds = Number(standard);
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+
+    const retryAt = Date.parse(standard);
+    if (!Number.isNaN(retryAt)) {
+      return Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+    }
+  }
+
+  // NestJS Throttler v6 emits suffixed bucket headers in milliseconds. Only
+  // accept known Auth buckets and normalize the value for the BFF contract.
+  for (const bucket of AUTH_THROTTLER_BUCKETS) {
+    const raw = headers.get(`retry-after-${bucket}`);
+    if (raw === null) continue;
+    const milliseconds = Number(raw);
+    if (Number.isFinite(milliseconds) && milliseconds >= 0) {
+      return Math.ceil(milliseconds / 1000);
+    }
+  }
+
+  return undefined;
 }
 
 export async function backendFetch<T>(
@@ -62,7 +98,7 @@ export async function backendFetch<T>(
       ? body.message.join(' ')
       : (body?.message ?? body?.error ?? 'No se pudo completar la solicitud.');
 
-    throw new BackendError(message, response.status);
+    throw new BackendError(message, response.status, retryAfterSeconds(response.headers));
   }
 
   return (await response.json()) as T;
@@ -70,7 +106,15 @@ export async function backendFetch<T>(
 
 export function jsonError(error: unknown) {
   if (error instanceof BackendError) {
-    return NextResponse.json({ message: error.message }, { status: error.status });
+    const headers = new Headers();
+    if (error.retryAfterSeconds !== undefined) {
+      headers.set('Retry-After', String(error.retryAfterSeconds));
+    }
+    const message =
+      error.status === 429
+        ? 'Demasiadas solicitudes. Espera el tiempo indicado antes de volver a intentarlo.'
+        : error.message;
+    return NextResponse.json({ message }, { status: error.status, headers });
   }
 
   return NextResponse.json(

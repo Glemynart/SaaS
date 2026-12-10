@@ -23,19 +23,11 @@ import { ActiveTenantGuard } from './guards/active-tenant.guard';
 import { CurrentUser } from './decorators/current-user.decorator';
 import type { CurrentUserPayload } from './decorators/current-user.decorator';
 import type { Request } from 'express';
-import { ThrottlerGuard, Throttle, SkipThrottle } from '@nestjs/throttler';
 import {
   Authenticated,
   Unauthenticated,
 } from './authorization/authorization-policy';
-
-const REGISTER_RATE_LIMIT = process.env.NODE_ENV === 'test' ? 50 : 3;
-const LOGIN_RATE_LIMIT = process.env.NODE_ENV === 'test' ? 50 : 5;
-const REFRESH_RATE_LIMIT = process.env.NODE_ENV === 'test' ? 50 : 10;
-const FORGOT_PASSWORD_RATE_LIMIT = process.env.NODE_ENV === 'test' ? 50 : 3;
-const RESET_PASSWORD_RATE_LIMIT = process.env.NODE_ENV === 'test' ? 50 : 5;
-const VALIDATE_RESET_TOKEN_RATE_LIMIT =
-  process.env.NODE_ENV === 'test' ? 50 : 5;
+import { AuthRateLimited } from '../security/auth-rate-limiting';
 
 @Controller('auth')
 export class AuthController {
@@ -47,18 +39,14 @@ export class AuthController {
 
   @Unauthenticated()
   @Post('register')
-  @UseGuards(ThrottlerGuard)
-  @Throttle({ register: { limit: REGISTER_RATE_LIMIT, ttl: 60000 } })
-  @SkipThrottle({ validateResetToken: true })
+  @AuthRateLimited('register')
   async register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
   }
 
   @Unauthenticated()
   @Post('login')
-  @UseGuards(ThrottlerGuard)
-  @Throttle({ login: { limit: LOGIN_RATE_LIMIT, ttl: 60000 } })
-  @SkipThrottle({ validateResetToken: true })
+  @AuthRateLimited('login')
   @HttpCode(HttpStatus.OK)
   async login(@Body() dto: LoginDto, @Req() req: Request, @Ip() ip: string) {
     const userAgent = req.headers['user-agent'];
@@ -72,9 +60,7 @@ export class AuthController {
 
   @Unauthenticated()
   @Post('refresh')
-  @UseGuards(ThrottlerGuard)
-  @Throttle({ refresh: { limit: REFRESH_RATE_LIMIT, ttl: 60000 } })
-  @SkipThrottle({ validateResetToken: true })
+  @AuthRateLimited('refresh')
   @HttpCode(HttpStatus.OK)
   async refresh(
     @Body() dto: RefreshDto,
@@ -102,17 +88,7 @@ export class AuthController {
 
   @Unauthenticated()
   @Post('forgot-password')
-  @UseGuards(ThrottlerGuard)
-  @Throttle({
-    forgotPassword: { limit: FORGOT_PASSWORD_RATE_LIMIT, ttl: 3600000 },
-  })
-  @SkipThrottle({
-    login: true,
-    register: true,
-    refresh: true,
-    resetPassword: true,
-    validateResetToken: true,
-  })
+  @AuthRateLimited('forgotPassword')
   @HttpCode(HttpStatus.OK)
   async forgotPassword(
     @Body() dto: ForgotPasswordDto,
@@ -130,17 +106,7 @@ export class AuthController {
 
   @Unauthenticated()
   @Post('validate-reset-token')
-  @UseGuards(ThrottlerGuard)
-  @Throttle({
-    validateResetToken: { limit: VALIDATE_RESET_TOKEN_RATE_LIMIT, ttl: 900000 },
-  })
-  @SkipThrottle({
-    login: true,
-    register: true,
-    refresh: true,
-    forgotPassword: true,
-    resetPassword: true,
-  })
+  @AuthRateLimited('validateResetToken')
   @HttpCode(HttpStatus.OK)
   async validateResetToken(@Body() dto: ValidateResetTokenDto) {
     return this.passwordResetService.validateResetToken(dto?.token);
@@ -148,17 +114,7 @@ export class AuthController {
 
   @Unauthenticated()
   @Post('reset-password')
-  @UseGuards(ThrottlerGuard)
-  @Throttle({
-    resetPassword: { limit: RESET_PASSWORD_RATE_LIMIT, ttl: 900000 },
-  })
-  @SkipThrottle({
-    login: true,
-    register: true,
-    refresh: true,
-    forgotPassword: true,
-    validateResetToken: true,
-  })
+  @AuthRateLimited('resetPassword')
   @HttpCode(HttpStatus.OK)
   async resetPassword(
     @Body() dto: ResetPasswordDto,
@@ -176,16 +132,7 @@ export class AuthController {
 
   @Unauthenticated()
   @Post('accept-invitation')
-  @UseGuards(ThrottlerGuard)
-  @Throttle({
-    resetPassword: { limit: RESET_PASSWORD_RATE_LIMIT, ttl: 900000 },
-  })
-  @SkipThrottle({
-    login: true,
-    register: true,
-    refresh: true,
-    forgotPassword: true,
-  })
+  @AuthRateLimited('resetPassword')
   @HttpCode(HttpStatus.OK)
   async acceptInvitation(
     @Body() dto: ResetPasswordDto,
