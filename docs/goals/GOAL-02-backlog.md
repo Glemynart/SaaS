@@ -3707,3 +3707,66 @@ persistente a través del túnel privado y dejar al propietario
 un recorrido guiado por Alfa y Beta. Después, continuar H2 solo con tareas del
 backlog que no dependan de emisión MATIAS ni de decisiones comerciales
 pendientes.
+
+### H2 — Smoke visual de demo y visibilidad de referencias de unidad — 2026-12-10
+
+La demo persistente se revisó mediante navegador Chromium local a través de un
+túnel SSH limitado a loopback, sin cambiar servicios ni escribir datos. Alfa y
+Beta autenticaron correctamente. Inicio, facturación, facturas, Contabilidad,
+reportes, Nómina, períodos, desembolsos, contratos y configuración de
+facturación electrónica respondieron HTTP 200; no hubo errores HTTP de esas
+rutas ni excepciones de página. En ambas empresas se descargó desde la UI el
+soporte privado ya existente (662 bytes por descarga). La página de preparación
+se abrió desde una factura interna emitida; al seleccionar Habilitación mostró
+`INCOMPLETE`, `NOT_AUTHORIZED` y las condiciones pendientes, sin crear ni
+transmitir un documento fiscal. Este smoke corresponde a la base persistente
+Alfa/Beta y no sustituye el Browser E2E descartable ni PostgreSQL/RLS.
+
+La revisión de la interfaz detectó que el selector de unidad fiscal candidata
+ocultaba el código y la descripción heredados de producto/línea hasta realizar
+una búsqueda. El valor se enviaba por el contrato Billing existente y quedaba
+congelado para una nueva factura, pero el usuario no podía revisarlo en el
+formulario antes de guardar. El cambio local ahora muestra la referencia
+seleccionada y conserva el selector para quitarla aun antes de buscar. Sigue
+etiquetada como candidata DIAN con fecha de vigencia individual desconocida;
+no valida una regla fiscal, no cambia facturas históricas y no habilita
+transmisión. La regresión está reproducida y corregida en la rama
+`codex/h2-preparation-workflow`; falta completar validaciones y publicar el PR.
+
+La respuesta de soporte MATIAS comunicada por el propietario se incorporó al
+[checklist de aceptación](../research/electronic-invoicing/MATIAS-SANDBOX-ACCEPTANCE-CHECKLIST.md),
+separando esa declaración del propietario, GET observados, transporte fake y
+emisión real no ejecutada. El resumen resuelve condiciones contractuales de
+Sandbox para una cohorte, no aprueba mappings tributarios generales. La primera
+emisión continúa NO-GO por el bloqueo de ejecución; el payload, UUID y hash
+autorizados se preservan y no se reintentaron.
+
+Revisión selectiva de commits MATIAS conservados en ramas locales:
+
+- `ae413a6b` (adaptador Sandbox inactivo) ya es ancestro de `origin/main`; su
+  equivalente quedó integrado por PR #420. El provider/catálogo no está
+  registrado como proveedor de transmisión activo en el módulo de Nest.
+- `0aec600a` (ejecutor one-shot y activación/transmisión) no está integrado;
+  se conserva como evidencia histórica y no se recupera porque el POST sigue
+  bloqueado y el ejecutor debe seguir fuera de la ruta activa.
+- `28609028`, `64511c28` y `2c8a136b` contienen evidencia documental de
+  cohorte, respuesta de soporte, limitaciones y bloqueo one-shot. Solo se
+  trasladó al checklist el resumen vigente requerido; no se copió el candidato
+  entero ni se alteró su historia.
+- `5c7988da` corrige la sanitización del script de preflight PowerShell y añade
+  pruebas con datos sintéticos. El commit se revisó y es aislable, pero no se
+  recuperó en esta entrega: su prueba no pudo ejecutarse porque la política
+  local bloquea la ejecución de scripts PowerShell. No se cambió dicha
+  política ni se buscó otra vía de ejecución; mantener el commit histórico
+  intacto hasta poder validarlo mediante un mecanismo permitido.
+- `39a5401a`, `e16d2d8b` y `503fff1d` contienen trabajo histórico de
+  transmisión/evidencia y ajustes de fixtures RLS. Sus capacidades principales
+  son equivalentes al dominio ya integrado en #420/#421; no se cherry-pickean
+  fixtures aislados ni se duplican migraciones. Las ramas y la evidencia fuente
+  se preservan.
+
+La identificación exacta de equivalentes para los cambios históricos se
+restringe a commits y archivos del repositorio `SaaS`; no se modificaron ni
+inspeccionaron worktrees protegidos. H2 sigue activo. El smoke no certifica
+emisión MATIAS, DIAN, vigencia fiscal general, Vercel/OCI ni gasto monetario
+real.

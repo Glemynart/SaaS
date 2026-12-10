@@ -200,3 +200,54 @@ costo/cuota de MATIAS se marca desconocido hasta confirmación.
 
 **GOAL-02/H2 sigue abierto.** Ni esta preparación, ni los GET, ni las pruebas
 locales equivalen a una emisión probada o a una liberación del producto.
+
+## Actualización contractual y de evidencia — 2026-12-10
+
+Esta actualización incorpora el resumen de respuesta de soporte de MATIAS
+aportado expresamente por el propietario. Codex no abrió ni verificó el correo
+original; por tanto, los puntos siguientes se clasifican como **confirmados por
+la declaración del propietario sobre la respuesta de soporte**, no como una
+inspección independiente del proveedor. Supera únicamente los bloqueos de
+Sandbox que indica y no aprueba un contrato general ni mappings fiscales para
+clientes.
+
+| Punto                      | Respuesta de soporte comunicada por el propietario                                                                                                          | Alcance                                                                                                                         |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Emisor                     | La empresa propia Developer Sandbox puede emitir sin empresa cliente ni `client_uuid`.                                                                      | Cuenta propia de Sandbox; no aplica a producción ni autoriza subcuentas.                                                        |
+| Tipo documental            | Factura estándar usa `type_document_id=7`.                                                                                                                  | Caso Sandbox indicado; la página `invoices-pos` conserva una discrepancia documental. No es mapping global.                     |
+| DIAN y estado del software | Sandbox no transmite a DIAN y no requiere habilitación DIAN, aunque el software aparezca `INITIAL`.                                                         | Solo Sandbox; no acredita preparación fiscal o productiva.                                                                      |
+| Consumidor final y correo  | Omitir el objeto `customer` y usar `send_email=0`.                                                                                                          | Forma del ejemplo/cohorte Sandbox; no sustituye validación del payload real.                                                    |
+| Aceptación                 | Aceptar únicamente cuando `response.IsValid == "true"` y `response.StatusCode == "00"`.                                                                     | Criterio comunicado para normalizar una respuesta; aún no observado en una emisión real.                                        |
+| Timeout y conciliación     | Consultar únicamente `GET /documents/{uuid}` antes de considerar otra operación.                                                                            | No retransmitir por ausencia observada; una consulta vacía no autoriza otro POST.                                               |
+| ZipKey / ZIP status        | ZipKey y `POST /status/zip/{trackId}` corresponden a habilitación/producción, no a la conciliación Sandbox descrita.                                        | No ejecutar ni inferir que estos flujos están validados.                                                                        |
+| Costo y cuota              | Soporte informó costo monetario Sandbox de USD 0 y una unidad solo por factura validada, una vez; rechazos, timeouts y consultas no consumen por sí mismos. | Información reportada para Sandbox. No verifica consumo posterior, cargos de otros servicios ni el presupuesto global de USD 5. |
+
+### Separación de evidencia
+
+| Categoría           | Evidencia y límite                                                                                                                                                                                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Contrato comunicado | Resumen de soporte aportado por el propietario, limitado a la cohorte Sandbox descrita. No se inspeccionó la fuente original.                                                                                                                                            |
+| Observación por GET | Los informes previos registran GET autenticados allowlisted y respuestas de cuenta/catálogos. La consulta previa del UUID autorizado respondió HTTP 200 con `dataRecord=null`; el informe de esa ejecución registra cero POST. Esta tarea no repitió consultas externas. |
+| Transporte falso    | Las pruebas locales con transporte simulado verifican el código, el host restringido y la normalización de respuestas sintéticas. No prueban que MATIAS acepte el payload.                                                                                               |
+| Emisión real        | **NO EJECUTADA / NO-GO**. No existe HTTP status de emisión, `IsValid`, `StatusCode`, CUFE, `trackId`, consecutivo consumido ni hash de respuesta real.                                                                                                                   |
+
+La declaración del propietario no convierte los valores de la cohorte en
+reglas DIAN para productos o clientes. Permanecen pendientes, entre otros, la
+aplicabilidad tributaria de cada venta, los mappings generales y su vigencia,
+la revisión de snapshots, el tratamiento de clientes reales, la evidencia
+privada y la certificación fiscal. Ningún código candidato de unidad,
+producto/servicio, impuesto, responsabilidad o medio de pago se aprueba por
+una sola respuesta de soporte o por un ejemplo.
+
+Se preservan sin cambios la autorización one-shot previa, el payload y el
+UUID; su hash SHA-256 es
+`ed2e90f34e7b3e74d0c531a46707ca21e32347eaf8990e96a77fcef7d256509c` y el UUID
+es `3130abcf-ac4a-59fb-b895-d8b45b408eff`. No se regeneraron, retransmitieron
+ni utilizaron en esta actualización. El ejecutor real sigue deshabilitado por
+defecto, no está registrado como adaptador activo en Nest y no hay acción de
+emisión en la UI. El bloqueo de ejecución anterior permanece; no se buscó una
+vía alternativa.
+
+**Dictamen vigente:** el contrato reportado reduce incertidumbre para la
+primera cohorte de MATIAS Sandbox, pero la compatibilidad efectiva de emisión
+sigue pendiente porque no se ejecutó el POST. H2 continúa abierto.
