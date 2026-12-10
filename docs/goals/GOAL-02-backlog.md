@@ -3770,3 +3770,30 @@ restringe a commits y archivos del repositorio `SaaS`; no se modificaron ni
 inspeccionaron worktrees protegidos. H2 sigue activo. El smoke no certifica
 emisión MATIAS, DIAN, vigencia fiscal general, Vercel/OCI ni gasto monetario
 real.
+
+### H2 — Identidad congelada del adquirente — 2026-12-10
+
+La anotación anterior del borrador v2, fechada 2026-12-07, describe el estado
+previo a este incremento; para facturas emitidas desde este cambio queda
+superada. Los documentos históricos sin snapshot conservan el dato ausente.
+
+Billing ahora congela `Tercero.tipoPersona` al emitir una factura interna, en
+la misma transacción que fija los demás snapshots y registra el comprobante
+Ledger. La fuente es exclusivamente el Tercero explícitamente vinculado,
+activo, validado contra el tenant y coincidente con el NIT del cliente. La
+migración agrega una columna nullable sin backfill; facturas históricas sin el
+valor permanecen pendientes y la preparación no las completa desde el maestro.
+
+La preparación fiscal consume el snapshot, informa diferencias posteriores con
+el Tercero mutable y conserva su tipo actual solo como sugerencia. El candidato
+de código DIAN no queda aprobado ni se habilita la emisión. El workspace muestra
+el origen y distingue el snapshot del maestro; no ofrece una acción de edición
+posterior a la emisión. El cambio no agrega asientos ni altera el comprobante
+contable.
+
+La entrega queda sujeta a validación local/API/Web, PostgreSQL/RLS y Browser
+E2E. Tras integrar los checks, actualizar la demo existente con el procedimiento
+de mantenimiento fijado por SHA; conservar PostgreSQL y los datos Alfa/Beta.
+Siguiente requisito fiscal: definir y verificar la autoridad y evidencia de
+vigencia para el mapeo de `NATURAL`/`JURIDICA` a la referencia DIAN de tipo de
+persona. El valor congelado comercial no constituye aprobación de ese mapping.

@@ -88,8 +88,14 @@ describe('internal Billing PostgreSQL RLS', () => {
     });
     await prisma.invoice.createMany({
       data: [
-        invoiceData(invoiceAId, tenantA, customerAId, `A-${suffix}`),
-        invoiceData(invoiceBId, tenantB, customerBId, `B-${suffix}`),
+        invoiceData(invoiceAId, tenantA, customerAId, `A-${suffix}`, 'NATURAL'),
+        invoiceData(
+          invoiceBId,
+          tenantB,
+          customerBId,
+          `B-${suffix}`,
+          'JURIDICA',
+        ),
       ],
     });
     await prisma.invoiceItem.createMany({
@@ -145,7 +151,7 @@ describe('internal Billing PostgreSQL RLS', () => {
     }
   });
 
-  it('isolates customers, products, invoices and invoice items by tenant', async () => {
+  it('isolates customers, products, frozen invoice identity and invoice items by tenant', async () => {
     const readRows = (client: TenantPrismaClient) =>
       Promise.all([
         client.customer.findMany({
@@ -158,7 +164,11 @@ describe('internal Billing PostgreSQL RLS', () => {
         }),
         client.invoice.findMany({
           where: { id: { in: [invoiceAId, invoiceBId] } },
-          select: { id: true, tenantId: true },
+          select: {
+            id: true,
+            tenantId: true,
+            terceroTipoPersonaSnapshot: true,
+          },
         }),
         client.invoiceItem.findMany({
           where: { id: { in: [invoiceItemAId, invoiceItemBId] } },
@@ -185,13 +195,25 @@ describe('internal Billing PostgreSQL RLS', () => {
     expect(rowsA).toEqual([
       [{ id: customerAId, tenantId: tenantA }],
       [{ id: productAId, tenantId: tenantA }],
-      [{ id: invoiceAId, tenantId: tenantA }],
+      [
+        {
+          id: invoiceAId,
+          tenantId: tenantA,
+          terceroTipoPersonaSnapshot: 'NATURAL',
+        },
+      ],
       [{ id: invoiceItemAId, invoiceId: invoiceAId }],
     ]);
     expect(rowsB).toEqual([
       [{ id: customerBId, tenantId: tenantB }],
       [{ id: productBId, tenantId: tenantB }],
-      [{ id: invoiceBId, tenantId: tenantB }],
+      [
+        {
+          id: invoiceBId,
+          tenantId: tenantB,
+          terceroTipoPersonaSnapshot: 'JURIDICA',
+        },
+      ],
       [{ id: invoiceItemBId, invoiceId: invoiceBId }],
     ]);
     expect(rowsWithoutContext.map((rows) => rows.length)).toEqual([0, 0, 0, 0]);
@@ -316,6 +338,7 @@ describe('internal Billing PostgreSQL RLS', () => {
       ),
     );
     expect(createdInvoice.tenantId).toBe(tenantA);
+    expect(createdInvoice.terceroTipoPersonaSnapshot).toBeNull();
 
     await expect(
       runForTenant(tenantA, () =>
@@ -475,6 +498,7 @@ describe('internal Billing PostgreSQL RLS', () => {
     tenantId: string,
     customerId: string,
     numero: string,
+    terceroTipoPersonaSnapshot: 'NATURAL' | 'JURIDICA' | null = null,
   ) {
     return {
       id,
@@ -484,6 +508,9 @@ describe('internal Billing PostgreSQL RLS', () => {
       subtotal: 100,
       impuestos: 19,
       total: 119,
+      ...(terceroTipoPersonaSnapshot
+        ? { status: 'ISSUED' as const, terceroTipoPersonaSnapshot }
+        : {}),
     };
   }
 

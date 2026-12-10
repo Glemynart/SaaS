@@ -114,6 +114,8 @@ describe('electronic invoice preparation administrative workspace', () => {
     expect(markup).not.toContain('Emitir factura fiscal');
     expect(markup).toContain('Tipo de persona congelado');
     expect(markup).toContain('No informado en la factura');
+    expect(markup).toContain('No existe en el snapshot histórico');
+    expect(markup).toContain('no reemplaza el tipo congelado en la factura');
     expect(markup).toContain('Candidato de tipo de persona');
     expect(draft.sideEffects.providerCalls).toBe(false);
   });
@@ -177,6 +179,69 @@ describe('electronic invoice preparation administrative workspace', () => {
     expect(markup).toContain('Campo: Identificación del cliente.');
     expect(markup).toContain('Los datos congelados de Billing se conservaron');
     expect(markup).not.toContain('900000002');
+  });
+
+  it('shows the frozen buyer person type, its source, and mutable master differences separately', () => {
+    const sourceDraft = electronicInvoicePreparationDraftFixture();
+    const draft = {
+      ...sourceDraft,
+      buyer: {
+        ...sourceDraft.buyer,
+        commercialSnapshot: {
+          ...sourceDraft.buyer.commercialSnapshot,
+          thirdParty: {
+            ...sourceDraft.buyer.commercialSnapshot.thirdParty,
+            personType: 'JURIDICA',
+          },
+        },
+        currentMasterSuggestions: {
+          ...sourceDraft.buyer.currentMasterSuggestions,
+          thirdParty: {
+            id: 'third-party-synthetic-1',
+            legalName: 'Cliente sintético',
+            commercialName: null,
+            documentType: 'NIT',
+            documentNumber: '900000001',
+            verificationDigit: '1',
+            personType: 'NATURAL',
+            address: null,
+            municipality: null,
+          },
+        },
+        personType: {
+          ...sourceDraft.buyer.personType,
+          sourceValue: 'JURIDICA',
+        },
+      },
+      sourceIntegrity: {
+        status: 'REQUIRES_REVIEW' as const,
+        issues: [
+          {
+            code: 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT' as const,
+            path: 'buyer.currentMasterSuggestions.thirdParty.personType',
+          },
+        ],
+      },
+    };
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: draft,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderWorkspace({ user: admin });
+
+    expect(markup).toContain('Tipo de persona congelado');
+    expect(markup).toContain('JURIDICA');
+    expect(markup).toContain('Tercero contable vinculado y validado al emitir esta factura.');
+    expect(markup).toContain('Tipo de persona en el maestro actual (referencia mutable): NATURAL.');
+    expect(markup).toContain('Campo: Tipo de persona del tercero.');
+    expect(markup).not.toContain('Emitir factura fiscal');
+    expect(markup).toContain('<strong>NOT_AUTHORIZED</strong>');
   });
 
   it('shows a safe retry state without exposing internal error details', () => {

@@ -15,6 +15,7 @@ type BillingLedgerFixture = {
       totalCredito: number | string;
     } | null;
   }>;
+  updateThirdPartyPersonType: (personType: 'NATURAL' | 'JURIDICA') => Promise<void>;
   disconnect: () => Promise<void>;
 };
 
@@ -152,6 +153,18 @@ export async function seedBillingLedgerFixture(
   });
 
   return {
+    updateThirdPartyPersonType: async (personType) => {
+      await prisma.$transaction(async (tx: any) => {
+        await installE2eTenantContext(tx, tenantId, actorId);
+        const result = await tx.tercero.updateMany({
+          where: { id: thirdPartyId, tenantId },
+          data: { tipoPersona: personType },
+        });
+        if (result.count !== 1) {
+          throw new Error('No se encontró el tercero sintético en el tenant de E2E.');
+        }
+      });
+    },
     inspectInvoiceCancellation: (invoiceId) =>
       prisma.$transaction(async (tx: any) => {
         await installE2eTenantContext(tx, tenantId, actorId);

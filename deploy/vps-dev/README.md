@@ -487,25 +487,14 @@ No usar `up` para el ciclo diario: este puede recorrer dependencias y volver a
 ejecutar jobs one-shot. `start` solo inicia contenedores existentes y verifica
 la identidad runtime antes de Web.
 
-No usar `git pull` ni desplegar automáticamente sin fijar el SHA. Para mover el
-checkout de código, detener primero la demo, resolver la referencia remota y
-exigir fast-forward exacto:
-
-```bash
-ROOT=/home/ubuntu/dusema-dev-clean
-SRC="$ROOT/source"
-bash "$SRC/deploy/vps-dev/dusema-dev.sh" stop
-SHA='<40-character-approved-main-sha>'
-REMOTE_SHA="$(git ls-remote https://github.com/Glemynart/SaaS.git refs/heads/main | cut -f1)"
-test "$REMOTE_SHA" = "$SHA"
-test "$(git -C "$SRC" branch --show-current)" = main
-test -z "$(git -C "$SRC" status --porcelain)"
-git -C "$SRC" fetch origin main
-git -C "$SRC" merge --ff-only "$SHA"
-test "$(git -C "$SRC" rev-parse HEAD)" = "$SHA"
-test -z "$(git -C "$SRC" status --porcelain)"
-node "$SRC/deploy/vps-dev/verify-compose-contract.cjs"
-```
+No usar `git pull` ni desplegar automáticamente sin fijar el SHA. Todas las
+actualizaciones usan el procedimiento único de la sección
+«Actualizar esquema y API conservando la demo»: parte de un checkout limpio,
+obtiene `main`, fija el SHA aprobado y deja el código en `detached HEAD` en ese
+SHA exacto. No se requiere cambiar a una rama local `main` ni hacer merge. El
+procedimiento canónico ejecuta `prepare-upgrade.sh`, valida el contrato Compose
+y solicita al launcher el ciclo de mantenimiento; no reconstruir el checkout
+ni recrear PostgreSQL para resolver una discrepancia documental.
 
 Si `main` avanzó, el checkout está sucio, hay colisión de recursos, el
 verificador Compose falla o el SHA no coincide, detenerse sin actualizar. Antes

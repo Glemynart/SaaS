@@ -110,6 +110,7 @@ async function createAndIssueInvoice(
     id: string;
     numero: string;
     status: string;
+    terceroTipoPersonaSnapshot: string | null;
     items: Array<{
       unidadComercialSnapshot: string | null;
       unidadComercialSource: string | null;
@@ -117,7 +118,11 @@ async function createAndIssueInvoice(
       fiscalUnitSelectionSource: string | null;
     }>;
   };
-  expect(invoice).toMatchObject({ numero: invoiceNumber, status: 'DRAFT' });
+  expect(invoice).toMatchObject({
+    numero: invoiceNumber,
+    status: 'DRAFT',
+    terceroTipoPersonaSnapshot: null,
+  });
   expect(invoice.items).toHaveLength(1);
   expect(invoice.items[0]).toMatchObject({
     unidadComercialSnapshot: 'Caja de 6 unidades',
@@ -195,6 +200,8 @@ async function createAndIssueInvoice(
   );
   await page.getByRole('button', { name: `Emitir factura ${invoiceNumber}`, exact: true }).click();
   expect((await issueInvoice).status()).toBe(200);
+  const issuedState = await readBillingAndFiscalState(page, invoice.id);
+  expect(issuedState.invoice.terceroTipoPersonaSnapshot).toBe('JURIDICA');
   return invoice;
 }
 
@@ -349,7 +356,9 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
     const invoiceA = await createAndIssueInvoice(page, suffixA, {
       capturePaymentTermsBeforeIssue: true,
     });
+    await accountingFixtureA.updateThirdPartyPersonType('NATURAL');
     const before = await readBillingAndFiscalState(page, invoiceA.id);
+    expect(before.invoice.terceroTipoPersonaSnapshot).toBe('JURIDICA');
 
     pageB = await browser.newPage();
     const registrationB = await registerAndSignIn(pageB, suffixB);
@@ -403,6 +412,12 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
         municipality: { code: string; name: string; department: string } | null;
       };
       source: { invoiceNumber: string; commercialStatus: string };
+      buyer: {
+        commercialSnapshot: { thirdParty: { personType: string | null } };
+        currentMasterSuggestions: { thirdParty: { personType: string } | null };
+        personType: { sourceValue: string | null };
+      };
+      sourceIntegrity: { status: string; issues: Array<{ code: string; path: string }> };
       status: string;
       eligibility: { pendingOperationalConditions: string[] };
       payment: {
@@ -425,6 +440,11 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
         environment: 'HABILITACION',
       },
       source: { invoiceNumber: invoiceA.numero, commercialStatus: 'ISSUED' },
+      buyer: {
+        commercialSnapshot: { thirdParty: { personType: 'JURIDICA' } },
+        currentMasterSuggestions: { thirdParty: { personType: 'NATURAL' } },
+        personType: { sourceValue: 'JURIDICA' },
+      },
       payment: {
         declaration: {
           source: 'ADMIN_PRE_ISSUE_CAPTURE_OF_SALE_TERMS',
@@ -444,6 +464,15 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       finalIssuanceAuthorization: 'NOT_AUTHORIZED',
       numbering: { number: null, consecutiveReserved: false },
     });
+    expect(draft.sourceIntegrity).toMatchObject({
+      status: 'REQUIRES_REVIEW',
+      issues: expect.arrayContaining([
+        expect.objectContaining({
+          code: 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          path: 'buyer.currentMasterSuggestions.thirdParty.personType',
+        }),
+      ]),
+    });
     expect(draft.sideEffects).toEqual({
       databaseWrites: false,
       ledgerEntriesCreated: false,
@@ -452,6 +481,14 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       providerCalls: false,
     });
     await expect(page.getByText(/Estado de preparación: INCOMPLETE/)).toBeVisible();
+    await expect(
+      page.getByText('Tercero contable vinculado y validado al emitir esta factura.'),
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        'Tipo de persona en el maestro actual (referencia mutable): NATURAL. Esta referencia no reemplaza el tipo congelado en la factura.',
+      ),
+    ).toBeVisible();
     await expect(page.getByText(/Autorización final: NOT_AUTHORIZED/)).toBeVisible();
     await expect(
       page.getByText('El contrato y el sandbox del proveedor no están verificados.'),
