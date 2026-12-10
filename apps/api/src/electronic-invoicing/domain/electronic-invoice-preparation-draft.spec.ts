@@ -197,20 +197,43 @@ describe('electronic invoice preparation draft v2', () => {
     });
   });
 
-  it('keeps unknown unit, product, tax and document-identity mappings pending', () => {
+  it('resolves evidenced identity mappings while keeping unrelated fiscal data pending', () => {
     const draft = buildElectronicInvoicePreparationDraftV2(input());
 
     expect(draft.references.documentType.status).toBe('RESOLVED');
     expect(draft.references.currency.status).toBe('RESOLVED');
-    expect(draft.issuer.documentType.resolution.status).toBe('PENDING');
-    expect(draft.buyer.documentType.resolution.status).toBe('PENDING');
-    expect(draft.issuer.documentType.resolution).toMatchObject({
-      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
-      candidate: { code: '31', label: 'NIT' },
+    expect(draft.issuer.documentType).toMatchObject({
+      sourceValue: 'NIT',
+      resolution: {
+        status: 'RESOLVED',
+        applicability: 'PREPARATION_DATE_ONLY',
+        reference: {
+          catalogId: 'DIAN_FE_IDENTIFICATION_TYPE',
+          catalogVersion: '1.9',
+          code: '31',
+          label: 'NIT',
+          validFrom: '2024-05-01',
+          sourceEvidence: {
+            sourceCell: 'B9',
+            sourceWorkbookSha256:
+              'cddf3b2f221487925377c70650ed928d39fdfcf16e4ceb0f8122b34ea7e70fa2',
+          },
+        },
+      },
     });
-    expect(draft.buyer.documentType.resolution).toMatchObject({
-      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
-      candidate: { code: '31', label: 'NIT' },
+    if (draft.issuer.documentType.resolution.status !== 'RESOLVED') {
+      throw new Error('Expected issuer identification type to resolve');
+    }
+    expect(
+      draft.issuer.documentType.resolution.reference.sourceEvidence
+        ?.authorityReference,
+    ).toContain('13.2.7.1');
+    expect(draft.buyer.documentType).toMatchObject({
+      sourceValue: 'NIT',
+      resolution: {
+        status: 'RESOLVED',
+        reference: { catalogId: 'DIAN_FE_IDENTIFICATION_TYPE', code: '31' },
+      },
     });
     expect(draft.lines[0].references).toMatchObject({
       unitOfMeasure: {
@@ -224,7 +247,6 @@ describe('electronic invoice preparation draft v2', () => {
     });
     expect(draft.pendingRequirements.map(({ code }) => code)).toEqual(
       expect.arrayContaining([
-        'ISSUER_IDENTIFICATION_TYPE_MAPPING',
         'ISSUER_MUNICIPALITY_REFERENCE',
         'ISSUER_TAX_RESPONSIBILITY_MAPPING',
         'UNIT_OF_MEASURE_REFERENCE',
@@ -238,6 +260,58 @@ describe('electronic invoice preparation draft v2', () => {
         'NUMBERING_REVALIDATION',
       ]),
     );
+    expect(draft.pendingRequirements.map(({ code }) => code)).not.toContain(
+      'ISSUER_IDENTIFICATION_TYPE_MAPPING',
+    );
+    expect(draft.pendingRequirements.map(({ code }) => code)).not.toContain(
+      'BUYER_IDENTIFICATION_TYPE_MAPPING',
+    );
+  });
+
+  it('restores identity and payment-form blockers before the catalog adoption date', () => {
+    const base = input();
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        preparedAt: new Date('2024-04-30T12:00:00.000Z'),
+        paymentDeclaration: {
+          id: 'pre-adoption-declaration',
+          revision: 1,
+          paymentForm: 'CREDITO',
+          paymentDueDate: new Date('2024-05-10T00:00:00.000Z'),
+          paymentMeans: null,
+          otherPaymentMeansDescription: null,
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+          captureStage: 'AFTER_BILLING_ISSUE',
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+          technicalReferenceVersion: 'FEV_1.9',
+          attestedTerms: true,
+          actorType: 'HUMAN',
+          createdAt: new Date('2024-04-30T12:00:00.000Z'),
+        },
+        invoice: { ...base.invoice, thirdPartyDocumentTypeSnapshot: 'NIT' },
+      }),
+    );
+
+    expect(draft.issuer.documentType.resolution).toMatchObject({
+      status: 'PENDING',
+      reason: 'OUTSIDE_CATALOG_VALIDITY',
+    });
+    expect(draft.buyer.documentType.resolution).toMatchObject({
+      status: 'PENDING',
+      reason: 'OUTSIDE_CATALOG_VALIDITY',
+    });
+    expect(draft.payment.formCatalogResolution).toMatchObject({
+      status: 'PENDING',
+      reason: 'OUTSIDE_CATALOG_VALIDITY',
+    });
+    expect(draft.pendingRequirements.map(({ code }) => code)).toEqual(
+      expect.arrayContaining([
+        'ISSUER_IDENTIFICATION_TYPE_MAPPING',
+        'BUYER_IDENTIFICATION_TYPE_MAPPING',
+        'PAYMENT_TERMS_MAPPING_NOT_VERIFIED',
+      ]),
+    );
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
   });
 
   it('preserves line units and keeps source-backed unit references pending', () => {
@@ -290,16 +364,16 @@ describe('electronic invoice preparation draft v2', () => {
   });
 
   it.each([
-    ['CC', '13'],
-    ['CE', '22'],
-    ['TI', '12'],
-    ['PA', '41'],
-    ['NIT', '31'],
-    ['PEP', '47'],
-    ['PPT', '48'],
+    ['CC', '13', 'Cédula de ciudadanía'],
+    ['CE', '22', 'Cédula de extranjería **'],
+    ['TI', '12', 'Tarjeta de identidad'],
+    ['PA', '41', 'Pasaporte'],
+    ['NIT', '31', 'NIT'],
+    ['PEP', '47', 'PEP (Permiso Especial de Permanencia)'],
+    ['PPT', '48', 'PPT (Permiso Protección Temporal)'],
   ])(
-    'exposes the explicitly curated %s identity crosswalk as a pending DIAN candidate',
-    (internalType, candidateCode) => {
+    'resolves the supported frozen %s identity type using DIAN evidence',
+    (internalType, candidateCode, label) => {
       const base = input();
       const draft = buildElectronicInvoicePreparationDraftV2(
         input({
@@ -310,11 +384,34 @@ describe('electronic invoice preparation draft v2', () => {
         }),
       );
 
-      expect(draft.buyer.documentType.resolution).toMatchObject({
-        status: 'PENDING',
-        reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
-        candidate: { code: candidateCode },
+      expect(draft.buyer.documentType).toMatchObject({
+        sourceValue: internalType,
+        resolution: {
+          status: 'RESOLVED',
+          applicability: 'PREPARATION_DATE_ONLY',
+          reference: {
+            catalogId: 'DIAN_FE_IDENTIFICATION_TYPE',
+            catalogVersion: '1.9',
+            code: candidateCode,
+            label,
+            validFrom: '2024-05-01',
+            sourceEvidence: {
+              provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
+              worksheet: 'Hoja1',
+            },
+          },
+        },
       });
+      if (draft.buyer.documentType.resolution.status !== 'RESOLVED') {
+        throw new Error('Expected frozen buyer identity type to resolve');
+      }
+      expect(
+        draft.buyer.documentType.resolution.reference.sourceEvidence
+          ?.authorityReference,
+      ).toContain('13.2.7.1');
+      expect(draft.pendingRequirements).not.toContainEqual(
+        expect.objectContaining({ code: 'BUYER_IDENTIFICATION_TYPE_MAPPING' }),
+      );
       expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
     },
   );
@@ -335,6 +432,69 @@ describe('electronic invoice preparation draft v2', () => {
       reason: 'INTERNAL_MAPPING_NOT_CURATED',
     });
     expect(draft.buyer.documentType.resolution).not.toHaveProperty('candidate');
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({ code: 'BUYER_IDENTIFICATION_TYPE_MAPPING' }),
+    );
+  });
+
+  it('keeps unknown internal identity types pending rather than guessing a DIAN code', () => {
+    const base = input();
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        invoice: {
+          ...base.invoice,
+          thirdPartyDocumentTypeSnapshot: 'UNRECOGNIZED_INTERNAL_TYPE',
+        },
+      }),
+    );
+
+    expect(draft.buyer.documentType.resolution).toMatchObject({
+      status: 'PENDING',
+      reason: 'INTERNAL_MAPPING_NOT_CURATED',
+    });
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({ code: 'BUYER_IDENTIFICATION_TYPE_MAPPING' }),
+    );
+  });
+
+  it('keeps the frozen buyer identity authoritative when the current master differs', () => {
+    const base = input();
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        thirdPartyMaster: {
+          ...base.thirdPartyMaster!,
+          documentType: 'CC',
+          documentNumber: '12345678',
+          verificationDigit: null,
+        },
+        sourceIntegrityIssues: [
+          {
+            code: 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT',
+            path: 'buyer.currentMasterSuggestions.thirdParty',
+          },
+        ],
+      }),
+    );
+
+    expect(draft.buyer.documentType).toMatchObject({
+      sourceValue: 'NIT',
+      resolution: {
+        status: 'RESOLVED',
+        reference: { catalogId: 'DIAN_FE_IDENTIFICATION_TYPE', code: '31' },
+      },
+    });
+    expect(draft.buyer.currentMasterSuggestions.thirdParty?.documentType).toBe(
+      'CC',
+    );
+    expect(
+      draft.buyer.currentMasterSuggestions.mustNotReplaceCommercialSnapshot,
+    ).toBe(true);
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({
+        code: 'ISSUANCE_PRECONDITIONS',
+        reason: 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT',
+      }),
+    );
   });
 
   it.each([
@@ -410,9 +570,15 @@ describe('electronic invoice preparation draft v2', () => {
       catalogId: 'DIAN_FE_IDENTIFICATION_TYPE',
       reason: 'SOURCE_VALUE_MISSING',
     });
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({
+        code: 'BUYER_IDENTIFICATION_TYPE_MAPPING',
+        source: 'BILLING_FROZEN_SNAPSHOT',
+      }),
+    );
   });
 
-  it('includes an explicitly attested declaration without resolving codes or authorizing issuance', () => {
+  it('resolves the declared DIAN payment form while preserving separate terms and unresolved means', () => {
     const declaredAt = new Date('2026-12-03T14:00:00.000Z');
     const draft = buildElectronicInvoicePreparationDraftV2(
       input({
@@ -447,13 +613,20 @@ describe('electronic invoice preparation draft v2', () => {
         declaredAt: declaredAt.toISOString(),
       },
       formCatalogResolution: {
-        status: 'PENDING',
-        reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
-        candidate: {
+        status: 'RESOLVED',
+        applicability: 'PREPARATION_DATE_ONLY',
+        reference: {
+          source: 'DIAN_FE_TOOLBOX',
           catalogId: 'DIAN_FE_PAYMENT_FORM',
+          catalogVersion: '1.9',
           code: '2',
           label: 'Crédito',
-          sourceCell: 'B6',
+          validFrom: '2024-05-01',
+          sourceEvidence: {
+            sourceCell: 'B6',
+            sourceWorkbookSha256:
+              'c21d2095f77defade00d98bf730e0e9b695111bc38fa303e5cf749cb45e89da8',
+          },
         },
       },
       means: {
@@ -465,7 +638,14 @@ describe('electronic invoice preparation draft v2', () => {
       },
       customerReceiptsConsulted: false,
     });
-    expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
+    const formResolution = draft.payment.formCatalogResolution;
+    if (!formResolution || formResolution.status !== 'RESOLVED') {
+      throw new Error('Expected declared payment form to resolve');
+    }
+    expect(
+      formResolution.reference.sourceEvidence?.authorityReference,
+    ).toContain('13.2.8.4.1');
+    expect(draft.pendingRequirements.map(({ code }) => code)).not.toContain(
       'PAYMENT_TERMS_MAPPING_NOT_VERIFIED',
     );
     expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
@@ -539,9 +719,12 @@ describe('electronic invoice preparation draft v2', () => {
     expect(means.reason).toContain('varios códigos');
     expect(draft.payment.means.declaration?.technicalCode).toBeNull();
     expect(draft.payment.formCatalogResolution).toMatchObject({
-      status: 'PENDING',
-      candidate: { code: '1', label: 'Contado', sourceCell: 'B5' },
+      status: 'RESOLVED',
+      reference: { code: '1', label: 'Contado', catalogVersion: '1.9' },
     });
+    expect(draft.pendingRequirements.map(({ code }) => code)).not.toContain(
+      'PAYMENT_TERMS_MAPPING_NOT_VERIFIED',
+    );
     expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
     expect(draft.numbering.consecutiveReserved).toBe(false);
     expect(draft.sideEffects.providerCalls).toBe(false);

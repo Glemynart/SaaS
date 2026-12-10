@@ -154,9 +154,7 @@ export interface BuildElectronicInvoicePreparationDraftInput {
   readonly sourceIntegrityIssues: readonly PreparationSourceIntegrityIssue[];
 }
 
-const INTERNAL_TO_DIAN_IDENTIFICATION_CANDIDATE: Readonly<
-  Record<string, string>
-> = {
+const INTERNAL_TO_DIAN_IDENTIFICATION_CODE: Readonly<Record<string, string>> = {
   CC: '13',
   CE: '22',
   TI: '12',
@@ -197,9 +195,11 @@ export function buildElectronicInvoicePreparationDraftV2(
   const paymentMeansEvidence = resolvePaymentMeansCandidateEvidence(
     input.paymentDeclaration,
   );
+  // The issuer document type is explicit in the tenant tax-identity model:
+  // tenant.nit is represented as DIAN NIT (31). This does not validate the NIT.
   const issuerDocumentType = resolveFiscalCatalogReference(
     'DIAN_FE_IDENTIFICATION_TYPE',
-    INTERNAL_TO_DIAN_IDENTIFICATION_CANDIDATE.NIT,
+    INTERNAL_TO_DIAN_IDENTIFICATION_CODE.NIT,
     preparationDate,
   );
   const buyerDocumentType = resolveInternalIdentificationTypeCandidate(
@@ -279,13 +279,17 @@ export function buildElectronicInvoicePreparationDraftV2(
     );
   }
 
-  addPending(
-    'ISSUER_IDENTIFICATION_TYPE_MAPPING',
-    'issuer.documentType',
-    'TENANT_MASTER_NIT',
-    'The tenant NIT maps to DIAN candidate code 31, but the toolbox table identity and effective date are not independently verified.',
-    'DIAN_FE_IDENTIFICATION_TYPE',
-  );
+  if (issuerDocumentType.status === 'PENDING') {
+    addPending(
+      'ISSUER_IDENTIFICATION_TYPE_MAPPING',
+      'issuer.documentType',
+      'TENANT_MASTER_NIT',
+      issuerDocumentType.reason === 'OUTSIDE_CATALOG_VALIDITY'
+        ? 'The issuer NIT type maps to DIAN code 31, but the preparation date is outside the verified validity interval.'
+        : 'The issuer NIT type has no usable DIAN mapping for this preparation date.',
+      'DIAN_FE_IDENTIFICATION_TYPE',
+    );
+  }
   addPending(
     'ISSUER_MUNICIPALITY_REFERENCE',
     'issuer.municipality',
@@ -313,18 +317,21 @@ export function buildElectronicInvoicePreparationDraftV2(
       'DIAN_FE_TAX_RESPONSIBILITY',
     );
   }
-  addPending(
-    'BUYER_IDENTIFICATION_TYPE_MAPPING',
-    'buyer.commercialSnapshot.thirdParty.documentType',
-    'BILLING_FROZEN_SNAPSHOT',
-    input.invoice.thirdPartyDocumentTypeSnapshot
-      ? buyerDocumentType.status === 'PENDING' &&
-        buyerDocumentType.reason === 'CATALOG_VALIDITY_NOT_VERIFIED'
-        ? 'The frozen internal document type maps to a DIAN table candidate, but the toolbox table identity and effective date are not independently verified.'
-        : 'The frozen internal document type has no curated DIAN identification mapping.'
-      : 'The frozen buyer document type is absent.',
-    'DIAN_FE_IDENTIFICATION_TYPE',
-  );
+  if (buyerDocumentType.status === 'PENDING') {
+    addPending(
+      'BUYER_IDENTIFICATION_TYPE_MAPPING',
+      'buyer.commercialSnapshot.thirdParty.documentType',
+      'BILLING_FROZEN_SNAPSHOT',
+      !input.invoice.thirdPartyDocumentTypeSnapshot
+        ? 'The frozen buyer document type is absent; current third-party data is not substituted.'
+        : buyerDocumentType.reason === 'OUTSIDE_CATALOG_VALIDITY'
+          ? 'The frozen buyer document type is outside the verified DIAN catalog validity interval.'
+          : buyerDocumentType.reason === 'INTERNAL_MAPPING_NOT_CURATED'
+            ? 'The frozen internal document type has no curated DIAN identification crosswalk.'
+            : 'The frozen buyer document type has no usable DIAN mapping for this preparation date.',
+      'DIAN_FE_IDENTIFICATION_TYPE',
+    );
+  }
   if (buyerPersonType.status === 'PENDING') {
     addPending(
       'BUYER_PERSON_TYPE_MAPPING',
@@ -372,12 +379,18 @@ export function buildElectronicInvoicePreparationDraftV2(
       'No hay una declaración explícita de las condiciones acordadas en la venta; la fecha comercial y los recaudos no se usan para inferirla.',
     );
   }
-  addPending(
-    'PAYMENT_TERMS_MAPPING_NOT_VERIFIED',
-    'payment.declaration',
-    input.paymentDeclaration?.technicalReferenceVersion ?? 'DIAN_FE_ANNEX_1.9',
-    'La tabla DIAN aporta candidatos DAN02 1/2, pero el control de cambios no acredita una versión individual ni su vigencia; la representación técnica del plazo sigue pendiente y no se emite código.',
-  );
+  if (paymentFormCatalogResolution?.status !== 'RESOLVED') {
+    addPending(
+      'PAYMENT_TERMS_MAPPING_NOT_VERIFIED',
+      'payment.declaration.paymentForm',
+      input.paymentDeclaration?.technicalReferenceVersion ??
+        'DIAN_FE_ANNEX_1.9',
+      paymentFormCatalogResolution?.status === 'PENDING'
+        ? `The declared DIAN payment-form mapping is pending: ${paymentFormCatalogResolution.reason}. The agreed due date remains a separate declared fact; receivables and receipts are not used to infer it.`
+        : 'No explicit payment-form declaration exists to map; commercial due dates, receivables, and later receipts are not used to infer one.',
+      'DIAN_FE_PAYMENT_FORM',
+    );
+  }
   addPending(
     'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
     'payment.means',
@@ -859,7 +872,7 @@ function resolveInternalIdentificationTypeCandidate(
     return pendingResolution('DIAN_FE_IDENTIFICATION_TYPE', asOfDate);
   }
 
-  const candidateCode = INTERNAL_TO_DIAN_IDENTIFICATION_CANDIDATE[internalType];
+  const candidateCode = INTERNAL_TO_DIAN_IDENTIFICATION_CODE[internalType];
   if (!candidateCode) {
     return {
       status: 'PENDING',

@@ -120,6 +120,64 @@ describe('electronic invoice preparation administrative workspace', () => {
     expect(draft.sideEffects.providerCalls).toBe(false);
   });
 
+  it('shows a resolved payment-form reference without authorizing fiscal issuance', () => {
+    const sourceDraft = electronicInvoicePreparationDraftFixture();
+    const draft = {
+      ...sourceDraft,
+      payment: {
+        ...sourceDraft.payment,
+        status: 'TERMS_DECLARED' as const,
+        declaration: {
+          id: 'declaration-synthetic-credit-1',
+          revision: 1,
+          paymentForm: 'CREDITO' as const,
+          paymentDueDate: '2026-12-30',
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS' as const,
+          captureStage: 'AFTER_BILLING_ISSUE' as const,
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1' as const,
+          technicalReferenceVersion: 'FEV_1.9' as const,
+          attestedTermsAtSale: true as const,
+          actorType: 'HUMAN' as const,
+          declaredAt: '2026-12-04T12:00:00.000Z',
+          capturedAt: '2026-12-04T12:00:00.000Z',
+        },
+        formCatalogResolution: {
+          status: 'RESOLVED' as const,
+          applicability: 'PREPARATION_DATE_ONLY' as const,
+          reference: {
+            source: 'DIAN_FE_TOOLBOX',
+            catalogId: 'DIAN_FE_PAYMENT_FORM' as const,
+            catalogVersion: '1.9',
+            code: '2',
+            label: 'Crédito',
+            validFrom: '2024-05-01',
+          },
+        },
+        means: {
+          ...sourceDraft.payment.means,
+          declaration: null,
+        },
+      },
+    };
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: draft,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderWorkspace({ user: admin });
+
+    expect(markup).toContain('Referencia DIAN de forma de pago');
+    expect(markup).toContain('Crédito (2), catálogo 1.9; aplica a la fecha de preparación.');
+    expect(markup).toContain('Estado de preparación: <strong>INCOMPLETE</strong>');
+    expect(markup).toContain('<strong>NOT_AUTHORIZED</strong>');
+    expect(markup).toContain('el código de medio del Anexo Técnico FEV 1.9 sigue sin reconciliar');
+  });
+
   it('explains a known Billing totals blocker instead of using a generic message', () => {
     const sourceDraft = electronicInvoicePreparationDraftFixture();
     const draft = {

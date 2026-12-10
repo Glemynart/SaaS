@@ -324,7 +324,7 @@ export interface ElectronicInvoicePreparationDraftV2 {
       readonly declaredAt: string;
       readonly capturedAt: string;
     } | null;
-    /** Candidate only; never authorizes or emits a technical payment-form code. */
+    /** Resolved or pending evidence for preparation only; never authorizes issuance. */
     readonly formCatalogResolution?: FiscalCatalogResolutionV2 | null;
     readonly means: {
       readonly status: 'UNRESOLVED';
