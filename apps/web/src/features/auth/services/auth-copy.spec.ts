@@ -39,5 +39,8 @@ describe('authentication rate-limit copy', () => {
     expect(mapResetValidationError(new AuthRequestError('Too Many Requests', 429, 30))).toBe(
       'Demasiados intentos. Espera 30 segundos antes de volver a intentarlo.',
     );
+    expect(mapResetValidationError(new TypeError('Failed to fetch'))).toBe(
+      'No pudimos comprobar este enlace ahora. Inténtalo de nuevo en unos minutos.',
+    );
   });
 });

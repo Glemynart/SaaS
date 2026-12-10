@@ -147,7 +147,6 @@ export function mapResetError(error: unknown): { message: string; invalidToken: 
 
 export function mapResetValidationError(error: unknown): string {
   if (isRateLimitedAuthError(error)) return rateLimitMessage(error);
-  if (error instanceof TypeError) return authErrors.network;
   return authCopy.resetValidationError;
 }
 
