@@ -90,8 +90,15 @@ wait_healthy() {
 
 initialize_demo() {
   local source_sha api_image web_image service id state attempts image resource
+  local resource_prefix owner_path
   source_sha="$(demo_value DUSEMA_SOURCE_SHA)" || fail 'The demo config does not have one source SHA.'
   assert_pinned_source "$source_sha"
+  assert_demo_networks
+  resource_prefix="$(demo_value DUSEMA_STAGING_RESOURCE_PREFIX)" || fail 'The demo resource prefix is missing.'
+  owner_path="$(demo_value DUSEMA_STAGING_OWNER_PATH)" || fail 'The demo owner path is missing.'
+  [[ "$resource_prefix" == "$DEMO_PROJECT" && "$owner_path" == "$SOURCE/deploy/vps-dev" ]] || \
+    fail 'Demo volume prefix or owner path is not the authorized project identity.'
+  source "$SOURCE/deploy/vps-dev/demo-volume-identity.sh"
   api_image="$(demo_value DUSEMA_API_IMAGE)" || fail 'The demo API image is not uniquely configured.'
   web_image="$(demo_value DUSEMA_WEB_IMAGE)" || fail 'The demo Web image is not uniquely configured.'
   [[ "$api_image" == "dusema-dev-clean-api:$source_sha" && "$web_image" == "dusema-dev-clean-web:$source_sha" ]] || \
@@ -125,6 +132,9 @@ initialize_demo() {
     [[ "$(docker image inspect --format '{{.Architecture}}' "$image")" == arm64 ]] || \
       fail 'A built API/Web image is not ARM64.'
   done
+
+  dusema_create_demo_volumes "$resource_prefix" "$owner_path" || \
+    fail 'Persistent Dusema volumes could not be provisioned safely; created resources were preserved for diagnosis.'
 
   "${DEMO[@]}" --profile initialize run --rm --no-deps --pull never secret-materializer
   "${DEMO[@]}" up --detach --no-deps --pull never postgres mail-sink
@@ -184,6 +194,15 @@ assert_demo_networks() {
     fail 'Dusema demo network identity failed; no Compose operation was started.'
 }
 
+assert_demo_volumes() {
+  local resource_prefix owner_path
+  resource_prefix="$(demo_value DUSEMA_STAGING_RESOURCE_PREFIX)" || fail 'The demo resource prefix is missing or duplicated.'
+  owner_path="$(demo_value DUSEMA_STAGING_OWNER_PATH)" || fail 'The demo owner path is missing or duplicated.'
+  source "$SOURCE/deploy/vps-dev/demo-volume-identity.sh"
+  dusema_verify_demo_volumes "$resource_prefix" "$owner_path" || \
+    fail 'Dusema volume identity failed; no Compose operation was started.'
+}
+
 assert_pinned_source() {
   local configured_sha="$1" checkout_sha
   [[ "$configured_sha" =~ ^[0-9a-f]{40}$ ]] || fail 'The demo config SHA is invalid.'
@@ -211,6 +230,7 @@ assert_postgres_unchanged() {
 maintenance_action() {
   local action="$1"
   assert_demo_networks
+  assert_demo_volumes
   "${DEMO[@]}" --profile operations run --rm --no-deps --pull never migration-maintenance "$action"
 }
 
@@ -256,6 +276,8 @@ assert_maintenance_volume() {
 
 recover_migration_memberships() {
   local postgres_id state
+  assert_demo_volumes
+  assert_demo_networks
   assert_demo_container postgres
   postgres_id="$("${DEMO[@]}" ps --all --quiet postgres)"
   [[ "$(docker inspect --format '{{.State.Status}}' "$postgres_id")" == running ]] || fail 'Start Dusema PostgreSQL before membership recovery.'
@@ -296,6 +318,7 @@ upgrade_schema() {
   source_sha="$(demo_value DUSEMA_SOURCE_SHA)" || fail 'The demo config does not have one source SHA.'
   assert_pinned_source "$source_sha"
   assert_demo_networks
+  assert_demo_volumes
   api_image="$(demo_value DUSEMA_API_IMAGE)" || fail 'The demo API image is not uniquely configured.'
   web_image="$(demo_value DUSEMA_WEB_IMAGE)" || fail 'The demo Web image is not uniquely configured.'
   [[ "$api_image" == "dusema-dev-clean-api:$source_sha" && "$web_image" == "dusema-dev-clean-web:$source_sha" ]] || \
@@ -420,6 +443,7 @@ esac
 case "$command" in
   start)
     assert_demo_networks
+    assert_demo_volumes
     assert_demo_services
     start_demo_container postgres
     start_demo_container mail-sink
@@ -468,6 +492,7 @@ case "$command" in
     [[ "$2" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]] || fail 'Tenant identifier must be a UUID.'
     [[ "$3" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]] || fail 'Administrator identifier must be a UUID.'
     assert_demo_networks
+    assert_demo_volumes
     assert_demo_services
     id="$("${DEMO[@]}" ps --all --quiet postgres)"
     [[ "$(docker inspect --format '{{.State.Status}}' "$id")" == running ]] || fail 'Start the Dusema demo database before seeding.'

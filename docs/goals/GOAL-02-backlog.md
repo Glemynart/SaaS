@@ -3635,3 +3635,30 @@ Prettier y builds API/Web aprobados. Supertest ejercita HTTP/Nest/Throttler con
 servicios de dominio simulados; las pruebas BFF son unitarias. No es evidencia
 de dos sesiones reales, Browser E2E, persistencia ni PostgreSQL/RLS. Ningún
 servicio remoto fue actualizado durante esta validación.
+
+### Identidad estable de volúmenes de Dusema Dev — 2026-12-09
+
+La primera actualización posterior a PR #432, fijada al commit
+`5a8a2d90a0e4094fd3be4a31056f8817e13908df`, construyó las imágenes ARM64
+locales, pero se detuvo antes de ejecutar migraciones: Compose detectó que los
+volúmenes de secretos existentes no coincidían con la configuración nueva y
+preguntó si debía recrearlos. El operador no aceptó la recreación. API y Web se
+restauraron desde sus contenedores existentes; PostgreSQL y sus datos
+sintéticos no se modificaron, y no se aplicaron migraciones. La instancia sigue
+en la versión anterior hasta que se integre y valide el arreglo de identidad de
+volúmenes.
+
+La causa es que Compose había etiquetado recursos persistentes con el SHA de
+creación, por lo que las definiciones nuevas parecían ser volúmenes distintos
+al cambiar el SHA del release. El arreglo propuesto usa nombres explícitos y
+volúmenes externos a Compose, conserva etiquetas y nombres lógicos estables,
+verifica propiedad, ruta y consumidores antes de preparar un release, iniciar
+servicios, ejecutar seeds, recovery o migraciones, y solo aprovisiona volúmenes
+nuevos cuando todos están ausentes. La inicialización verifica también las
+redes y subredes existentes antes de crear volúmenes o iniciar contenedores.
+`status` y `stop` permanecen disponibles para diagnóstico y parada segura. El
+guard no lee contenido de volúmenes ni secretos; rechaza colisiones y
+consumidores de otros proyectos. Sus pruebas cubren metadata válida, falta de
+volumen, owner/project/nombre/path incorrectos, consumidor ajeno, inicialización
+completa y rechazo de volúmenes preexistentes. El PR y sus checks quedan
+pendientes antes de reintentar el upgrade.

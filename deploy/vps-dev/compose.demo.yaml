@@ -284,40 +284,31 @@ networks:
       com.dusema.owner: dusema-dev-clean
       com.dusema.source-sha: ${DUSEMA_NETWORK_SOURCE_SHA:?Set DUSEMA_NETWORK_SOURCE_SHA}
 
-volumes:
+volumes: !override
   postgres_data:
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+    external: true
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-postgres-data
   api_secrets:
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+    external: true
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-api-secrets
   migrator_secrets:
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+    external: true
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-migrator-secrets
   postgres_secrets:
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+    external: true
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-postgres-secrets
   database_bootstrap_secrets:
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+    external: true
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-db-bootstrap-secrets
   database_maintenance_secrets:
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+    external: true
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-db-maintenance-secrets
   audit_provisioner_secrets:
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+    external: true
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-audit-provisioner-secrets
   postgres_integration_secrets:
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+    external: true
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-postgres-integration-secrets
   uploads:
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+    external: true
+    name: ${DUSEMA_STAGING_RESOURCE_PREFIX:?Set DUSEMA_STAGING_RESOURCE_PREFIX}-uploads

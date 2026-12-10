@@ -158,6 +158,23 @@ verifica el esquema y los permisos runtime, y recrea únicamente API/Web con
 `--no-deps`. PostgreSQL, su contenedor, su volumen, Mail Sink, redes y datos
 sintéticos se conservan.
 
+Los recursos persistentes del proyecto tienen nombres estables basados en
+`DUSEMA_STAGING_RESOURCE_PREFIX` y son volúmenes Docker externos a Compose.
+Los upgrades no los recrean ni cambian su identidad por el SHA de la versión.
+Antes de preparar un upgrade, el lanzador comprueba los nueve nombres exactos,
+las etiquetas de propietario/proyecto/volumen, la ruta del checkout y los
+contenedores consumidores. Si una identidad no coincide, aborta antes de
+modificar la configuración del release, iniciar servicios, ejecutar seeds o
+migraciones. `status` y `stop` siguen disponibles para diagnóstico y parada
+segura. En una primera instalación se crean los volúmenes solo cuando todos
+están ausentes; si alguno ya existe, la inicialización se detiene y requiere
+revisar su propiedad. Nunca confirmar un prompt de Compose para recrear un
+volumen persistente.
+
+La inicialización también verifica primero que las redes existentes coincidan
+con la identidad y subredes autorizadas, antes de crear volúmenes o iniciar
+contenedores.
+
 La credencial de mantenimiento vive exclusivamente en
 `secrets/demo/db-maintenance-password` con modo `0400` y en su volumen
 file-backed dedicado. Solo bootstrap, los one-shots de concesión y revocación,

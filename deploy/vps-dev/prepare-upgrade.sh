@@ -13,6 +13,11 @@ fail() {
   exit 1
 }
 
+demo_config_value() {
+  local key="$1"
+  awk -F= -v key="$key" '$1 == key { print substr($0, index($0, "=") + 1); found++ } END { if (found != 1) exit 1 }' "$CONFIG"
+}
+
 [[ "$(id -un)" == ubuntu ]] || fail 'Run this command as ubuntu.'
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fail 'Pass the verified 40-character source SHA.'
 [[ -d "$SOURCE/.git" && ! -L "$SOURCE" ]] || fail 'The Dusema source checkout is missing or is a symlink.'
@@ -36,6 +41,13 @@ exec {lifecycle_lock_fd}>"$LOCK_FILE"
 flock -n "$lifecycle_lock_fd" || fail 'Another Dusema lifecycle operation is already running.'
 [[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$SHA" ]] || fail 'The source checkout does not match the requested SHA.'
 [[ -z "$(git -C "$SOURCE" status --porcelain)" ]] || fail 'The source checkout is not clean.'
+resource_prefix="$(demo_config_value DUSEMA_STAGING_RESOURCE_PREFIX)" || fail 'Demo resource prefix is missing or duplicated.'
+owner_path="$(demo_config_value DUSEMA_STAGING_OWNER_PATH)" || fail 'Demo owner path is missing or duplicated.'
+[[ "$resource_prefix" == dusema-dev-clean-demo && "$owner_path" == "$SOURCE/deploy/vps-dev" ]] || \
+  fail 'Demo volume prefix or owner path is not the authorized project identity.'
+source "$SOURCE/deploy/vps-dev/demo-volume-identity.sh"
+dusema_verify_demo_volumes "$resource_prefix" "$owner_path" || \
+  fail 'Existing Dusema volumes failed the read-only ownership and consumer check; release config was not changed.'
 source "$SOURCE/deploy/vps-dev/demo-network-identity.sh"
 
 readonly MIGRATION_COUNT="$(find "$SOURCE/apps/api/prisma/migrations" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d '[:space:]')"

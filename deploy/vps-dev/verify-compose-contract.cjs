@@ -29,6 +29,18 @@ const localStagingRunbook = path.join(root, 'deploy/local-staging/README.md');
 const prepareUpgrade = path.join(__dirname, 'prepare-upgrade.sh');
 const prepareInstance = path.join(__dirname, 'prepare-instance.sh');
 const prepareE2EValidationProject = path.join(__dirname, 'prepare-e2e-validation-project.sh');
+const demoVolumeIdentity = path.join(__dirname, 'demo-volume-identity.sh');
+const demoVolumeSuffixes = {
+  postgres_data: 'postgres-data',
+  api_secrets: 'api-secrets',
+  migrator_secrets: 'migrator-secrets',
+  postgres_secrets: 'postgres-secrets',
+  database_bootstrap_secrets: 'db-bootstrap-secrets',
+  database_maintenance_secrets: 'db-maintenance-secrets',
+  audit_provisioner_secrets: 'audit-provisioner-secrets',
+  postgres_integration_secrets: 'postgres-integration-secrets',
+  uploads: 'uploads',
+};
 const sha = 'a'.repeat(40);
 const demoNetworkSha = 'b'.repeat(40);
 const demoNetworkIdentity = path.join(__dirname, 'demo-network-identity.sh');
@@ -227,9 +239,34 @@ function assertLabels(model, label, owner, networkSourceSha = sha) {
   }
 
   for (const resource of Object.values(model.volumes ?? {})) {
+    if (resource.external === true) continue;
     const labels = resource.labels ?? {};
     assert(labels['com.dusema.owner'] === owner, `${label} volume ownership label is missing.`);
     assert(labels['com.dusema.source-sha'] === sha, `${label} volume source SHA label is missing.`);
+  }
+}
+
+function assertPersistentDemoVolumes(model, label, prefix, requireCompleteInventory = false) {
+  const volumes = model.volumes ?? {};
+  const inventory = Object.keys(volumes).sort();
+  const expectedInventory = Object.keys(demoVolumeSuffixes).sort();
+  assert(
+    inventory.every((logicalName) => expectedInventory.includes(logicalName)) &&
+      (!requireCompleteInventory || inventory.join(',') === expectedInventory.join(',')),
+    `${label} volume inventory changed unexpectedly: ${inventory.join(',')}.`,
+  );
+  for (const logicalName of inventory) {
+    const suffix = demoVolumeSuffixes[logicalName];
+    const volume = volumes[logicalName];
+    assert(volume.external === true, `${label} volume ${logicalName} must be external and lifecycle-independent.`);
+    assert(
+      volume.name === `${prefix}-${suffix}`,
+      `${label} volume ${logicalName} must reference its exact stable resource name.`,
+    );
+    assert(
+      !('labels' in volume) && !('driver_opts' in volume) && !('driver' in volume),
+      `${label} external volume ${logicalName} must not carry Compose-managed resource configuration.`,
+    );
   }
 }
 
@@ -247,6 +284,13 @@ const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dusema-compose-cont
 try {
   const e2eDockerfileContents = fs.readFileSync(e2eDockerfile, 'utf8');
   const demoLauncherContents = fs.readFileSync(demoLauncher, 'utf8');
+  const normalizedDemoLauncherContents = demoLauncherContents.replace(/\r\n/gu, '\n');
+  const initializeDemoStart = normalizedDemoLauncherContents.indexOf('initialize_demo() {');
+  const initializeDemoEnd = normalizedDemoLauncherContents.indexOf('\n}\n\ndemo_value()', initializeDemoStart);
+  const initializeDemoContents = normalizedDemoLauncherContents.slice(
+    initializeDemoStart,
+    initializeDemoEnd,
+  );
   const roleBootstrapContents = fs.readFileSync(roleBootstrap, 'utf8');
   const maintenanceProvisionerContents = fs.readFileSync(maintenanceProvisionerScript, 'utf8');
   const maintenanceCommandContents = fs.readFileSync(maintenanceCommand, 'utf8');
@@ -257,6 +301,7 @@ try {
   const prepareInstanceContents = fs.readFileSync(prepareInstance, 'utf8');
   const prepareE2EValidationContents = fs.readFileSync(prepareE2EValidationProject, 'utf8');
   const demoNetworkIdentityContents = fs.readFileSync(demoNetworkIdentity, 'utf8');
+  const demoVolumeIdentityContents = fs.readFileSync(demoVolumeIdentity, 'utf8');
   assert(
     e2eDockerfileContents.includes('pnpm --filter @saas/types build'),
     'E2E image must build @saas/types from the pinned source checkout.',
@@ -377,9 +422,10 @@ try {
       !prepareUpgradeContents.includes('replacement["DUSEMA_NETWORK_SOURCE_SHA"] = sha') &&
       prepareUpgradeContents.includes('mv -f -- "$temporary" "$CONFIG"') &&
       !prepareUpgradeContents.includes('git -C "$SOURCE" pull') &&
+      prepareUpgradeContents.includes('dusema_verify_demo_volumes') &&
       prepareInstanceContents.includes('DUSEMA_NETWORK_SOURCE_SHA=$SHA') &&
       prepareE2EValidationContents.includes('DUSEMA_NETWORK_SOURCE_SHA=$SHA'),
-    'Upgrade preparation must verify existing networks, preserve their creation SHA, require a clean source, and update only its configuration atomically.',
+    'Upgrade preparation must verify existing networks and volumes, preserve their creation identities, require a clean source, and update only its configuration atomically.',
   );
   assert(
     demoNetworkIdentityContents.includes('docker network inspect') &&
@@ -392,12 +438,28 @@ try {
       demoNetworkIdentityContents.includes('actual_driver" == bridge') &&
       demoNetworkIdentityContents.includes('docker inspect --format') &&
       demoLauncherContents.includes('assert_demo_networks') &&
+      initializeDemoStart >= 0 &&
+      initializeDemoEnd > initializeDemoStart &&
+      initializeDemoContents.includes('assert_pinned_source "$source_sha"') &&
+      initializeDemoContents.includes('assert_demo_networks') &&
       demoLauncherContents.includes('dusema_verify_demo_networks') &&
       /maintenance_action\(\)\s*\{\s*local action="\$1"\s*assert_demo_networks/u.test(
         demoLauncherContents,
       ) &&
       /assert_pinned_source "\$source_sha"\s*assert_demo_networks/u.test(demoLauncherContents),
     'Persistent demo network operations must fail closed on any ownership or isolation mismatch.',
+  );
+  assert(
+    demoVolumeIdentityContents.includes('docker volume inspect') &&
+      demoVolumeIdentityContents.includes('docker ps --all --quiet --filter') &&
+      demoVolumeIdentityContents.includes('com.dusema.owner') &&
+      demoVolumeIdentityContents.includes('com.dusema.staging.owner-path') &&
+      demoVolumeIdentityContents.includes('com.docker.compose.project') &&
+      demoVolumeIdentityContents.includes('com.docker.compose.volume') &&
+      !demoVolumeIdentityContents.includes('com.dusema.source-sha') &&
+      demoLauncherContents.includes('dusema_verify_demo_volumes') &&
+      demoLauncherContents.includes('dusema_create_demo_volumes'),
+    'Persistent Dusema volumes must be verified by ownership and consumers, independent of release SHAs.',
   );
   const vpsRunbookContents = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
   assert(
@@ -684,11 +746,18 @@ try {
     'The maintenance secret volume is mounted outside its five explicit provisioning/operation consumers.',
   );
   assertLabels(demo, 'Persistent demo', 'dusema-dev-clean', demoNetworkSha);
+  assertPersistentDemoVolumes(demo, 'Persistent demo', 'dusema-contract-demo');
   assertLabels(
     demoAllProfiles,
     'Persistent demo with validation services modeled',
     'dusema-dev-clean',
     demoNetworkSha,
+  );
+  assertPersistentDemoVolumes(
+    demoAllProfiles,
+    'Persistent demo with validation services modeled',
+    'dusema-contract-demo',
+    true,
   );
   assertLabels(validation, 'Disposable validation', 'dusema-dev-clean-validation', sha);
   for (const serviceName of ['api', 'web', 'e2e']) {
