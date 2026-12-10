@@ -36,9 +36,33 @@ exec {lifecycle_lock_fd}>"$LOCK_FILE"
 flock -n "$lifecycle_lock_fd" || fail 'Another Dusema lifecycle operation is already running.'
 [[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$SHA" ]] || fail 'The source checkout does not match the requested SHA.'
 [[ -z "$(git -C "$SOURCE" status --porcelain)" ]] || fail 'The source checkout is not clean.'
+source "$SOURCE/deploy/vps-dev/demo-network-identity.sh"
 
 readonly MIGRATION_COUNT="$(find "$SOURCE/apps/api/prisma/migrations" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d '[:space:]')"
 [[ "$MIGRATION_COUNT" =~ ^[1-9][0-9]*$ ]] || fail 'The pinned source has no usable migration set.'
+
+config_value() {
+  local key="$1"
+  awk -F= -v key="$key" '$1 == key { print substr($0, index($0, "=") + 1); found++ } END { if (found != 1) exit 1 }' "$CONFIG"
+}
+
+network_sha_count="$(awk -F= '$1 == "DUSEMA_NETWORK_SOURCE_SHA" { found++ } END { print found + 0 }' "$CONFIG")"
+[[ "$network_sha_count" == 0 || "$network_sha_count" == 1 ]] || fail 'Demo config has duplicate network source SHA fields.'
+configured_network_sha=""
+if [[ "$network_sha_count" == 1 ]]; then
+  configured_network_sha="$(config_value DUSEMA_NETWORK_SOURCE_SHA)" || fail 'Demo network source SHA could not be read uniquely.'
+  [[ "$configured_network_sha" =~ ^[0-9a-f]{40}$ ]] || fail 'Demo network source SHA is invalid.'
+fi
+frontend_subnet="$(config_value DUSEMA_STAGING_FRONTEND_SUBNET)" || fail 'Demo frontend CIDR is missing or duplicated.'
+database_subnet="$(config_value DUSEMA_STAGING_DATABASE_SUBNET)" || fail 'Demo database CIDR is missing or duplicated.'
+mail_subnet="$(config_value DUSEMA_STAGING_MAIL_SUBNET)" || fail 'Demo mail CIDR is missing or duplicated.'
+resource_prefix="$(config_value DUSEMA_STAGING_RESOURCE_PREFIX)" || fail 'Demo resource prefix is missing or duplicated.'
+owner_path="$(config_value DUSEMA_STAGING_OWNER_PATH)" || fail 'Demo owner path is missing or duplicated.'
+[[ "$resource_prefix" == dusema-dev-clean-demo &&
+   "$owner_path" == "$SOURCE/deploy/vps-dev" ]] || fail 'Demo Compose resource prefix or owner path is not the authorized project identity.'
+network_source_sha="$(dusema_verify_demo_networks "$configured_network_sha" "$frontend_subnet" "$database_subnet" "$mail_subnet")" || \
+  fail 'Existing Dusema networks failed the read-only ownership and isolation check; release config was not changed.'
+[[ "$network_source_sha" =~ ^[0-9a-f]{40}$ ]] || fail 'Verified Dusema networks did not provide a valid creation SHA.'
 
 temporary="$(mktemp "$ROOT/config/.demo.env.XXXXXX")"
 cleanup() {
@@ -46,9 +70,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if ! awk -F= -v sha="$SHA" -v migrations="$MIGRATION_COUNT" '
+if ! awk -F= -v sha="$SHA" -v network_sha="$network_source_sha" -v migrations="$MIGRATION_COUNT" '
   BEGIN {
     replacement["DUSEMA_SOURCE_SHA"] = sha
+    replacement["DUSEMA_NETWORK_SOURCE_SHA"] = network_sha
     replacement["DUSEMA_API_IMAGE"] = "dusema-dev-clean-api:" sha
     replacement["DUSEMA_WEB_IMAGE"] = "dusema-dev-clean-web:" sha
     replacement["DUSEMA_E2E_IMAGE"] = "dusema-dev-clean-e2e:" sha
@@ -65,10 +90,19 @@ if ! awk -F= -v sha="$SHA" -v migrations="$MIGRATION_COUNT" '
     }
   }
   END {
-    for (key in replacement) if (seen[key] != 1) exit 3
+    for (key in replacement) {
+      if (key == "DUSEMA_NETWORK_SOURCE_SHA") {
+        if (seen[key] > 1) exit 2
+      } else if (seen[key] != 1) {
+        exit 3
+      }
+    }
+    if (seen["DUSEMA_NETWORK_SOURCE_SHA"] == 0) {
+      print "DUSEMA_NETWORK_SOURCE_SHA=" network_sha
+    }
   }
 ' "$CONFIG" >"$temporary"; then
-  fail 'Demo configuration does not contain each unique SHA-scoped release field.'
+  fail 'Demo configuration does not contain unique release fields or its network identity could not be backfilled.'
 fi
 
 chmod 0600 "$temporary"

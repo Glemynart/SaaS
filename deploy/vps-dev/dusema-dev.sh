@@ -166,6 +166,24 @@ demo_value() {
   awk -F= -v key="$key" '$1 == key { print substr($0, index($0, "=") + 1); found++ } END { if (found != 1) exit 1 }' "$DEMO_ENV"
 }
 
+assert_demo_networks() {
+  local source_sha network_source_sha frontend_subnet database_subnet mail_subnet resource_prefix owner_path
+  source_sha="$(demo_value DUSEMA_SOURCE_SHA)" || fail 'The demo config does not have one source SHA.'
+  assert_pinned_source "$source_sha"
+  source "$SOURCE/deploy/vps-dev/demo-network-identity.sh"
+  network_source_sha="$(demo_value DUSEMA_NETWORK_SOURCE_SHA)" || fail 'The demo config does not have one network source SHA.'
+  [[ "$network_source_sha" =~ ^[0-9a-f]{40}$ ]] || fail 'The demo network source SHA is invalid.'
+  frontend_subnet="$(demo_value DUSEMA_STAGING_FRONTEND_SUBNET)" || fail 'The demo frontend CIDR is missing or duplicated.'
+  database_subnet="$(demo_value DUSEMA_STAGING_DATABASE_SUBNET)" || fail 'The demo database CIDR is missing or duplicated.'
+  mail_subnet="$(demo_value DUSEMA_STAGING_MAIL_SUBNET)" || fail 'The demo mail CIDR is missing or duplicated.'
+  resource_prefix="$(demo_value DUSEMA_STAGING_RESOURCE_PREFIX)" || fail 'The demo resource prefix is missing or duplicated.'
+  owner_path="$(demo_value DUSEMA_STAGING_OWNER_PATH)" || fail 'The demo owner path is missing or duplicated.'
+  [[ "$resource_prefix" == "$DEMO_PROJECT" &&
+     "$owner_path" == "$SOURCE/deploy/vps-dev" ]] || fail 'Demo Compose resource prefix or owner path is not the authorized project identity.'
+  dusema_verify_demo_networks "$network_source_sha" "$frontend_subnet" "$database_subnet" "$mail_subnet" >/dev/null || \
+    fail 'Dusema demo network identity failed; no Compose operation was started.'
+}
+
 assert_pinned_source() {
   local configured_sha="$1" checkout_sha
   [[ "$configured_sha" =~ ^[0-9a-f]{40}$ ]] || fail 'The demo config SHA is invalid.'
@@ -192,6 +210,7 @@ assert_postgres_unchanged() {
 
 maintenance_action() {
   local action="$1"
+  assert_demo_networks
   "${DEMO[@]}" --profile operations run --rm --no-deps --pull never migration-maintenance "$action"
 }
 
@@ -276,6 +295,7 @@ upgrade_schema() {
   local api_id web_id state status_output
   source_sha="$(demo_value DUSEMA_SOURCE_SHA)" || fail 'The demo config does not have one source SHA.'
   assert_pinned_source "$source_sha"
+  assert_demo_networks
   api_image="$(demo_value DUSEMA_API_IMAGE)" || fail 'The demo API image is not uniquely configured.'
   web_image="$(demo_value DUSEMA_WEB_IMAGE)" || fail 'The demo Web image is not uniquely configured.'
   [[ "$api_image" == "dusema-dev-clean-api:$source_sha" && "$web_image" == "dusema-dev-clean-web:$source_sha" ]] || \
@@ -399,6 +419,7 @@ esac
 
 case "$command" in
   start)
+    assert_demo_networks
     assert_demo_services
     start_demo_container postgres
     start_demo_container mail-sink
@@ -417,6 +438,7 @@ case "$command" in
     "${DEMO[@]}" stop web api mail-sink postgres
     ;;
   status)
+    assert_demo_networks
     assert_demo_services
     "${DEMO[@]}" ps --all
     ;;
@@ -445,6 +467,7 @@ case "$command" in
     [[ $# == 3 ]] || fail 'Usage: dusema-dev.sh seed <tenant-UUID> <admin-UUID>'
     [[ "$2" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]] || fail 'Tenant identifier must be a UUID.'
     [[ "$3" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]] || fail 'Administrator identifier must be a UUID.'
+    assert_demo_networks
     assert_demo_services
     id="$("${DEMO[@]}" ps --all --quiet postgres)"
     [[ "$(docker inspect --format '{{.State.Status}}' "$id")" == running ]] || fail 'Start the Dusema demo database before seeding.'

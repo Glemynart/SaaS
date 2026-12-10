@@ -105,12 +105,13 @@ falta conocer el espacio de sistema.
 ## Actualizar esquema y API conservando la demo
 
 El ciclo de mantenimiento solo está disponible para una base inicializada con
-el `migration-maintenance-provisioner` de esta versión. La instalación anterior
-del demo no tiene esa identidad ni sus rutinas: el lanzador falla antes de
-detener API/Web o ejecutar una migración. No se reactiva bootstrap ni se
-conceden permisos al runtime para recuperar esa base. Para esa instalación se
-requiere primero autorización explícita para sustituir solo la base de Dusema
-por una instalación limpia; este procedimiento nunca elimina su volumen.
+el `migration-maintenance-provisioner` de esta versión. La base persistente
+actual de Dusema Dev fue sustituida, con autorización del propietario, por una
+instalación limpia que incluye esa identidad y sus rutinas; no volver a
+reemplazarla para resolver bloqueos de launcher. Una instalación legacy que no
+tenga mantenimiento falla antes de detener API/Web o ejecutar una migración.
+No se reactiva bootstrap ni se conceden permisos al runtime para recuperar una
+base legacy. Este procedimiento nunca elimina volúmenes.
 
 Para una instalación que ya tenga la identidad de mantenimiento, preparar cada
 release desde un checkout limpio, fijado a un SHA de `main` verificado. No usar
@@ -131,8 +132,23 @@ bash deploy/vps-dev/dusema-dev.sh upgrade-schema
 `prepare-upgrade.sh` exige que HEAD limpio coincida con el SHA y actualiza de
 forma atómica únicamente los campos no secretos de `config/demo.env` (SHA,
 tags locales de API/Web/E2E y cantidad esperada de migraciones). No lee ni
-imprime secretos. `verify-compose-contract.cjs` valida el contrato sin iniciar
-servicios. `upgrade-schema` compila API/Web en el host ARM64, verifica sus
+imprime secretos. Antes de cambiar el archivo, comprueba las tres redes exactas
+del proyecto persistente: nombre, propietario, proyecto Compose, nombre lógico,
+ruta propietaria, driver bridge, modo interno, CIDR y contenedores conectados.
+La etiqueta `DUSEMA_NETWORK_SOURCE_SHA` identifica el SHA con que se crearon
+esas redes; es metadato estable de identidad, separado del SHA de release de
+API/Web. Para una instalación antigua que aún no tenga esa clave, el preparador
+la deriva de las tres etiquetas existentes solo si coinciden entre sí y con la
+identidad y los CIDR verificados, y la agrega en la misma actualización
+atómica. Una discrepancia detiene el proceso antes de modificar la configuración.
+El launcher vuelve a comprobar esas redes antes de `upgrade-schema`, de iniciar
+el one-shot de mantenimiento, de iniciar la demo y de cargar seeds. Compose no
+debe recrear redes ni cambiar sus etiquetas durante un release; si la identidad
+no coincide, detenerse y revisar el inventario del proyecto Dusema sin alterar
+redes o recursos compartidos.
+
+`verify-compose-contract.cjs` valida el contrato sin iniciar servicios.
+`upgrade-schema` compila API/Web en el host ARM64, verifica sus
 arquitecturas y la identidad del proyecto, PostgreSQL y su volumen nombrado.
 Después comprueba/revoca cualquier membresía residual mediante el login de
 mantenimiento, detiene solo API/Web, concede al migrator las dos membresías
@@ -427,14 +443,13 @@ abrir el túnel. Los bindings de loopback solo pueden usarse después de que
 `docker inspect` muestre mappings efectivos, `ss` vea listeners en loopback y
 las tres consultas HTTP locales respondan `200`.
 
-El checkout y las imágenes de la demo persistente aún corresponden a
-`5d2cf3a1bbf2430edc81f8eb9daabb77aca34441`; la instalación del nuevo launcher
-está pendiente de resolver la migración de privilegios descrita abajo. No
-ejecutar el antiguo `docker compose start` para reiniciarla: se observó que
-recorre dependencias y puede reintentar el materializador one-shot. Mantener la
-instancia actual en ejecución hasta que el launcher y la migración compatibles
-puedan actualizarse juntos. Para validar el arreglo del launcher, usar el
-proyecto descartable independiente.
+La base y los servicios que siguen ejecutándose corresponden al release
+`eb73c384cbe84ce3dfcc765ab4bdf814a8f8ae12`. El checkout y `demo.env` quedaron
+preparados para `main@1b90b7f`, pero el intento de upgrade terminó antes de
+detener API/Web o migrar por la discrepancia de etiqueta de red descrita abajo.
+No ejecutar `docker compose start` para cambiar el release: recorre dependencias
+y puede reintentar jobs one-shot. Mantener la instancia en ejecución hasta que
+el guard de identidad de red esté integrado y el launcher actualizado.
 
 ## Parar, iniciar y actualizar
 
@@ -498,18 +513,24 @@ broker. Una interrupción deja API/Web detenidos; el siguiente intento recupera
 residuales antes de volver a migrar. No se reabre `staging_bootstrap` ni se
 falsifica `_prisma_migrations`.
 
-La demo instalada en `5d2cf3a1bbf2430edc81f8eb9daabb77aca34441` precede a la
-identidad de mantenimiento y carece del volumen secreto y las rutinas
-requeridos. El launcher falla cerrado antes de detener API/Web o migrar. Para
-actualizar esa instancia, el propietario debe autorizar explícitamente la
-sustitución únicamente de la base/volumen de Dusema por una instalación limpia;
-el paquete nunca elimina ese volumen automáticamente ni toca recursos de
-`la-oficina-nitida`.
+La nota histórica sobre la demo en `5d2cf3a1bbf2430edc81f8eb9daabb77aca34441`
+ya no describe el entorno: la base actual fue instalada limpiamente en
+`eb73c384cbe84ce3dfcc765ab4bdf814a8f8ae12` con maintenance independiente y 133
+migraciones. En el intento posterior de actualizar al main `1b90b7f`, Compose
+falló al ejecutar el one-shot de mantenimiento porque el modelo de red tenía
+una etiqueta de release distinta de la red existente. El launcher se detuvo
+antes de apagar API/Web o aplicar migraciones; el contenedor, volumen y datos
+de PostgreSQL permanecieron intactos. La corrección documentada arriba separa
+la identidad inmutable de esas redes del SHA de API/Web y agrega una verificación
+de propiedad antes de usar Compose. No sustituir la base ni tocar recursos de
+`la-oficina-nitida` para corregir esta discrepancia.
 
-Una vez satisfecho ese prerrequisito y aplicada la migración, reiniciar API y
-Web con `--profile demo up --no-deps` para sus servicios explícitos; nunca hacer
-`up` de la cadena completa después de que bootstrap quedó `NOLOGIN`. Ejecutar
-`dusema-dev.sh start`, validar readiness, runtime ACL y los bindings de loopback.
+Una vez integrado el guard de red, usar el procedimiento `prepare-upgrade.sh`,
+`verify-compose-contract.cjs` y `dusema-dev.sh upgrade-schema`; el launcher
+controla la parada y recreación de API/Web, mantenimiento temporal del migrator,
+revocación y comprobaciones posteriores. No hacer `up` de la cadena completa
+después de que bootstrap quedó `NOLOGIN`. Tras una actualización aprobada,
+`dusema-dev.sh start` verifica readiness, ACL runtime y bindings de loopback.
 No revertir SQL a ciegas ni borrar volúmenes; si falla, detener solo Dusema y
 conservar evidencia sanitizada.
 

@@ -187,15 +187,15 @@ networks:
   frontend:
     labels:
       com.dusema.owner: dusema-dev-clean-validation
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+      com.dusema.source-sha: ${DUSEMA_NETWORK_SOURCE_SHA:?Set DUSEMA_NETWORK_SOURCE_SHA}
   database:
     labels:
       com.dusema.owner: dusema-dev-clean-validation
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+      com.dusema.source-sha: ${DUSEMA_NETWORK_SOURCE_SHA:?Set DUSEMA_NETWORK_SOURCE_SHA}
   mail:
     labels:
       com.dusema.owner: dusema-dev-clean-validation
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
+      com.dusema.source-sha: ${DUSEMA_NETWORK_SOURCE_SHA:?Set DUSEMA_NETWORK_SOURCE_SHA}
 
 volumes:
   postgres_data:
