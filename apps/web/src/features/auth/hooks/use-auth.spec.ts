@@ -68,7 +68,7 @@ describe('useMe retry policy', () => {
 
     expect(options.retry(0, new AuthRequestError('Too Many Requests', 429, 30))).toBe(false);
     expect(options.retry(0, new Error('temporary server error'))).toBe(true);
-    expect(options.retry(3, new Error('temporary server error'))).toBe(false);
+    expect(options.retry(1, new Error('temporary server error'))).toBe(false);
     useQuery.mockReset();
   });
 });

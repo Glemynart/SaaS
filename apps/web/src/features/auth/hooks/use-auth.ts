@@ -57,7 +57,7 @@ export function useMe() {
   return useQuery({
     queryKey: ['auth', 'me'],
     queryFn: authClient.me,
-    retry: (failureCount, error) => !isRateLimitedAuthError(error) && failureCount < 3,
+    retry: (failureCount, error) => !isRateLimitedAuthError(error) && failureCount < 1,
   });
 }
 
