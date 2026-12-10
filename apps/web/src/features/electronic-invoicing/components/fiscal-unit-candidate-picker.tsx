@@ -35,6 +35,15 @@ export function FiscalUnitCandidatePicker({
         placeholder="Buscar por código o descripción"
         aria-label={`Buscar ${label.toLocaleLowerCase('es-CO')}`}
       />
+      {value && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Unidad fiscal candidata seleccionada:{' '}
+          <strong>
+            {value} — {current?.label ?? 'descripción no disponible'}
+          </strong>
+          .
+        </p>
+      )}
       {query.isFetching && <p className="text-xs text-muted-foreground">Buscando referencias…</p>}
       {query.isError && (
         <p role="alert" className="text-xs text-destructive">
@@ -46,7 +55,7 @@ export function FiscalUnitCandidatePicker({
           No hay candidatos unívocos para la búsqueda.
         </p>
       )}
-      {candidates.length > 0 && (
+      {(candidates.length > 0 || value !== null) && (
         <select
           aria-label={label}
           value={value ?? ''}
