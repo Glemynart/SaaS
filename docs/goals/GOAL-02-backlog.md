@@ -3559,3 +3559,29 @@ incremental previsto es USD 0 sobre la VM existente; la factura OCI no fue
 consultada. El SHA de instalación se fijará al `main` resultante del PR, y el
 backlog no considera la instancia aceptada hasta verificar migraciones por
 manifest exacto, roles, RLS, Browser E2E, Chromium/PDF y acceso por túnel.
+
+### Instalación limpia de Dusema Dev y mantenimiento PostgreSQL — 2026-12-09
+
+La anotación anterior refleja el estado previo al merge y a la instalación; ya
+no describe el estado remoto actual. El PR #429 quedó integrado y se instaló en
+el VPS ARM64 el SHA `eb73c384cbe84ce3dfcc765ab4bdf814a8f8ae12`, que coincide
+con `origin/main`. Las imágenes API/Web son ARM64 nativas, con digests
+registrados en `GOAL-02-api-release-readiness-2026-12-09.md`. El volumen
+`dusema-dev-clean-demo-postgres-data` es exclusivo del proyecto Dusema y la
+verificación autenticada pasó `133/133` migraciones con manifiesto exacto.
+
+La comprobación real de runtime confirmó `staging_bootstrap` en `NOLOGIN`,
+`staging_runtime` restringido y sin acceso a `_prisma_migrations`; el estado de
+mantenimiento es `migration_memberships=none`. API, Web, PostgreSQL y Mail Sink
+están saludables, no publican puertos y solo usan redes internas del proyecto.
+Esto cierra el incidente de actualización de PostgreSQL mediante instalación
+limpia, no certifica GOAL-02 ni producción.
+
+Seeds sintéticos de dos tenants terminaron para nómina causada, Ledger,
+facturas y recaudos. El recorrido de contratos y desembolsos aún no puede
+declararse completo: una llamada de escritura de Alfa tuvo salida truncada y la
+lectura de reconciliación quedó bloqueada por HTTP 429 en login. No repetir esa
+escritura hasta obtener sesión y consultar el estado existente. Browser E2E
+38/38 corresponde al check post-merge histórico; no se reejecutó contra la
+demo persistente. El detalle, recursos y comando de túnel constan en el informe
+de readiness citado arriba.

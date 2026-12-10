@@ -200,3 +200,85 @@ conexión y los despliegues automáticos. Se espera el Preview normal del PR y e
 deployment automático de `main` al merge, sin despliegues manuales ni cambios
 de configuración. El almacenamiento reportado el 6 de diciembre no es una
 medición actual ni una factura.
+
+## 12. Instalación limpia y verificación posterior — 2026-12-09
+
+Esta sección reemplaza el estado previo a instalación de la sección 11. La
+fuente fijada `eb73c384cbe84ce3dfcc765ab4bdf814a8f8ae12` coincide con
+`origin/main`; el checkout remoto está limpio. El host sigue siendo ARM64
+nativo. Se construyeron localmente y se ejecutan sin publicar en GHCR:
+
+| Imagen                                                          | Arquitectura  | Digest local                                                              |
+| --------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------- |
+| `dusema-dev-clean-api:eb73c384cbe84ce3dfcc765ab4bdf814a8f8ae12` | `linux/arm64` | `sha256:bf49a3a079d1be52d09cc550b2503d031f75bf947daaa1e7c43f7b253ba28d81` |
+| `dusema-dev-clean-web:eb73c384cbe84ce3dfcc765ab4bdf814a8f8ae12` | `linux/arm64` | `sha256:c068ae0270e6afb7302e205f43c17491b9868cbfcb1a08734eb322a3b3e58a91` |
+
+La base `dusema_release_control_disposable` está en el volumen exacto
+`dusema-dev-clean-demo-postgres-data`. Antes de sustituirlo se verificaron su
+nombre, labels, mount y pertenencia exclusiva al proyecto; no se usó el prefijo
+como único criterio. El nuevo volumen tiene owner/project/SHA registrados. No
+se eliminaron otros volúmenes ni se modificó `la-oficina-nitida`. El volumen
+privado de uploads se preservó; el inventario previo había reportado cero
+archivos, y no se copiaron soportes entre bases.
+
+El verificador autenticado de migraciones confirmó `staging_migrator`, base
+correcta, `133/133`, manifiesto exacto de nombres y checksums, cero migraciones
+incompletas y cero revertidas. `verify-runtime-role` pasó con conexión real de
+`staging_runtime`: bootstrap continúa `NOLOGIN`, runtime no tiene privilegios
+DDL ni acceso a `_prisma_migrations`, no hereda roles de migración/mantenimiento
+y el contrato del helper tributario requerido está presente. La identidad de
+mantenimiento informó `migration_memberships=none`; no quedan membresías
+temporales. No se reabrió bootstrap.
+
+API, Web, PostgreSQL y Mail Sink aparecen `healthy`; readiness API y la ruta de
+login Web devolvieron HTTP 200. Ningún contenedor del proyecto publica puertos
+del host. Las redes database/frontend/mail son `internal=true` y sus miembros
+son exclusivamente servicios `dusema-dev-clean-demo`. Las redes conservan
+labels de procedencia del stack previo (`5d2cf3a1`); esto no cambia la
+identidad de las imágenes/checkout `eb73c384` ni demuestra relación con
+`la-oficina-nitida`. Túnel desde PowerShell en Descargas:
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes -i .\de-pronto.key `
+  -L 127.0.0.1:3310:172.22.10.10:3000 `
+  -L 127.0.0.1:4000:172.22.11.10:4000 `
+  ubuntu@157.137.228.201
+```
+
+Abrir `http://127.0.0.1:3310`. El archivo privado de cuentas sintéticas está
+en `/home/ubuntu/dusema-dev-clean/secrets/demo/financial-demo-accounts.json`
+(owner `ubuntu`, modo `0400`); sus valores no se copiaron a documentación ni a
+la conversación. El launcher soporta `start`, `stop`, `status` y `resources`;
+usar `start`/`stop` en lugar de `docker compose up` para el ciclo diario, pues
+el launcher evita reactivar servicios one-shot.
+
+Los seeds financieros terminaron para Alfa y Beta: cada tenant tiene clientes,
+productos, facturación interna y recaudos sintéticos; ambos tienen nómina
+causada y comprobante Ledger balanceado. Alfa creó 2 clientes, 3 productos, 4
+facturas y 2 recaudos; Beta terminó idempotentemente y no duplicó esos registros.
+Los IDs de períodos y comprobantes están disponibles en la evidencia operativa
+privada; no son prueba de pago real.
+
+La continuación del recorrido tiene resultado incierto: una llamada posterior
+intentó consultar/crear un contrato y un desembolso sintético de Alfa, pero su
+salida de herramienta se truncó. La autenticación posterior para reconciliar
+respondió repetidamente `HTTP 429` (`ThrottlerException: Too Many Requests`),
+sin `Retry-After`; no se repitió ninguna escritura. Por tanto no se afirma si
+ese intento alcanzó a crear contrato, desembolso o soporte. Antes de cualquier
+reintento deben funcionar lecturas autenticadas y conciliarse los registros
+existentes. El login del producto no se reinició ni se alteró su limitador.
+
+Browser E2E 38/38 es evidencia histórica del check post-merge de PR #429, no
+una reejecución contra esta instancia. No se ejecutó la suite sobre la base
+persistente de demo. Así, el ciclo de actualización PostgreSQL queda cerrado
+para la instalación limpia y las membresías del migrator, pero el recorrido de
+dos empresas para contratos, desembolsos, soportes privados y aislamiento de
+lectura permanece **INCOMPLETO / BLOQUEADO por autenticación 429 y reconciliación
+del intento ambiguo**. No se declara la instancia certificada para producción,
+ni se ejecutaron operaciones MATIAS/DIAN.
+
+Al momento de la verificación, `/` reportaba 12 GB libres (45 GB total, 33 GB
+usados). Los cuatro contenedores principales consumían aproximadamente 259 MB
+de RAM conjunta; son mediciones puntuales. No se añadieron servicios
+contratados. La factura OCI y el costo monetario histórico no se consultaron,
+por lo que no se presenta un costo monetario como verificado.
