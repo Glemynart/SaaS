@@ -83,9 +83,10 @@ export const DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2 = {
     "sourceWorkbookPath": "Anexo técnico/Tablas referenciadas/13.3.4.2 Medios de Pago PaymentMeansCode.xlsx",
     "sourceWorkbookSha256": "c085486ff9b939d97e72276a4323126f8c462f74f6f7b3aca1ea3fc1b9f291e1",
     "worksheet": "Hoja1",
-    "catalogVersion": null,
-    "validFrom": null,
-    "controlChangeEvidence": "La tabla aparece en el control (fila 14), pero sus celdas de versión, fecha y modificación están vacías.",
+    "catalogVersion": "1.9",
+    "validFrom": "2024-05-01",
+    "controlChangeEvidence": "La fila 14 del control de la Caja no individualiza versión, fecha ni modificación. La versión 1.9 se sustenta en la referencia expresa del Anexo Técnico FEV 1.9 §13.2.8.4.2 a la tabla 13.3.4.2; la fecha efectiva se sustenta en la adopción legal del Anexo desde 2024-05-01, no en la edición de descarga ni en la hoja de control.",
+    "authorityReference": "Anexo Técnico FEV 1.9 §13.2.8.4.2 (cbc:PaymentMeansCode y tabla 13.3.4.2); Resolución DIAN 165 de 2023, arts. 59–60; Resolución DIAN 8 de 2024, art. 2 (adopción desde 2024-05-01); Resolución DIAN 227 de 2025, arts. 1.5.1.10.1, 1.5.1.10.2 y 1.5.1.10.4.",
     "controlChangeRow": 14,
     "controlChangeLabel": "13.3.4.2 Medios de Pago PaymentMeansCode",
     "entries": [
@@ -9033,6 +9034,7 @@ export const DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2 = {
     "controlChangeEvidence": "El control de cambios inspeccionado no establece versión individual ni vigencia efectiva para esta tabla. Los códigos duplicados de origen se conservaron por separado.",
     "controlChangeRow": 16,
     "controlChangeLabel": "13.3.6 Unidades de Cantidad @unitCode",
+    "authorityReference": "Anexo Técnico FEV 1.9 §13.2.8.6 (cbc:InvoicedQuantity/@unitCode; tabla 13.3.6); §18.3 (las tablas de la Caja pueden modificarse y sus cambios se documentan en 1.1 Control de Cambios). La fila 16 identifica la tabla, pero no acredita una versión individual ni una fecha efectiva.",
     "entries": [
       {
         "code": "4",

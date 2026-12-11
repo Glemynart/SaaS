@@ -130,7 +130,7 @@ export const FISCAL_CATALOGS_V2: readonly CatalogDescriptor[] = [
 export function resolveFiscalCatalogReference(
   catalogId: FiscalCatalogId,
   code: string,
-  asOfDate: string,
+  asOfDate: string | null,
 ): FiscalCatalogResolution {
   const catalog = FISCAL_CATALOGS_V2.find(
     (candidate) => candidate.id === catalogId,
@@ -142,6 +142,16 @@ export function resolveFiscalCatalogReference(
       source: 'UNVERIFIED_SOURCE',
       catalogVersion: null,
       reason: 'ENTRY_NOT_CURATED',
+    };
+  }
+
+  if (asOfDate === null) {
+    return {
+      status: 'PENDING',
+      catalogId,
+      source: catalog.source,
+      catalogVersion: catalog.version,
+      reason: 'EVALUATION_DATE_UNAVAILABLE',
     };
   }
 
@@ -200,7 +210,7 @@ export function resolveFiscalCatalogReference(
       catalogVersion: catalog.version,
       reason: 'SOURCE_CODE_AMBIGUOUS',
       candidates: matchingEntries.flatMap((entry) => {
-        const candidate = toCandidate(catalog, entry);
+        const candidate = toCandidate(catalog, entry, true);
         return candidate ? [candidate] : [];
       }),
     };
@@ -240,6 +250,7 @@ export function resolveFiscalCatalogReference(
 export function findFiscalCatalogCandidates(
   catalogId: FiscalCatalogId,
   matches: (entry: Pick<CatalogEntry, 'code' | 'label'>) => boolean,
+  options: { readonly includeCatalogsWithVerifiedValidity?: boolean } = {},
 ): readonly FiscalCatalogCandidateV2[] {
   const catalog = FISCAL_CATALOGS_V2.find(
     (candidate) => candidate.id === catalogId,
@@ -247,7 +258,11 @@ export function findFiscalCatalogCandidates(
   if (!catalog) return [];
   return catalog.entries.flatMap((entry) => {
     if (!matches(entry)) return [];
-    const candidate = toCandidate(catalog, entry);
+    const candidate = toCandidate(
+      catalog,
+      entry,
+      options.includeCatalogsWithVerifiedValidity ?? false,
+    );
     return candidate ? [candidate] : [];
   });
 }
@@ -255,11 +270,14 @@ export function findFiscalCatalogCandidates(
 function toCandidate(
   catalog: CatalogDescriptor,
   entry: CatalogEntry,
+  includeCatalogsWithVerifiedValidity = false,
 ): FiscalCatalogCandidateV2 | null {
+  const hasVersion = catalog.version !== null;
+  const hasValidFrom = catalog.validFrom !== null;
   if (
     catalog.source !== 'DIAN_FE_TOOLBOX' ||
-    catalog.version !== null ||
-    catalog.validFrom !== null ||
+    hasVersion !== hasValidFrom ||
+    (hasVersion && !includeCatalogsWithVerifiedValidity) ||
     !catalog.sourceWorkbookPath ||
     !catalog.sourceWorkbookSha256 ||
     !catalog.worksheet ||
@@ -267,12 +285,10 @@ function toCandidate(
   ) {
     return null;
   }
-  return {
-    status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
+  const source = {
     provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
     catalogId: catalog.id,
     source: 'DIAN_FE_TOOLBOX',
-    catalogVersion: null,
     sourceReleaseLabel: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.packageLabel,
     sourceArchiveSha256: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.archiveSha256,
     sourceWorkbookPath: catalog.sourceWorkbookPath,
@@ -282,8 +298,25 @@ function toCandidate(
     verifiedAt: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.verifiedAt,
     code: entry.code,
     label: entry.label,
+    ...(catalog.authorityReference
+      ? { authorityReference: catalog.authorityReference }
+      : {}),
     ...(entry.sourceCode ? { sourceCode: entry.sourceCode } : {}),
     ...(entry.note ? { note: entry.note } : {}),
+  } as const;
+  if (catalog.version !== null && catalog.validFrom !== null) {
+    return {
+      ...source,
+      status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_WITH_CATALOG_VALIDITY',
+      catalogVersion: catalog.version,
+      validFrom: catalog.validFrom,
+    };
+  }
+  return {
+    ...source,
+    status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
+    catalogVersion: null,
+    validFrom: null,
   };
 }
 

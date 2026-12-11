@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -23,6 +23,10 @@ import {
   useUpsertElectronicInvoiceProfile,
 } from '@/features/electronic-invoicing/hooks/use-electronic-invoicing';
 import { IssuerFiscalLocationForm } from '@/features/electronic-invoicing/components/issuer-fiscal-location-form';
+import {
+  createIssuerProfileFormSeed,
+  shouldApplyIssuerProfileFormSeed,
+} from '@/features/electronic-invoicing/issuer-profile-form-seed';
 import type {
   ElectronicInvoiceAttemptResultStatus,
   ElectronicInvoiceStatus,
@@ -254,16 +258,31 @@ export default function ElectronicInvoiceConfigurationPage() {
   const deactivateRange = useDeactivateElectronicInvoiceRange();
   const [environment, setEnvironment] = useState<IssuerEnvironment>('HABILITACION');
   const [responsibilities, setResponsibilities] = useState('');
+  const [fiscalTimeZone, setFiscalTimeZone] = useState('');
   const [profileReason, setProfileReason] = useState('');
   const [rangeForm, setRangeForm] = useState<RangeForm>(EMPTY_RANGE);
   const [success, setSuccess] = useState('');
 
   const profile = configuration.data?.perfiles.find((item) => item.ambiente === environment);
   const activeRanges = profile?.rangos ?? [];
+  const profileFormSeed = createIssuerProfileFormSeed({
+    configurationReady: Boolean(configuration.data && configuration.identity),
+    identity: configuration.identity,
+    environment,
+    profile,
+  });
+  const lastAppliedProfileFormSeed = useRef<string | null>(null);
+  const profileFormSeedKey = profileFormSeed?.key ?? null;
+  const profileResponsibilities = profileFormSeed?.responsabilidadesTributarias ?? '';
+  const profileFiscalTimeZone = profileFormSeed?.zonaHorariaFiscal ?? '';
 
   useEffect(() => {
-    setResponsibilities(profile?.responsabilidadesTributarias.join(', ') ?? '');
-  }, [profile?.id, profile?.responsabilidadesTributarias]);
+    if (!shouldApplyIssuerProfileFormSeed(lastAppliedProfileFormSeed.current, profileFormSeedKey))
+      return;
+    lastAppliedProfileFormSeed.current = profileFormSeedKey;
+    setResponsibilities(profileResponsibilities);
+    setFiscalTimeZone(profileFiscalTimeZone);
+  }, [profileFormSeedKey, profileResponsibilities, profileFiscalTimeZone]);
 
   if (configuration.isLoading) {
     return (
@@ -288,6 +307,7 @@ export default function ElectronicInvoiceConfigurationPage() {
           .split(',')
           .map((item) => item.trim())
           .filter(Boolean),
+        zonaHorariaFiscal: fiscalTimeZone.trim() || null,
         motivo: profileReason,
       },
       {
@@ -471,6 +491,31 @@ export default function ElectronicInvoiceConfigurationPage() {
               onChange={(event) => setResponsibilities(event.target.value)}
               placeholder="Ejemplo: códigos separados por coma"
             />
+          </div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label htmlFor="fiscal-time-zone">Zona horaria fiscal (IANA)</Label>
+            <div className="flex flex-wrap gap-2">
+              <Input
+                id="fiscal-time-zone"
+                value={fiscalTimeZone}
+                onChange={(event) => setFiscalTimeZone(event.target.value)}
+                placeholder="America/Bogota"
+                maxLength={64}
+                aria-describedby="fiscal-time-zone-help"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setFiscalTimeZone('America/Bogota')}
+              >
+                Usar America/Bogota
+              </Button>
+            </div>
+            <p id="fiscal-time-zone-help" className="text-xs text-muted-foreground">
+              Se configura por empresa y ambiente. Para Colombia se sugiere America/Bogota; el
+              sistema no la infiere ni la guarda automáticamente. Esta selección no autoriza emisión
+              fiscal.
+            </p>
           </div>
           <div className="space-y-1.5 sm:col-span-2">
             <Label htmlFor="profile-reason">Motivo del cambio</Label>

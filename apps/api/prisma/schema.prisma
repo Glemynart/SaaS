@@ -2536,6 +2536,10 @@ model PerfilEmisorElectronico {
   // normalizan automáticamente ni se presentan como validados por DIAN.
   responsabilidadesTributarias String[] @default([])
 
+  // Configuración explícita por tenant y ambiente. Los perfiles históricos
+  // permanecen NULL hasta que un ADMIN la declare.
+  zonaHorariaFiscal String? @db.VarChar(64)
+
   rangos RangoNumeracionElectronica[]
 
   @@unique([id, tenantId], map: "perfiles_emisor_fe_id_tenant_key")

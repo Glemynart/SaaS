@@ -51,16 +51,11 @@ export interface FiscalCatalogReferenceV2 {
   };
 }
 
-/**
- * A source-backed catalog value that is not safe to use in an issued snapshot
- * until its individual catalog version and effective date are verified.
- */
-export interface FiscalCatalogCandidateV2 {
-  readonly status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN';
+/** A source-backed value offered for review, not by itself an internal mapping decision. */
+interface FiscalCatalogCandidateBaseV2 {
   readonly provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED';
   readonly catalogId: FiscalCatalogIdV2;
   readonly source: 'DIAN_FE_TOOLBOX';
-  readonly catalogVersion: null;
   readonly sourceReleaseLabel: string;
   readonly sourceArchiveSha256: string;
   readonly sourceWorkbookPath: string;
@@ -72,7 +67,25 @@ export interface FiscalCatalogCandidateV2 {
   readonly label: string;
   readonly sourceCode?: string;
   readonly note?: string;
+  readonly authorityReference?: string;
 }
+
+/**
+ * A source-backed catalog row for which the individual table's version and
+ * effective date are not established. It cannot resolve an issued snapshot.
+ */
+export type FiscalCatalogCandidateV2 =
+  | (FiscalCatalogCandidateBaseV2 & {
+      readonly status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN';
+      readonly catalogVersion: null;
+      readonly validFrom: null;
+    })
+  /** A dated source row offered only because the internal declaration is ambiguous. */
+  | (FiscalCatalogCandidateBaseV2 & {
+      readonly status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_WITH_CATALOG_VALIDITY';
+      readonly catalogVersion: string;
+      readonly validFrom: string;
+    });
 
 export type FiscalCatalogResolutionV2 =
   | {
@@ -89,6 +102,7 @@ export type FiscalCatalogResolutionV2 =
         | 'ENTRY_NOT_CURATED'
         | 'CODE_NOT_FOUND'
         | 'INVALID_AS_OF_DATE'
+        | 'EVALUATION_DATE_UNAVAILABLE'
         | 'OUTSIDE_CATALOG_VALIDITY'
         | 'SOURCE_VALUE_MISSING'
         | 'INTERNAL_MAPPING_NOT_CURATED'
@@ -327,7 +341,7 @@ export interface ElectronicInvoicePreparationDraftV2 {
     /** Resolved or pending evidence for preparation only; never authorizes issuance. */
     readonly formCatalogResolution?: FiscalCatalogResolutionV2 | null;
     readonly means: {
-      readonly status: 'UNRESOLVED';
+      readonly status: 'RESOLVED' | 'UNRESOLVED';
       readonly declaration: {
         readonly value: FiscalPaymentMeansDeclaration;
         readonly otherDescription: string | null;
@@ -337,10 +351,11 @@ export interface ElectronicInvoicePreparationDraftV2 {
         readonly actorType: 'HUMAN';
         readonly declaredAt: string;
         readonly capturedAt: string;
-        readonly technicalCode: null;
       } | null;
       readonly catalogId: 'DIAN_FE_PAYMENT_MEANS';
-      readonly catalogVersion: null;
+      readonly catalogVersion: string | null;
+      /** Fiscal representation of the declaration, separate from its commercial source. */
+      readonly catalogResolution: FiscalCatalogResolutionV2 | null;
       readonly reason: string;
       readonly sourceReleaseLabel?: string;
       readonly candidates?: readonly FiscalCatalogCandidateV2[];
@@ -352,8 +367,19 @@ export interface ElectronicInvoicePreparationDraftV2 {
     readonly commercialIssuedAt: string;
     readonly commercialDueDate: string | null;
     readonly preparedAt: string;
+    /** Local calendar date derived from preparedAt using the explicit issuer-profile zone. */
+    readonly preparationDate: string | null;
+    /** Calendar date used to evaluate catalog validity; null means no date was evaluated. */
+    readonly catalogEvaluationDate: string | null;
     readonly fiscalIssueInstant: null;
-    readonly timeZone: null;
+    /** Raw explicitly configured IANA identifier, retained for traceability. */
+    readonly timeZone: string | null;
+    readonly timeZoneStatus: 'VALID' | 'MISSING' | 'INVALID';
+    readonly timeZoneSource: {
+      readonly kind: 'ISSUER_PROFILE_ENVIRONMENT';
+      readonly profileId: string;
+      readonly environment: 'HABILITACION' | 'PRODUCCION';
+    } | null;
   };
   readonly references: {
     readonly documentType: FiscalCatalogResolutionV2;

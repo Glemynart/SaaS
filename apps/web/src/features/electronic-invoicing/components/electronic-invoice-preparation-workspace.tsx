@@ -119,20 +119,13 @@ function formatFiscalDecimal(value: FiscalDecimalV2 | null): string {
   return `${negative ? '-' : ''}${whole}${fraction ? `,${fraction}` : ''}`;
 }
 
-function formatPreparedAt(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return 'Fecha de preparación no disponible';
-  return new Intl.DateTimeFormat('es-CO', {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    timeZone: 'America/Bogota',
-  }).format(date);
-}
-
 function resolutionLabel(
   resolution: ElectronicInvoicePreparationDraftV2['references']['currency'],
 ): string {
   if (resolution.status === 'PENDING') {
+    if (resolution.reason === 'EVALUATION_DATE_UNAVAILABLE') {
+      return 'Pendiente: configure una zona horaria fiscal válida para evaluar la vigencia.';
+    }
     return `Pendiente de verificación (${resolution.reason}; fuente ${resolution.source}).`;
   }
   return `${resolution.reference.label} (${resolution.reference.code}), catálogo ${resolution.reference.catalogVersion}; aplica a la fecha de preparación.`;
@@ -379,10 +372,31 @@ function PreparationDraftDetails({
           Estado de preparación: <strong>INCOMPLETE</strong>. Autorización final:{' '}
           <strong>NOT_AUTHORIZED</strong>.
         </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Preparado {formatPreparedAt(draft.context.preparedAt)} · SHA-256 de origen{' '}
-          {draft.context.sourceHash}
-        </p>
+        <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+          <p>
+            Instante de preparación UTC: <code>{draft.dates.preparedAt}</code>
+          </p>
+          <p>
+            Zona fiscal: {draft.dates.timeZone ?? 'sin configurar'} ·{' '}
+            {draft.dates.timeZoneStatus === 'VALID'
+              ? 'válida'
+              : draft.dates.timeZoneStatus === 'INVALID'
+                ? 'inválida'
+                : 'pendiente de configuración'}
+          </p>
+          <p>
+            Procedencia:{' '}
+            {draft.dates.timeZoneSource
+              ? `perfil emisor ${draft.dates.timeZoneSource.profileId} · ${draft.dates.timeZoneSource.environment}`
+              : 'perfil emisor no configurado'}
+          </p>
+          <p>Fecha local de preparación: {draft.dates.preparationDate ?? 'no disponible'}</p>
+          <p>
+            Fecha para vigencia de catálogos:{' '}
+            {draft.dates.catalogEvaluationDate ?? 'no evaluada por falta de fecha local válida'}
+          </p>
+          <p>SHA-256 de origen {draft.context.sourceHash}</p>
+        </div>
       </section>
 
       <section className="rounded-lg border bg-surface/50 p-5" aria-labelledby="totals-title">
@@ -848,9 +862,20 @@ function PaymentTermsDeclarationForm({
             </dd>
           </div>
           <div>
+            <dt className="text-xs text-muted-foreground">
+              Representación DIAN del medio (PaymentMeansCode)
+            </dt>
+            <dd>
+              {payment.means.catalogResolution?.status === 'RESOLVED'
+                ? resolutionLabel(payment.means.catalogResolution)
+                : payment.means.reason}
+            </dd>
+          </div>
+          <div>
             <dt className="text-xs text-muted-foreground">Declarada por</dt>
             <dd>
-              {declaration.actorType} · {formatPreparedAt(declaration.declaredAt)}
+              {declaration.actorType} ·{' '}
+              <time dateTime={declaration.declaredAt}>{declaration.declaredAt}</time>
             </dd>
           </div>
           <div>
@@ -860,9 +885,10 @@ function PaymentTermsDeclarationForm({
         </dl>
       )}
       <p className="mt-3 rounded-md border border-warning/40 p-3 text-sm">
-        Categoría legal y código técnico son datos distintos. La declaración conserva la categoría
-        manifestada; el código de medio del Anexo Técnico FEV 1.9 sigue sin reconciliar y permanece
-        pendiente. No se genera ningún código.
+        La categoría comercial declarada y la referencia fiscal son datos distintos. El borrador
+        resuelve una referencia DIAN únicamente cuando existe una equivalencia inequívoca y vigente
+        para la fecha de preparación; los casos ambiguos permanecen pendientes. Esto no registra un
+        pago ni autoriza o genera una factura fiscal.
       </p>
       <p className="mt-2 text-xs text-muted-foreground">
         Guardar no registra dinero recibido, no cambia el saldo, la cartera ni el Ledger, y no

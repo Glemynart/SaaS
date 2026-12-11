@@ -106,6 +106,11 @@ Si código y documentación divergen:
 3. documentar el hallazgo si queda fuera;
 4. no declarar la capacidad terminada mientras la divergencia afecte el resultado funcional.
 
+Para crear o retirar laboratorios y planear builds locales, aplicar la
+[política de almacenamiento y ciclo de vida](../development/LOCAL-STORAGE-AND-LAB-LIFECYCLE-POLICY.md).
+La política conserva la demo persistente y exige propiedad verificable para
+cualquier limpieza selectiva.
+
 ## Priorización
 
 Antes de comenzar cualquier trabajo responder:

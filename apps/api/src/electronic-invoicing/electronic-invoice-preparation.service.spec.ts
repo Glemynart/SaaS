@@ -122,6 +122,7 @@ function makeFixture(
         id: 'profile-a',
         ambiente: 'PRODUCCION',
         responsabilidadesTributarias: ['O-13'],
+        zonaHorariaFiscal: 'America/Bogota',
         rangos: [{ id: 'range-a' }],
       }),
     },
@@ -223,6 +224,7 @@ describe('ElectronicInvoicePreparationService', () => {
         id: true,
         ambiente: true,
         responsabilidadesTributarias: true,
+        zonaHorariaFiscal: true,
         rangos: {
           where: { estado: 'ACTIVO' },
           select: { id: true },
@@ -272,6 +274,10 @@ describe('ElectronicInvoicePreparationService', () => {
         environment: 'PRODUCCION',
         consistency: 'ADVISORY_READ_ONLY_RECHECK_REQUIRED_BEFORE_ISSUANCE',
       },
+      dates: {
+        timeZone: 'America/Bogota',
+        timeZoneStatus: 'VALID',
+      },
       source: { invoiceNumber: 'FAC-100' },
       finalIssuanceAuthorization: 'NOT_AUTHORIZED',
       sideEffects: {
@@ -289,6 +295,8 @@ describe('ElectronicInvoicePreparationService', () => {
         },
       },
     });
+    expect(typeof draft.dates.preparationDate).toBe('string');
+    expect(draft.dates.catalogEvaluationDate).toBe(draft.dates.preparationDate);
     expect(draft.sourceIntegrity).toEqual({ status: 'CONSISTENT', issues: [] });
   });
 

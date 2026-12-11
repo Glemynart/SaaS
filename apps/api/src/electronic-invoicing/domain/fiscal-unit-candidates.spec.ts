@@ -80,4 +80,22 @@ describe('fiscal unit candidates', () => {
       isFiscalUnitCandidateSnapshot({ ...result.candidate, label: 'Other' }),
     ).toBe(false);
   });
+
+  it.each([
+    ['source release', { sourceReleaseLabel: 'other release' }],
+    ['worksheet', { worksheet: 'OtherSheet' }],
+    ['control evidence', { controlChangeEvidence: 'altered evidence' }],
+    ['control row', { controlChangeRow: 17 }],
+    ['control label', { controlChangeLabel: 'Other table' }],
+    ['verification date', { verifiedAt: '2026-12-05' }],
+    ['extra metadata', { unexpected: true }],
+  ] as const)('rejects a frozen candidate with altered %s', (_label, patch) => {
+    const result = resolveFiscalUnitCandidate('HUR');
+    expect(result.status).toBe('UNIQUE');
+    if (result.status !== 'UNIQUE') return;
+
+    expect(
+      isFiscalUnitCandidateSnapshot({ ...result.candidate, ...patch }),
+    ).toBe(false);
+  });
 });

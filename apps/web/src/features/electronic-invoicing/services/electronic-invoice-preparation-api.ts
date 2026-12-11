@@ -34,6 +34,10 @@ function isNullableString(value: unknown): value is string | null {
   return value === null || isString(value);
 }
 
+function isOneOf<const T extends string>(value: unknown, allowed: readonly T[]): value is T {
+  return typeof value === 'string' && allowed.includes(value as T);
+}
+
 function isFiscalDecimal(value: unknown): value is FiscalDecimalV2 {
   return (
     isRecord(value) &&
@@ -115,6 +119,7 @@ function isCatalogResolution(value: unknown): value is FiscalCatalogResolutionV2
       'ENTRY_NOT_CURATED',
       'CODE_NOT_FOUND',
       'INVALID_AS_OF_DATE',
+      'EVALUATION_DATE_UNAVAILABLE',
       'OUTSIDE_CATALOG_VALIDITY',
       'SOURCE_VALUE_MISSING',
       'INTERNAL_MAPPING_NOT_CURATED',
@@ -147,13 +152,11 @@ function isCatalogResolution(value: unknown): value is FiscalCatalogResolutionV2
 }
 
 export function isFiscalCatalogCandidate(value: unknown): value is FiscalCatalogCandidateV2 {
-  return (
-    isRecord(value) &&
-    value.status === 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN' &&
+  if (!isRecord(value)) return false;
+  const sourceFieldsAreValid =
     value.provenance === 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED' &&
     isFiscalCatalogId(value.catalogId) &&
     value.source === 'DIAN_FE_TOOLBOX' &&
-    value.catalogVersion === null &&
     isNonEmptyString(value.sourceReleaseLabel) &&
     typeof value.sourceArchiveSha256 === 'string' &&
     /^[a-f0-9]{64}$/.test(value.sourceArchiveSha256) &&
@@ -166,7 +169,17 @@ export function isFiscalCatalogCandidate(value: unknown): value is FiscalCatalog
     isNonEmptyString(value.code) &&
     isNonEmptyString(value.label) &&
     (value.sourceCode === undefined || isString(value.sourceCode)) &&
-    (value.note === undefined || isString(value.note))
+    (value.note === undefined || isString(value.note)) &&
+    (value.authorityReference === undefined || isNonEmptyString(value.authorityReference));
+  if (!sourceFieldsAreValid) return false;
+
+  return (
+    (value.status === 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN' &&
+      value.catalogVersion === null &&
+      value.validFrom === null) ||
+    (value.status === 'SOURCE_ARCHIVE_VALUE_VERIFIED_WITH_CATALOG_VALIDITY' &&
+      isNonEmptyString(value.catalogVersion) &&
+      isIsoDate(value.validFrom))
   );
 }
 
@@ -178,6 +191,16 @@ function isIsoDate(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function isFiscalTimeZoneSource(value: unknown): boolean {
+  return (
+    value === null ||
+    (isRecord(value) &&
+      value.kind === 'ISSUER_PROFILE_ENVIRONMENT' &&
+      isNonEmptyString(value.profileId) &&
+      (value.environment === 'HABILITACION' || value.environment === 'PRODUCCION'))
+  );
 }
 
 function isValidDateTime(value: unknown): value is string {
@@ -290,7 +313,22 @@ function isPreparationDraft(value: unknown): value is ElectronicInvoicePreparati
     !isNullableString(value.dates.commercialDueDate) ||
     !isValidDateTime(value.dates.preparedAt) ||
     value.dates.fiscalIssueInstant !== null ||
-    value.dates.timeZone !== null ||
+    !isNullableString(value.dates.timeZone) ||
+    !isOneOf(value.dates.timeZoneStatus, ['VALID', 'MISSING', 'INVALID']) ||
+    !(value.dates.preparationDate === null || isIsoDate(value.dates.preparationDate)) ||
+    !(value.dates.catalogEvaluationDate === null || isIsoDate(value.dates.catalogEvaluationDate)) ||
+    value.dates.catalogEvaluationDate !== value.dates.preparationDate ||
+    !isFiscalTimeZoneSource(value.dates.timeZoneSource) ||
+    (value.dates.timeZoneStatus === 'VALID' &&
+      (value.dates.timeZone === null ||
+        value.dates.preparationDate === null ||
+        value.dates.timeZoneSource === null)) ||
+    (value.dates.timeZoneStatus === 'MISSING' &&
+      (value.dates.timeZone !== null || value.dates.preparationDate !== null)) ||
+    (value.dates.timeZoneStatus === 'INVALID' &&
+      (value.dates.timeZone === null ||
+        value.dates.preparationDate !== null ||
+        value.dates.timeZoneSource === null)) ||
     !isRecord(value.references) ||
     !isCatalogResolution(value.references.documentType) ||
     !isCatalogResolution(value.references.currency) ||
@@ -362,9 +400,12 @@ function isFiscalPaymentDeclaration(value: unknown): boolean {
   if (
     !isRecord(value) ||
     !isRecord(value.means) ||
-    value.means.status !== 'UNRESOLVED' ||
+    !['RESOLVED', 'UNRESOLVED'].includes(String(value.means.status)) ||
     value.means.catalogId !== 'DIAN_FE_PAYMENT_MEANS' ||
-    value.means.catalogVersion !== null ||
+    !isNullableString(value.means.catalogVersion) ||
+    !(
+      value.means.catalogResolution === null || isCatalogResolution(value.means.catalogResolution)
+    ) ||
     !isNonEmptyString(value.means.reason) ||
     (value.means.sourceReleaseLabel !== undefined &&
       !isNonEmptyString(value.means.sourceReleaseLabel)) ||
@@ -382,10 +423,27 @@ function isFiscalPaymentDeclaration(value: unknown): boolean {
     return false;
   }
 
+  const meansResolution = value.means.catalogResolution;
+  if (
+    (meansResolution !== null &&
+      (meansResolution.status === 'RESOLVED'
+        ? meansResolution.reference.catalogId !== 'DIAN_FE_PAYMENT_MEANS'
+        : meansResolution.catalogId !== 'DIAN_FE_PAYMENT_MEANS')) ||
+    (value.means.status === 'RESOLVED' &&
+      (meansResolution === null ||
+        meansResolution.status !== 'RESOLVED' ||
+        value.means.declaration === null)) ||
+    (value.means.status === 'UNRESOLVED' && meansResolution?.status === 'RESOLVED')
+  ) {
+    return false;
+  }
+
   if (value.status === 'UNDECLARED') {
     return (
       value.declaration === null &&
       value.means.declaration === null &&
+      value.means.status === 'UNRESOLVED' &&
+      meansResolution === null &&
       (value.means.candidates === undefined ||
         (Array.isArray(value.means.candidates) && value.means.candidates.length === 0)) &&
       (value.formCatalogResolution === undefined || value.formCatalogResolution === null)
@@ -436,7 +494,6 @@ function isPaymentMeansDeclaration(value: unknown): boolean {
     isPaymentCaptureStage(value.source, value.captureStage) &&
     value.legalReference === 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1' &&
     value.actorType === 'HUMAN' &&
-    value.technicalCode === null &&
     isValidDateTime(value.declaredAt) &&
     isValidDateTime(value.capturedAt)
   );

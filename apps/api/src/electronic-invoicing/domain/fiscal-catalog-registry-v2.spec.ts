@@ -54,6 +54,18 @@ describe('fiscal catalog registry v2', () => {
     });
   });
 
+  it('keeps catalog validity unevaluated when no fiscal calendar date exists', () => {
+    expect(
+      resolveFiscalCatalogReference('DIAN_FE_DOCUMENT_TYPE', '01', null),
+    ).toEqual({
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_DOCUMENT_TYPE',
+      source: 'DIAN_FE_ANNEX',
+      catalogVersion: '1.9',
+      reason: 'EVALUATION_DATE_UNAVAILABLE',
+    });
+  });
+
   it.each([
     [
       'DIAN_FE_IDENTIFICATION_TYPE',
@@ -245,6 +257,34 @@ describe('fiscal catalog registry v2', () => {
     ).toEqual([]);
   });
 
+  it('can return byte-traced options from a versioned catalog for an ambiguous mapping', () => {
+    expect(
+      findFiscalCatalogCandidates(
+        'DIAN_FE_PAYMENT_MEANS',
+        (entry) => entry.code === '47',
+      ),
+    ).toEqual([]);
+
+    expect(
+      findFiscalCatalogCandidates(
+        'DIAN_FE_PAYMENT_MEANS',
+        (entry) => entry.code === '47',
+        { includeCatalogsWithVerifiedValidity: true },
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_WITH_CATALOG_VALIDITY',
+        catalogId: 'DIAN_FE_PAYMENT_MEANS',
+        catalogVersion: '1.9',
+        validFrom: '2024-05-01',
+        code: '47',
+        sourceCell: 'D4',
+        sourceWorkbookSha256:
+          'c085486ff9b939d97e72276a4323126f8c462f74f6f7b3aca1ea3fc1b9f291e1',
+      }),
+    ]);
+  });
+
   it('keeps country, department, municipality, unit, and tax-type values traceable candidates', () => {
     expect(
       resolveFiscalCatalogReference('DIAN_FE_COUNTRY', 'CO', AS_OF),
@@ -321,6 +361,23 @@ describe('fiscal catalog registry v2', () => {
       expect(otherTaxType.candidate?.note).toContain(
         'no es una clasificación fiscal',
       );
+    }
+    const resolution = resolveFiscalCatalogReference(
+      'DIAN_FE_UNIT_OF_MEASURE',
+      'HUR',
+      '2024-04-30',
+    );
+    expect(resolution).toMatchObject({
+      status: 'PENDING',
+      catalogVersion: null,
+      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+      candidate: {
+        code: 'HUR',
+        validFrom: null,
+      },
+    });
+    if (resolution.status === 'PENDING') {
+      expect(resolution.candidate?.authorityReference).toContain('§13.2.8.6');
     }
   });
 
@@ -422,6 +479,7 @@ describe('fiscal catalog registry v2', () => {
           'DIAN_FE_PERSON_TYPE',
           'DIAN_FE_IDENTIFICATION_TYPE',
           'DIAN_FE_PAYMENT_FORM',
+          'DIAN_FE_PAYMENT_MEANS',
         ].includes(candidate.id),
     )) {
       expect(catalog.version).toBeNull();
@@ -442,9 +500,15 @@ describe('fiscal catalog registry v2', () => {
         (candidate) => candidate.id === 'DIAN_FE_PAYMENT_FORM',
       ),
     ).toMatchObject({ version: '1.9', validFrom: '2024-05-01' });
+    expect(
+      FISCAL_CATALOGS_V2.find(
+        (candidate) => candidate.id === 'DIAN_FE_PAYMENT_MEANS',
+      ),
+    ).toMatchObject({ version: '1.9', validFrom: '2024-05-01' });
     for (const catalogId of [
       'DIAN_FE_IDENTIFICATION_TYPE',
       'DIAN_FE_PAYMENT_FORM',
+      'DIAN_FE_PAYMENT_MEANS',
     ] as const) {
       const catalog = FISCAL_CATALOGS_V2.find(
         (candidate) => candidate.id === catalogId,
@@ -454,5 +518,55 @@ describe('fiscal catalog registry v2', () => {
         new Set(catalog?.entries.map(({ code }) => code)).size,
       );
     }
+  });
+
+  it('resolves payment-means codes only within the FEV 1.9 adoption interval', () => {
+    const cash = resolveFiscalCatalogReference(
+      'DIAN_FE_PAYMENT_MEANS',
+      '10',
+      '2024-05-01',
+    );
+    expect(cash).toMatchObject({
+      status: 'RESOLVED',
+      applicability: 'PREPARATION_DATE_ONLY',
+      reference: {
+        catalogVersion: '1.9',
+        code: '10',
+        label: 'Efectivo',
+        validFrom: '2024-05-01',
+        sourceEvidence: {
+          sourceCell: 'B3',
+          sourceWorkbookSha256:
+            'c085486ff9b939d97e72276a4323126f8c462f74f6f7b3aca1ea3fc1b9f291e1',
+        },
+      },
+    });
+    if (cash.status !== 'RESOLVED') {
+      throw new Error('Expected DIAN cash payment means to resolve');
+    }
+    expect(cash.reference.sourceEvidence?.authorityReference).toContain(
+      '13.2.8.4.2',
+    );
+    expect(
+      resolveFiscalCatalogReference(
+        'DIAN_FE_PAYMENT_MEANS',
+        '10',
+        '2024-04-30',
+      ),
+    ).toMatchObject({ status: 'PENDING', reason: 'OUTSIDE_CATALOG_VALIDITY' });
+    expect(
+      resolveFiscalCatalogReference(
+        'DIAN_FE_PAYMENT_MEANS',
+        '999',
+        '2026-12-11',
+      ),
+    ).toMatchObject({ status: 'PENDING', reason: 'CODE_NOT_FOUND' });
+    expect(
+      resolveFiscalCatalogReference(
+        'DIAN_FE_PAYMENT_MEANS',
+        '10',
+        'not-a-date',
+      ),
+    ).toMatchObject({ status: 'PENDING', reason: 'INVALID_AS_OF_DATE' });
   });
 });

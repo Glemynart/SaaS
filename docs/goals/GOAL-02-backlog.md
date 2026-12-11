@@ -3887,11 +3887,52 @@ realiza backfills.
 En forma de pago, la declaración explícita `CONTADO → 1` (B5) o `CREDITO → 2`
 (B6) se resuelve para fechas de preparación desde el 2024-05-01. El plazo
 acordado/fecha de vencimiento continúa siendo un hecho de la declaración; no se
-deduce del saldo de cartera ni de recaudos posteriores. Los medios de pago
-siguen sin equivalencia resuelta porque la tabla 13.3.4.2 no tiene vigencia
-individual sustentada y ciertas categorías internas aún pueden ser ambiguas.
-La forma resuelta tampoco autoriza emisión, consume numeración, altera Ledger ni
-crea transmisiones.
+deduce del saldo de cartera ni de recaudos posteriores.
+
+Actualización 2026-12-11: el Anexo Técnico FEV 1.9 §13.2.8.4.2 identifica
+`cbc:PaymentMeansCode` y remite expresamente a la tabla 13.3.4.2 de la Caja de
+Herramientas. La adopción de FEV 1.9 desde 2024-05-01 está fijada por la
+Resolución DIAN 8 de 2024, art. 2, y compilada en la Resolución 227 de 2025.
+El snapshot de la Caja se identifica como `v2026-2`, con ZIP SHA-256
+`868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5`; el
+workbook de medios es `13.3.4.2 Medios de Pago PaymentMeansCode.xlsx`, hoja
+`Hoja1`, SHA-256
+`c085486ff9b939d97e72276a4323126f8c462f74f6f7b3aca1ea3fc1b9f291e1`. La
+tabla está en la fila 14 del control de la Caja, cuyas celdas de versión, fecha
+y modificación están vacías. Por eso la versión/vigencia del registro se
+fundamenta en la referencia expresa del Anexo y su adopción legal, no en la
+fecha de descarga o en esa fila de control. La página técnica DIAN continúa
+publicando FEV 1.9 y su Caja; no se atribuye firma digital a los archivos.
+
+La preparación fiscal resuelve solo las equivalencias literales y con fecha
+aplicable: `CASH → 10` (“Efectivo”, B3), `CREDIT_CARD → 48` (“Tarjeta
+Crédito”, D3) y `DEBIT_CARD → 49` (“Tarjeta Débito”, B4), desde 2024-05-01.
+La categoría comercial sigue guardada como fue declarada; el resultado fiscal
+se presenta como referencia del borrador, y el campo persistido
+`technicalPaymentMeansCode` permanece `null`. No se deduce medio de la forma de
+pago, del plazo, de saldos ni de recaudos. `ELECTRONIC_TRANSFER` sigue pendiente
+porque la declaración no distingue varios medios de transferencia de la
+tabla; `OTHER` sigue pendiente porque la descripción `ZZZ / “Otro*”` no
+especifica el asterisco ni una equivalencia para la categoría. Declaración
+ausente, datos faltantes y preparaciones anteriores a la vigencia conservan el
+bloqueo. No hay backfill ni escritura, asiento, reserva de número, llamada a
+proveedor o transmisión. El borrador continúa `INCOMPLETE`, no construible y
+`NOT_AUTHORIZED`; MATIAS permanece NO-GO.
+
+La doctrina DIAN consultada ([Concepto 18075 de 2023](https://normograma.dian.gov.co/dian/compilacion/docs/oficio_dian_18075_2023.htm), referido también en el
+Concepto 2024DP000052599) considera abierto o ejemplificativo el listado y
+admite informar ciertos medios no listados, como criptoactivos o pagos en
+especie, como “otros”. Esto no determina por sí mismo que la categoría interna
+genérica `OTHER` deba codificarse como `ZZZ`, ni explica el asterisco de la
+tabla FEV 1.9. Además, [UN/CEFACT 4461](https://unece.org/fileadmin/DAM/trade/untdid/d16b/tred/tred4461.htm) define `ZZZ` como
+“Mutually defined”; la declaración actual no acredita por separado que el
+medio y su representación hayan sido definidos entre las partes. Por ello la
+doctrina sirve como contexto, pero no cambia el mapping ni elimina el bloqueo.
+
+La decisión tampoco resuelve el conflicto entre el requisito de declaración de
+medio de la Resolución 227 y FAN03/`PaymentMeansCode` del Anexo cuando no existe
+una declaración (incluido el crédito). Ese caso permanece pendiente y no
+recibe un código supuesto.
 
 Pruebas focalizadas: los códigos soportados conservan evidencia de fuente,
 workbook, hoja y celda; códigos desconocidos, `PC`, snapshot ausente, fechas
@@ -3902,4 +3943,22 @@ mientras que el medio continúa pendiente y la emisión permanece
 `BUILDABLE` por los demás requisitos abiertos (incluidos clasificación fiscal,
 precondiciones y autorización).
 
-Fuentes primarias: [Anexo Técnico FEV 1.9, §13.2.7.1 y tabla 13.2.1](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=723), [Anexo Técnico FEV 1.9, §13.2.8.4.1–.2](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=723), [documentación técnica DIAN](https://micrositios.dian.gov.co/sistema-de-facturacion-electronica/documentacion-tecnica/), [Resolución DIAN 165 de 2023, arts. 60–62, compilada](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0165_2023.htm), [Resolución DIAN 227 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0227_2025.htm), [Resolución DIAN 119 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0119_2024.htm), [Resolución DIAN 189 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0189_2024.htm), [Resolución DIAN 202 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0202_2025.htm).
+Fuentes primarias: [Anexo Técnico FEV 1.9, §§13.2.7.1 y 13.2.8.4.1–.2](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=723), [documentación técnica DIAN](https://micrositios.dian.gov.co/sistema-de-facturacion-electronica/documentacion-tecnica/), [Resolución DIAN 165 de 2023](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0165_2023.htm), [Resolución DIAN 8 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0008_2024.htm), [Resolución DIAN 227 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0227_2025.htm), [Concepto DIAN 18075 de 2023](https://normograma.dian.gov.co/dian/compilacion/docs/oficio_dian_18075_2023.htm), [UN/CEFACT 4461](https://unece.org/fileadmin/DAM/trade/untdid/d16b/tred/tred4461.htm), [Resoluciones DIAN 119 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0119_2024.htm), [189 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0189_2024.htm) y [202 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0202_2025.htm).
+
+### H2 — Unidad de medida DIAN — 2026-12-11
+
+El Anexo Técnico FEV 1.9 §13.2.8.6 vincula `@unitCode` de `cbc:InvoicedQuantity` con la tabla DIAN 13.3.6. El §18.3 aclara que las tablas integradas a la Caja pueden modificarse y que esos cambios se informan en `1.1 Control de Cambios`. La Resolución 8 de 2024, art. 2, fija la adopción general de FEV 1.9 desde 2024-05-01; no se aplica automáticamente como vigencia de cada fila del workbook mutable.
+
+La Caja oficial `V1.9 (v2026-2)` fue comprobada contra el ZIP local: SHA-256 `868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5`. El workbook `Anexo técnico/Tablas referenciadas/13.3.6 Unidades de Cantidad @unitCode.xlsx`, hoja `Hoja1`, tiene SHA-256 `64600b5f43e79b80e41f1b23f2f906e316b47e2aa8325a24f0fcbfc962656770`. `1.1 ControlDeCambios.xlsx` tiene SHA-256 `86fc721e9311516ccf07192c721c48294a9e17ec47b3bbe7e1f599ff066cf60c`; la fila 16 contiene `C16=13.3.6 Unidades de Cantidad @unitCode` y deja vacías las columnas D–F de versión, fecha y descripción. El control identifica la tabla, pero no acredita vigencia individual ni cambios de sus filas.
+
+Por esa limitación, `DIAN_FE_UNIT_OF_MEASURE` conserva `catalogVersion=null` y `validFrom=null`. Las filas verificadas por hash/celda siguen siendo candidatas fuente, no una afirmación de vigencia legal. No se infiere una unidad desde nombre, descripción, cantidades, precios ni maestro mutable; no se actualizan snapshots históricos. La preparación solo podrá resolver una selección congelada si el código es inequívoco, la evidencia coincide exactamente con la fila archivada y el catálogo obtiene una vigencia acreditada para la fecha de preparación. Unidades ausentes, alteradas, duplicadas o sin intervalo sustentado siguen pendientes; MATIAS no se usa como catálogo DIAN ni se habilita emisión.
+
+### H2 — Zona horaria fiscal y fecha de evaluación — 2026-12-11
+
+La preparación fiscal deriva su fecha calendario solo de `zonaHorariaFiscal`, configurada explícitamente en `PerfilEmisorElectronico` por empresa y ambiente. `America/Bogota` se presenta como sugerencia seleccionable para Colombia, nunca como valor automático; la [hora legal colombiana es UTC−5 según el INM](https://horalegal.inm.gov.co/) y la [base IANA mantiene las reglas de zonas horarias](https://www.iana.org/time-zones). Configurarla requiere la operación administrativa existente y no concede autorización de emisión.
+
+Los perfiles históricos permanecen nulos, sin backfill. Si falta una zona válida, la fecha local y la fecha de evaluación de catálogos son nulas y las referencias quedan pendientes por `EVALUATION_DATE_UNAVAILABLE`. El borrador registra instante UTC, fecha local, fecha de evaluación, zona, estado y origen del perfil en su hash. La fecha comercial, el vencimiento y el futuro instante fiscal de emisión permanecen separados; no se reserva numeración ni se producen efectos contables, transmisiones o llamadas externas. La configuración se audita y se limita al perfil de la empresa/ambiente actual.
+
+La tabla DIAN 13.3.6 conserva los códigos fuente verificados como candidatos, pero su vigencia individual sigue pendiente. La fila correspondiente del control de cambios debe incluir versión, fecha o descripción que cubra la tabla, o DIAN debe publicar una aclaración, errata o confirmación oficial equivalente. La fecha de descarga y la fecha general de adopción del Anexo 1.9 no sustituyen esa evidencia. Este estándar se aplica por tabla: una vigencia resuelta para otra tabla no se transfiere a unidades de medida.
+
+La configuración temporal tiene implementación local en `codex/h2-dian-payment-means-20261211`; PostgreSQL/RLS, Browser E2E, CI e integración siguen pendientes hasta que el candidato pueda publicarse dentro del límite de USD 5. MATIAS continúa en NO-GO y no se habilita emisión DIAN.
