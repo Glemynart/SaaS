@@ -327,7 +327,7 @@ export interface ElectronicInvoicePreparationDraftV2 {
     /** Resolved or pending evidence for preparation only; never authorizes issuance. */
     readonly formCatalogResolution?: FiscalCatalogResolutionV2 | null;
     readonly means: {
-      readonly status: 'UNRESOLVED';
+      readonly status: 'RESOLVED' | 'UNRESOLVED';
       readonly declaration: {
         readonly value: FiscalPaymentMeansDeclaration;
         readonly otherDescription: string | null;
@@ -337,10 +337,11 @@ export interface ElectronicInvoicePreparationDraftV2 {
         readonly actorType: 'HUMAN';
         readonly declaredAt: string;
         readonly capturedAt: string;
-        readonly technicalCode: null;
       } | null;
       readonly catalogId: 'DIAN_FE_PAYMENT_MEANS';
-      readonly catalogVersion: null;
+      readonly catalogVersion: string | null;
+      /** Fiscal representation of the declaration, separate from its commercial source. */
+      readonly catalogResolution: FiscalCatalogResolutionV2 | null;
       readonly reason: string;
       readonly sourceReleaseLabel?: string;
       readonly candidates?: readonly FiscalCatalogCandidateV2[];

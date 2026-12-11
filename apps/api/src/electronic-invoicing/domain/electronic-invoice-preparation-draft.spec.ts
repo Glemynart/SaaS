@@ -181,9 +181,9 @@ describe('electronic invoice preparation draft v2', () => {
         status: 'UNRESOLVED',
         declaration: null,
         catalogId: 'DIAN_FE_PAYMENT_MEANS',
-        catalogVersion: null,
+        catalogVersion: '1.9',
+        catalogResolution: null,
         sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
-        candidates: [],
         reason: 'NO_PAYMENT_DECLARATION',
       },
       customerReceiptsConsulted: false,
@@ -633,8 +633,8 @@ describe('electronic invoice preparation draft v2', () => {
         status: 'UNRESOLVED',
         declaration: null,
         catalogId: 'DIAN_FE_PAYMENT_MEANS',
-        catalogVersion: null,
-        candidates: [],
+        catalogVersion: '1.9',
+        catalogResolution: null,
       },
       customerReceiptsConsulted: false,
     });
@@ -671,7 +671,7 @@ describe('electronic invoice preparation draft v2', () => {
     });
   });
 
-  it('preserves a declared legal means without inventing its technical DIAN code', () => {
+  it('keeps electronic transfers unresolved when the commercial category is ambiguous', () => {
     const declaredAt = new Date('2026-12-03T14:30:00.000Z');
     const draft = buildElectronicInvoicePreparationDraftV2(
       input({
@@ -703,21 +703,23 @@ describe('electronic invoice preparation draft v2', () => {
         legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
         actorType: 'HUMAN',
         declaredAt: declaredAt.toISOString(),
-        technicalCode: null,
       },
       catalogId: 'DIAN_FE_PAYMENT_MEANS',
-      catalogVersion: null,
+      catalogVersion: '1.9',
+      catalogResolution: {
+        status: 'PENDING',
+        catalogId: 'DIAN_FE_PAYMENT_MEANS',
+        source: 'DIAN_FE_TOOLBOX',
+        catalogVersion: '1.9',
+        reason: 'SOURCE_CODE_AMBIGUOUS',
+      },
       sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
     });
-    expect(means.candidates?.map(({ code, label }) => [code, label])).toEqual([
-      ['47', 'Transferencia Débito Bancaria'],
-      ['45', 'Transferencia Crédito Bancario'],
-      ['46', 'Transferencia Débito Interbancario'],
-      ['30', 'Transferencia Crédito'],
-      ['31', 'Transferencia Débito'],
-    ]);
-    expect(means.reason).toContain('varios códigos');
-    expect(draft.payment.means.declaration?.technicalCode).toBeNull();
+    expect(means.reason).toContain('47, 45, 46, 30 y 31');
+    expect(means.status).toBe('UNRESOLVED');
+    expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
+      'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
+    );
     expect(draft.payment.formCatalogResolution).toMatchObject({
       status: 'RESOLVED',
       reference: { code: '1', label: 'Contado', catalogVersion: '1.9' },
@@ -730,7 +732,7 @@ describe('electronic invoice preparation draft v2', () => {
     expect(draft.sideEffects.providerCalls).toBe(false);
   });
 
-  it('shows exact source candidates for unambiguous means without emitting a fiscal code', () => {
+  it('resolves a literal cash declaration with exact source and effective-date evidence', () => {
     const draft = buildElectronicInvoicePreparationDraftV2(
       input({
         paymentDeclaration: {
@@ -752,28 +754,131 @@ describe('electronic invoice preparation draft v2', () => {
     );
 
     expect(draft.payment.means).toMatchObject({
-      status: 'UNRESOLVED',
+      status: 'RESOLVED',
       declaration: {
         value: 'CASH',
-        technicalCode: null,
+      },
+      catalogVersion: '1.9',
+      catalogResolution: {
+        status: 'RESOLVED',
+        applicability: 'PREPARATION_DATE_ONLY',
+        reference: {
+          catalogId: 'DIAN_FE_PAYMENT_MEANS',
+          catalogVersion: '1.9',
+          code: '10',
+          label: 'Efectivo',
+          validFrom: '2024-05-01',
+          sourceEvidence: {
+            sourceCell: 'B3',
+            sourceWorkbookSha256:
+              'c085486ff9b939d97e72276a4323126f8c462f74f6f7b3aca1ea3fc1b9f291e1',
+          },
+        },
       },
     });
-    expect(draft.payment.means.candidates).toHaveLength(1);
-    expect(draft.payment.means.candidates?.[0]).toMatchObject({
-      status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
-      provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
-      code: '10',
-      label: 'Efectivo',
-      sourceCell: 'B3',
-      catalogVersion: null,
-      sourceArchiveSha256:
-        '868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5',
+    expect(
+      draft.payment.means.catalogResolution?.status === 'RESOLVED'
+        ? draft.payment.means.catalogResolution.reference.sourceEvidence
+            ?.authorityReference
+        : null,
+    ).toContain('13.2.8.4.2');
+    expect(draft.pendingRequirements.map(({ code }) => code)).not.toContain(
+      'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
+    );
+    expect(draft.payment.means.declaration?.value).toBe('CASH');
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    expect(draft.candidateSnapshotV2.status).toBe('NOT_BUILDABLE');
+    expect(draft.numbering.consecutiveReserved).toBe(false);
+    expect(draft.sideEffects).toMatchObject({
+      databaseWrites: false,
+      ledgerEntriesCreated: false,
+      numberingConsumed: false,
+      transmissionsCreated: false,
+      providerCalls: false,
     });
-    expect(draft.payment.means.reason).toContain('no se emite');
+  });
+
+  it.each([
+    ['CREDIT_CARD', '48', 'Tarjeta Crédito', 'D3'],
+    ['DEBIT_CARD', '49', 'Tarjeta Débito', 'B4'],
+  ] as const)(
+    'resolves %s to DIAN code %s from the official table',
+    (paymentMeans, code, label, sourceCell) => {
+      const draft = buildElectronicInvoicePreparationDraftV2(
+        input({
+          paymentDeclaration: {
+            id: `declaration-${paymentMeans.toLowerCase()}`,
+            revision: 1,
+            paymentForm: 'CONTADO',
+            paymentDueDate: null,
+            paymentMeans,
+            otherPaymentMeansDescription: null,
+            source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+            captureStage: 'AFTER_BILLING_ISSUE',
+            legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+            technicalReferenceVersion: 'FEV_1.9',
+            attestedTerms: true,
+            actorType: 'HUMAN',
+            createdAt: new Date('2026-12-03T15:15:00.000Z'),
+          },
+        }),
+      );
+      const resolution = draft.payment.means.catalogResolution;
+      expect(draft.payment.means.status).toBe('RESOLVED');
+      expect(resolution).toMatchObject({
+        status: 'RESOLVED',
+        reference: {
+          code,
+          label,
+          validFrom: '2024-05-01',
+          sourceEvidence: { sourceCell },
+        },
+      });
+      expect(draft.pendingRequirements.map(({ code }) => code)).not.toContain(
+        'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
+      );
+      expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    },
+  );
+
+  it('does not apply a payment-means mapping before the Annex adoption date', () => {
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        preparedAt: new Date('2024-04-30T23:59:59.000Z'),
+        paymentDeclaration: {
+          id: 'pre-adoption-cash-declaration',
+          revision: 1,
+          paymentForm: 'CONTADO',
+          paymentDueDate: null,
+          paymentMeans: 'CASH',
+          otherPaymentMeansDescription: null,
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+          captureStage: 'AFTER_BILLING_ISSUE',
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+          technicalReferenceVersion: 'FEV_1.9',
+          attestedTerms: true,
+          actorType: 'HUMAN',
+          createdAt: new Date('2024-04-30T23:00:00.000Z'),
+        },
+      }),
+    );
+
+    expect(draft.payment.means).toMatchObject({
+      status: 'UNRESOLVED',
+      catalogResolution: {
+        status: 'PENDING',
+        catalogId: 'DIAN_FE_PAYMENT_MEANS',
+        catalogVersion: '1.9',
+        reason: 'OUTSIDE_CATALOG_VALIDITY',
+      },
+    });
+    expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
+      'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
+    );
     expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
   });
 
-  it('retains ZZZ as a candidate for OTHER without rejecting it on length alone', () => {
+  it('keeps OTHER pending without treating the ZZZ footnote as an approved mapping', () => {
     const draft = buildElectronicInvoicePreparationDraftV2(
       input({
         paymentDeclaration: {
@@ -795,21 +900,22 @@ describe('electronic invoice preparation draft v2', () => {
     );
 
     expect(draft.payment.means).toMatchObject({
+      status: 'UNRESOLVED',
       declaration: {
         value: 'OTHER',
         otherDescription: 'Cheque de prueba',
-        technicalCode: null,
+      },
+      catalogResolution: {
+        status: 'PENDING',
+        reason: 'INTERNAL_MAPPING_NOT_CURATED',
       },
     });
-    expect(draft.payment.means.candidates).toHaveLength(1);
-    expect(draft.payment.means.candidates?.[0]).toMatchObject({
-      code: 'ZZZ',
-      source: 'DIAN_FE_TOOLBOX',
-    });
-    expect(draft.payment.means.reason).toContain('FAN03');
-    expect(draft.payment.means.reason).toContain('1..3 caracteres');
+    expect(draft.payment.means.reason).toContain('no determina un código DIAN');
     expect(draft.payment.means.reason).toContain('“Otro*”');
-    expect(draft.payment.means.reason).toContain('no se emite');
+    expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
+      'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
+    );
+    expect(draft.payment.means.reason).toContain('se mantiene pendiente');
     expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
     expect(draft.sideEffects).toMatchObject({
       numberingConsumed: false,

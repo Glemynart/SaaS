@@ -156,6 +156,8 @@ describe('electronic invoice preparation administrative workspace', () => {
         means: {
           ...sourceDraft.payment.means,
           declaration: null,
+          reason:
+            'La Resolución 227 limita el requisito de declarar el medio a contado, pero FAN03 del Anexo exige PaymentMeansCode; esa diferencia no está reconciliada y no se inventa un código.',
         },
       },
     };
@@ -175,7 +177,91 @@ describe('electronic invoice preparation administrative workspace', () => {
     expect(markup).toContain('Crédito (2), catálogo 1.9; aplica a la fecha de preparación.');
     expect(markup).toContain('Estado de preparación: <strong>INCOMPLETE</strong>');
     expect(markup).toContain('<strong>NOT_AUTHORIZED</strong>');
-    expect(markup).toContain('el código de medio del Anexo Técnico FEV 1.9 sigue sin reconciliar');
+    expect(markup).toContain('Representación DIAN del medio (PaymentMeansCode)');
+    expect(markup).toContain('no se inventa un código');
+  });
+
+  it('shows the commercial payment means separately from its resolved DIAN representation', () => {
+    const sourceDraft = electronicInvoicePreparationDraftFixture();
+    const draft = {
+      ...sourceDraft,
+      payment: {
+        ...sourceDraft.payment,
+        status: 'TERMS_DECLARED' as const,
+        declaration: {
+          id: 'declaration-synthetic-cash-1',
+          revision: 1,
+          paymentForm: 'CONTADO' as const,
+          paymentDueDate: null,
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS' as const,
+          captureStage: 'AFTER_BILLING_ISSUE' as const,
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1' as const,
+          technicalReferenceVersion: 'FEV_1.9' as const,
+          attestedTermsAtSale: true as const,
+          actorType: 'HUMAN' as const,
+          declaredAt: '2026-12-04T12:00:00.000Z',
+          capturedAt: '2026-12-04T12:00:00.000Z',
+        },
+        formCatalogResolution: {
+          status: 'RESOLVED' as const,
+          applicability: 'PREPARATION_DATE_ONLY' as const,
+          reference: {
+            source: 'DIAN_FE_TOOLBOX',
+            catalogId: 'DIAN_FE_PAYMENT_FORM' as const,
+            catalogVersion: '1.9',
+            code: '1',
+            label: 'Contado',
+            validFrom: '2024-05-01',
+          },
+        },
+        means: {
+          ...sourceDraft.payment.means,
+          status: 'RESOLVED' as const,
+          declaration: {
+            value: 'CASH' as const,
+            otherDescription: null,
+            source: 'ADMIN_ATTESTATION_OF_SALE_TERMS' as const,
+            captureStage: 'AFTER_BILLING_ISSUE' as const,
+            legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1' as const,
+            actorType: 'HUMAN' as const,
+            declaredAt: '2026-12-04T12:00:00.000Z',
+            capturedAt: '2026-12-04T12:00:00.000Z',
+          },
+          catalogResolution: {
+            status: 'RESOLVED' as const,
+            applicability: 'PREPARATION_DATE_ONLY' as const,
+            reference: {
+              source: 'DIAN_FE_TOOLBOX',
+              catalogId: 'DIAN_FE_PAYMENT_MEANS' as const,
+              catalogVersion: '1.9',
+              code: '10',
+              label: 'Efectivo',
+              validFrom: '2024-05-01',
+            },
+          },
+          reason: 'La categoría declarada tiene una equivalencia DIAN inequívoca.',
+        },
+      },
+    };
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: draft,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderWorkspace({ user: admin });
+
+    expect(markup).toContain('Medio declarado');
+    expect(markup).toContain('<dd>Efectivo</dd>');
+    expect(markup).toContain('Representación DIAN del medio (PaymentMeansCode)');
+    expect(markup).toContain('Efectivo (10), catálogo 1.9; aplica a la fecha de preparación.');
+    expect(markup).toContain('Estado de preparación: <strong>INCOMPLETE</strong>');
+    expect(markup).toContain('<strong>NOT_AUTHORIZED</strong>');
+    expect(draft.sideEffects.providerCalls).toBe(false);
   });
 
   it('explains a known Billing totals blocker instead of using a generic message', () => {

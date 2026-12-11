@@ -3887,11 +3887,42 @@ realiza backfills.
 En forma de pago, la declaración explícita `CONTADO → 1` (B5) o `CREDITO → 2`
 (B6) se resuelve para fechas de preparación desde el 2024-05-01. El plazo
 acordado/fecha de vencimiento continúa siendo un hecho de la declaración; no se
-deduce del saldo de cartera ni de recaudos posteriores. Los medios de pago
-siguen sin equivalencia resuelta porque la tabla 13.3.4.2 no tiene vigencia
-individual sustentada y ciertas categorías internas aún pueden ser ambiguas.
-La forma resuelta tampoco autoriza emisión, consume numeración, altera Ledger ni
-crea transmisiones.
+deduce del saldo de cartera ni de recaudos posteriores.
+
+Actualización 2026-12-11: el Anexo Técnico FEV 1.9 §13.2.8.4.2 identifica
+`cbc:PaymentMeansCode` y remite expresamente a la tabla 13.3.4.2 de la Caja de
+Herramientas. La adopción de FEV 1.9 desde 2024-05-01 está fijada por la
+Resolución DIAN 8 de 2024, art. 2, y compilada en la Resolución 227 de 2025.
+El snapshot de la Caja se identifica como `v2026-2`, con ZIP SHA-256
+`868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5`; el
+workbook de medios es `13.3.4.2 Medios de Pago PaymentMeansCode.xlsx`, hoja
+`Hoja1`, SHA-256
+`c085486ff9b939d97e72276a4323126f8c462f74f6f7b3aca1ea3fc1b9f291e1`. La
+tabla está en la fila 14 del control de la Caja, cuyas celdas de versión, fecha
+y modificación están vacías. Por eso la versión/vigencia del registro se
+fundamenta en la referencia expresa del Anexo y su adopción legal, no en la
+fecha de descarga o en esa fila de control. La página técnica DIAN continúa
+publicando FEV 1.9 y su Caja; no se atribuye firma digital a los archivos.
+
+La preparación fiscal resuelve solo las equivalencias literales y con fecha
+aplicable: `CASH → 10` (“Efectivo”, B3), `CREDIT_CARD → 48` (“Tarjeta
+Crédito”, D3) y `DEBIT_CARD → 49` (“Tarjeta Débito”, B4), desde 2024-05-01.
+La categoría comercial sigue guardada como fue declarada; el resultado fiscal
+se presenta como referencia del borrador, y el campo persistido
+`technicalPaymentMeansCode` permanece `null`. No se deduce medio de la forma de
+pago, del plazo, de saldos ni de recaudos. `ELECTRONIC_TRANSFER` sigue pendiente
+porque la declaración no distingue varios medios de transferencia de la
+tabla; `OTHER` sigue pendiente porque la descripción `ZZZ / “Otro*”` no
+especifica el asterisco ni una equivalencia para la categoría. Declaración
+ausente, datos faltantes y preparaciones anteriores a la vigencia conservan el
+bloqueo. No hay backfill ni escritura, asiento, reserva de número, llamada a
+proveedor o transmisión. El borrador continúa `INCOMPLETE`, no construible y
+`NOT_AUTHORIZED`; MATIAS permanece NO-GO.
+
+La decisión tampoco resuelve el conflicto entre el requisito de declaración de
+medio de la Resolución 227 y FAN03/`PaymentMeansCode` del Anexo cuando no existe
+una declaración (incluido el crédito). Ese caso permanece pendiente y no
+recibe un código supuesto.
 
 Pruebas focalizadas: los códigos soportados conservan evidencia de fuente,
 workbook, hoja y celda; códigos desconocidos, `PC`, snapshot ausente, fechas

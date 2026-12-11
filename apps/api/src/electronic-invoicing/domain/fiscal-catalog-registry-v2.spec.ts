@@ -422,6 +422,7 @@ describe('fiscal catalog registry v2', () => {
           'DIAN_FE_PERSON_TYPE',
           'DIAN_FE_IDENTIFICATION_TYPE',
           'DIAN_FE_PAYMENT_FORM',
+          'DIAN_FE_PAYMENT_MEANS',
         ].includes(candidate.id),
     )) {
       expect(catalog.version).toBeNull();
@@ -442,9 +443,15 @@ describe('fiscal catalog registry v2', () => {
         (candidate) => candidate.id === 'DIAN_FE_PAYMENT_FORM',
       ),
     ).toMatchObject({ version: '1.9', validFrom: '2024-05-01' });
+    expect(
+      FISCAL_CATALOGS_V2.find(
+        (candidate) => candidate.id === 'DIAN_FE_PAYMENT_MEANS',
+      ),
+    ).toMatchObject({ version: '1.9', validFrom: '2024-05-01' });
     for (const catalogId of [
       'DIAN_FE_IDENTIFICATION_TYPE',
       'DIAN_FE_PAYMENT_FORM',
+      'DIAN_FE_PAYMENT_MEANS',
     ] as const) {
       const catalog = FISCAL_CATALOGS_V2.find(
         (candidate) => candidate.id === catalogId,
@@ -454,5 +461,55 @@ describe('fiscal catalog registry v2', () => {
         new Set(catalog?.entries.map(({ code }) => code)).size,
       );
     }
+  });
+
+  it('resolves payment-means codes only within the FEV 1.9 adoption interval', () => {
+    const cash = resolveFiscalCatalogReference(
+      'DIAN_FE_PAYMENT_MEANS',
+      '10',
+      '2024-05-01',
+    );
+    expect(cash).toMatchObject({
+      status: 'RESOLVED',
+      applicability: 'PREPARATION_DATE_ONLY',
+      reference: {
+        catalogVersion: '1.9',
+        code: '10',
+        label: 'Efectivo',
+        validFrom: '2024-05-01',
+        sourceEvidence: {
+          sourceCell: 'B3',
+          sourceWorkbookSha256:
+            'c085486ff9b939d97e72276a4323126f8c462f74f6f7b3aca1ea3fc1b9f291e1',
+        },
+      },
+    });
+    if (cash.status !== 'RESOLVED') {
+      throw new Error('Expected DIAN cash payment means to resolve');
+    }
+    expect(cash.reference.sourceEvidence?.authorityReference).toContain(
+      '13.2.8.4.2',
+    );
+    expect(
+      resolveFiscalCatalogReference(
+        'DIAN_FE_PAYMENT_MEANS',
+        '10',
+        '2024-04-30',
+      ),
+    ).toMatchObject({ status: 'PENDING', reason: 'OUTSIDE_CATALOG_VALIDITY' });
+    expect(
+      resolveFiscalCatalogReference(
+        'DIAN_FE_PAYMENT_MEANS',
+        '999',
+        '2026-12-11',
+      ),
+    ).toMatchObject({ status: 'PENDING', reason: 'CODE_NOT_FOUND' });
+    expect(
+      resolveFiscalCatalogReference(
+        'DIAN_FE_PAYMENT_MEANS',
+        '10',
+        'not-a-date',
+      ),
+    ).toMatchObject({ status: 'PENDING', reason: 'INVALID_AS_OF_DATE' });
   });
 });

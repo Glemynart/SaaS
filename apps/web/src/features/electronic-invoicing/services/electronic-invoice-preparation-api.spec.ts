@@ -153,15 +153,6 @@ describe('electronic invoice preparation API client', () => {
       code: '1',
       label: 'Contado',
     };
-    const meansCandidate = {
-      ...unitCandidate,
-      catalogId: 'DIAN_FE_PAYMENT_MEANS',
-      sourceWorkbookPath: 'Anexo técnico/Tablas referenciadas/13.3.4.2 PaymentMeansCode.xlsx',
-      sourceWorkbookSha256: 'c085486ff9b939d97e72276a4323126f8c462f74f6f7b3aca1ea3fc1b9f291e1',
-      sourceCell: 'B3',
-      code: '10',
-      label: 'Efectivo',
-    };
     const candidateDraft = {
       ...draft,
       lines: [
@@ -229,10 +220,22 @@ describe('electronic invoice preparation API client', () => {
             actorType: 'HUMAN',
             declaredAt: '2026-12-04T12:00:00.000Z',
             capturedAt: '2026-12-04T12:00:00.000Z',
-            technicalCode: null,
+          },
+          status: 'RESOLVED',
+          catalogVersion: '1.9',
+          catalogResolution: {
+            status: 'RESOLVED',
+            applicability: 'PREPARATION_DATE_ONLY',
+            reference: {
+              source: 'DIAN_FE_TOOLBOX',
+              catalogId: 'DIAN_FE_PAYMENT_MEANS',
+              catalogVersion: '1.9',
+              code: '10',
+              label: 'Efectivo',
+              validFrom: '2024-05-01',
+            },
           },
           sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
-          candidates: [meansCandidate],
         },
       },
     };

@@ -848,6 +848,16 @@ function PaymentTermsDeclarationForm({
             </dd>
           </div>
           <div>
+            <dt className="text-xs text-muted-foreground">
+              Representación DIAN del medio (PaymentMeansCode)
+            </dt>
+            <dd>
+              {payment.means.catalogResolution?.status === 'RESOLVED'
+                ? resolutionLabel(payment.means.catalogResolution)
+                : payment.means.reason}
+            </dd>
+          </div>
+          <div>
             <dt className="text-xs text-muted-foreground">Declarada por</dt>
             <dd>
               {declaration.actorType} · {formatPreparedAt(declaration.declaredAt)}
@@ -860,9 +870,10 @@ function PaymentTermsDeclarationForm({
         </dl>
       )}
       <p className="mt-3 rounded-md border border-warning/40 p-3 text-sm">
-        Categoría legal y código técnico son datos distintos. La declaración conserva la categoría
-        manifestada; el código de medio del Anexo Técnico FEV 1.9 sigue sin reconciliar y permanece
-        pendiente. No se genera ningún código.
+        La categoría comercial declarada y la referencia fiscal son datos distintos. El borrador
+        resuelve una referencia DIAN únicamente cuando existe una equivalencia inequívoca y vigente
+        para la fecha de preparación; los casos ambiguos permanecen pendientes. Esto no registra un
+        pago ni autoriza o genera una factura fiscal.
       </p>
       <p className="mt-2 text-xs text-muted-foreground">
         Guardar no registra dinero recibido, no cambia el saldo, la cartera ni el Ledger, y no

@@ -362,9 +362,12 @@ function isFiscalPaymentDeclaration(value: unknown): boolean {
   if (
     !isRecord(value) ||
     !isRecord(value.means) ||
-    value.means.status !== 'UNRESOLVED' ||
+    !['RESOLVED', 'UNRESOLVED'].includes(String(value.means.status)) ||
     value.means.catalogId !== 'DIAN_FE_PAYMENT_MEANS' ||
-    value.means.catalogVersion !== null ||
+    !isNullableString(value.means.catalogVersion) ||
+    !(
+      value.means.catalogResolution === null || isCatalogResolution(value.means.catalogResolution)
+    ) ||
     !isNonEmptyString(value.means.reason) ||
     (value.means.sourceReleaseLabel !== undefined &&
       !isNonEmptyString(value.means.sourceReleaseLabel)) ||
@@ -382,10 +385,27 @@ function isFiscalPaymentDeclaration(value: unknown): boolean {
     return false;
   }
 
+  const meansResolution = value.means.catalogResolution;
+  if (
+    (meansResolution !== null &&
+      (meansResolution.status === 'RESOLVED'
+        ? meansResolution.reference.catalogId !== 'DIAN_FE_PAYMENT_MEANS'
+        : meansResolution.catalogId !== 'DIAN_FE_PAYMENT_MEANS')) ||
+    (value.means.status === 'RESOLVED' &&
+      (meansResolution === null ||
+        meansResolution.status !== 'RESOLVED' ||
+        value.means.declaration === null)) ||
+    (value.means.status === 'UNRESOLVED' && meansResolution?.status === 'RESOLVED')
+  ) {
+    return false;
+  }
+
   if (value.status === 'UNDECLARED') {
     return (
       value.declaration === null &&
       value.means.declaration === null &&
+      value.means.status === 'UNRESOLVED' &&
+      meansResolution === null &&
       (value.means.candidates === undefined ||
         (Array.isArray(value.means.candidates) && value.means.candidates.length === 0)) &&
       (value.formCatalogResolution === undefined || value.formCatalogResolution === null)
@@ -436,7 +456,6 @@ function isPaymentMeansDeclaration(value: unknown): boolean {
     isPaymentCaptureStage(value.source, value.captureStage) &&
     value.legalReference === 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1' &&
     value.actorType === 'HUMAN' &&
-    value.technicalCode === null &&
     isValidDateTime(value.declaredAt) &&
     isValidDateTime(value.capturedAt)
   );

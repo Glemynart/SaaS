@@ -15,13 +15,15 @@ import type { ElectronicInvoicePreflightResult } from '../electronic-invoice-pre
 import type { FiscalDecimalV2 } from './electronic-invoice-snapshot-v2';
 import {
   FISCAL_CATALOGS_V2,
-  findFiscalCatalogCandidates,
   resolveFiscalCatalogReference,
   type FiscalCatalogId,
   type FiscalCatalogResolution,
 } from './fiscal-catalog-registry-v2';
 import { isFiscalUnitCandidateSnapshot } from './fiscal-unit-candidates';
-import { DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2 } from './dian-fe-toolbox-v1_9-2026_2';
+import {
+  DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2,
+  DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2,
+} from './dian-fe-toolbox-v1_9-2026_2';
 
 export type { ElectronicInvoicePreparationDraftV2 } from '@saas/types';
 export type PreparationPendingCode = PreparationPendingCodeV2;
@@ -194,6 +196,7 @@ export function buildElectronicInvoicePreparationDraftV2(
     : null;
   const paymentMeansEvidence = resolvePaymentMeansCandidateEvidence(
     input.paymentDeclaration,
+    preparationDate,
   );
   // The issuer document type is explicit in the tenant tax-identity model:
   // tenant.nit is represented as DIAN NIT (31). This does not validate the NIT.
@@ -391,13 +394,16 @@ export function buildElectronicInvoicePreparationDraftV2(
       'DIAN_FE_PAYMENT_FORM',
     );
   }
-  addPending(
-    'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
-    'payment.means',
-    input.paymentDeclaration?.technicalReferenceVersion ?? 'DIAN_FE_ANNEX_1.9',
-    paymentMeansEvidence.reason,
-    'DIAN_FE_PAYMENT_MEANS',
-  );
+  if (paymentMeansEvidence.resolution?.status !== 'RESOLVED') {
+    addPending(
+      'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
+      'payment.means',
+      input.paymentDeclaration?.technicalReferenceVersion ??
+        'DIAN_FE_ANNEX_1.9',
+      paymentMeansEvidence.reason,
+      'DIAN_FE_PAYMENT_MEANS',
+    );
+  }
   addPending(
     'FISCAL_ISSUE_INSTANT',
     'dates.fiscalIssueInstant',
@@ -686,7 +692,10 @@ export function buildElectronicInvoicePreparationDraftV2(
         : null,
       formCatalogResolution: paymentFormCatalogResolution,
       means: {
-        status: 'UNRESOLVED',
+        status:
+          paymentMeansEvidence.resolution?.status === 'RESOLVED'
+            ? 'RESOLVED'
+            : 'UNRESOLVED',
         declaration:
           input.paymentDeclaration?.paymentMeans === null ||
           input.paymentDeclaration?.paymentMeans === undefined
@@ -701,12 +710,12 @@ export function buildElectronicInvoicePreparationDraftV2(
                 actorType: input.paymentDeclaration.actorType,
                 declaredAt: input.paymentDeclaration.createdAt.toISOString(),
                 capturedAt: input.paymentDeclaration.createdAt.toISOString(),
-                technicalCode: null,
               },
         catalogId: 'DIAN_FE_PAYMENT_MEANS',
-        catalogVersion: null,
+        catalogVersion:
+          DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2.paymentMeans.catalogVersion,
+        catalogResolution: paymentMeansEvidence.resolution,
         sourceReleaseLabel: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.packageLabel,
-        candidates: paymentMeansEvidence.candidates,
         reason: paymentMeansEvidence.reason,
       },
       customerReceiptsConsulted: false,
@@ -751,21 +760,20 @@ export function buildElectronicInvoicePreparationDraftV2(
 
 function resolvePaymentMeansCandidateEvidence(
   declaration: PreparationPaymentDeclarationSource | null,
+  asOfDate: string,
 ): {
-  readonly candidates: readonly FiscalCatalogCandidateV2[];
+  readonly resolution: FiscalCatalogResolution | null;
   readonly reason: string;
 } {
   const catalogId = 'DIAN_FE_PAYMENT_MEANS';
-  const byCode = (code: string) =>
-    findFiscalCatalogCandidates(catalogId, (entry) => entry.code === code);
 
   if (!declaration) {
-    return { candidates: [], reason: 'NO_PAYMENT_DECLARATION' };
+    return { resolution: null, reason: 'NO_PAYMENT_DECLARATION' };
   }
 
   if (!declaration.paymentMeans) {
     return {
-      candidates: [],
+      resolution: null,
       reason:
         declaration.paymentForm === 'CREDITO'
           ? 'La Resolución 227 limita el requisito de declarar el medio a contado, pero FAN03 del Anexo exige PaymentMeansCode; esa diferencia no está reconciliada y no se inventa un código.'
@@ -773,40 +781,40 @@ function resolvePaymentMeansCandidateEvidence(
     };
   }
 
-  switch (declaration.paymentMeans) {
-    case 'CASH':
-      return {
-        candidates: byCode('10'),
-        reason:
-          'Coincidencia literal Efectivo (código 10); no se emite porque la tabla no acredita versión individual ni vigencia.',
-      };
-    case 'CREDIT_CARD':
-      return {
-        candidates: byCode('48'),
-        reason:
-          'Coincidencia literal Tarjeta Crédito (código 48); no se emite porque la tabla no acredita versión individual ni vigencia.',
-      };
-    case 'DEBIT_CARD':
-      return {
-        candidates: byCode('49'),
-        reason:
-          'Coincidencia literal Tarjeta Débito (código 49); no se emite porque la tabla no acredita versión individual ni vigencia.',
-      };
-    case 'ELECTRONIC_TRANSFER':
-      return {
-        candidates: findFiscalCatalogCandidates(catalogId, (entry) =>
-          entry.label.toLowerCase().includes('transferencia'),
-        ),
-        reason:
-          'La categoría semántica coincide con varios códigos de transferencia de la tabla; no existe una equivalencia unívoca aprobada.',
-      };
-    case 'OTHER':
-      return {
-        candidates: byCode('ZZZ'),
-        reason:
-          'FAN03 del Anexo Técnico FEV 1.9 permite 1..3 caracteres, por lo que ZZZ cumple la longitud. La fila fuente dice “Otro*” y no aclara el asterisco; la vigencia efectiva de la tabla no está establecida. Se conserva como candidato y no se emite.',
-      };
+  const mappedCode: Partial<Record<FiscalPaymentMeansDeclaration, string>> = {
+    CASH: '10',
+    CREDIT_CARD: '48',
+    DEBIT_CARD: '49',
+  };
+  const code = mappedCode[declaration.paymentMeans];
+  if (code) {
+    const resolution = resolveFiscalCatalogReference(catalogId, code, asOfDate);
+    return {
+      resolution,
+      reason:
+        resolution.status === 'RESOLVED'
+          ? `La declaración comercial ${declaration.paymentMeans} tiene equivalencia literal DIAN ${code} (${resolution.reference.label}) para la fecha de preparación ${asOfDate}. Esta resolución es solo de preparación y no habilita emisión.`
+          : `La equivalencia DIAN de ${declaration.paymentMeans} no aplica a la fecha de preparación ${asOfDate}: ${resolution.reason}.`,
+    };
   }
+
+  const ambiguous = declaration.paymentMeans === 'ELECTRONIC_TRANSFER';
+  const resolution: FiscalCatalogResolution = {
+    status: 'PENDING',
+    catalogId,
+    source: 'DIAN_FE_TOOLBOX',
+    catalogVersion:
+      DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2.paymentMeans.catalogVersion,
+    reason: ambiguous
+      ? 'SOURCE_CODE_AMBIGUOUS'
+      : 'INTERNAL_MAPPING_NOT_CURATED',
+  };
+  return {
+    resolution,
+    reason: ambiguous
+      ? 'La declaración ELECTRONIC_TRANSFER es más amplia que la tabla DIAN: hay varios valores distintos de transferencia (incluidos 47, 45, 46, 30 y 31). No se elige código por semejanza ni por recaudos posteriores.'
+      : 'La declaración OTHER no determina un código DIAN. La fila ZZZ “Otro*” conserva un asterisco sin aclaración suficiente; se mantiene pendiente.',
+  };
 }
 
 function pendingResolution(
