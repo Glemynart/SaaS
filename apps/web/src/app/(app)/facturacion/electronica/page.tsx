@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -23,6 +23,10 @@ import {
   useUpsertElectronicInvoiceProfile,
 } from '@/features/electronic-invoicing/hooks/use-electronic-invoicing';
 import { IssuerFiscalLocationForm } from '@/features/electronic-invoicing/components/issuer-fiscal-location-form';
+import {
+  createIssuerProfileFormSeed,
+  shouldApplyIssuerProfileFormSeed,
+} from '@/features/electronic-invoicing/issuer-profile-form-seed';
 import type {
   ElectronicInvoiceAttemptResultStatus,
   ElectronicInvoiceStatus,
@@ -261,11 +265,24 @@ export default function ElectronicInvoiceConfigurationPage() {
 
   const profile = configuration.data?.perfiles.find((item) => item.ambiente === environment);
   const activeRanges = profile?.rangos ?? [];
+  const profileFormSeed = createIssuerProfileFormSeed({
+    configurationReady: Boolean(configuration.data && configuration.identity),
+    identity: configuration.identity,
+    environment,
+    profile,
+  });
+  const lastAppliedProfileFormSeed = useRef<string | null>(null);
+  const profileFormSeedKey = profileFormSeed?.key ?? null;
+  const profileResponsibilities = profileFormSeed?.responsabilidadesTributarias ?? '';
+  const profileFiscalTimeZone = profileFormSeed?.zonaHorariaFiscal ?? '';
 
   useEffect(() => {
-    setResponsibilities(profile?.responsabilidadesTributarias.join(', ') ?? '');
-    setFiscalTimeZone(profile?.zonaHorariaFiscal ?? '');
-  }, [profile?.id, profile?.responsabilidadesTributarias, profile?.zonaHorariaFiscal]);
+    if (!shouldApplyIssuerProfileFormSeed(lastAppliedProfileFormSeed.current, profileFormSeedKey))
+      return;
+    lastAppliedProfileFormSeed.current = profileFormSeedKey;
+    setResponsibilities(profileResponsibilities);
+    setFiscalTimeZone(profileFiscalTimeZone);
+  }, [profileFormSeedKey, profileResponsibilities, profileFiscalTimeZone]);
 
   if (configuration.isLoading) {
     return (
