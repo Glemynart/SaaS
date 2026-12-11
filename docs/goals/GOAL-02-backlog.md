@@ -3919,6 +3919,16 @@ bloqueo. No hay backfill ni escritura, asiento, reserva de número, llamada a
 proveedor o transmisión. El borrador continúa `INCOMPLETE`, no construible y
 `NOT_AUTHORIZED`; MATIAS permanece NO-GO.
 
+La doctrina DIAN consultada ([Concepto 18075 de 2023](https://normograma.dian.gov.co/dian/compilacion/docs/oficio_dian_18075_2023.htm), referido también en el
+Concepto 2024DP000052599) considera abierto o ejemplificativo el listado y
+admite informar ciertos medios no listados, como criptoactivos o pagos en
+especie, como “otros”. Esto no determina por sí mismo que la categoría interna
+genérica `OTHER` deba codificarse como `ZZZ`, ni explica el asterisco de la
+tabla FEV 1.9. Además, [UN/CEFACT 4461](https://unece.org/fileadmin/DAM/trade/untdid/d16b/tred/tred4461.htm) define `ZZZ` como
+“Mutually defined”; la declaración actual no acredita por separado que el
+medio y su representación hayan sido definidos entre las partes. Por ello la
+doctrina sirve como contexto, pero no cambia el mapping ni elimina el bloqueo.
+
 La decisión tampoco resuelve el conflicto entre el requisito de declaración de
 medio de la Resolución 227 y FAN03/`PaymentMeansCode` del Anexo cuando no existe
 una declaración (incluido el crédito). Ese caso permanece pendiente y no
@@ -3933,4 +3943,4 @@ mientras que el medio continúa pendiente y la emisión permanece
 `BUILDABLE` por los demás requisitos abiertos (incluidos clasificación fiscal,
 precondiciones y autorización).
 
-Fuentes primarias: [Anexo Técnico FEV 1.9, §13.2.7.1 y tabla 13.2.1](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=723), [Anexo Técnico FEV 1.9, §13.2.8.4.1–.2](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=723), [documentación técnica DIAN](https://micrositios.dian.gov.co/sistema-de-facturacion-electronica/documentacion-tecnica/), [Resolución DIAN 165 de 2023, arts. 60–62, compilada](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0165_2023.htm), [Resolución DIAN 227 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0227_2025.htm), [Resolución DIAN 119 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0119_2024.htm), [Resolución DIAN 189 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0189_2024.htm), [Resolución DIAN 202 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0202_2025.htm).
+Fuentes primarias: [Anexo Técnico FEV 1.9, §§13.2.7.1 y 13.2.8.4.1–.2](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=723), [documentación técnica DIAN](https://micrositios.dian.gov.co/sistema-de-facturacion-electronica/documentacion-tecnica/), [Resolución DIAN 165 de 2023](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0165_2023.htm), [Resolución DIAN 8 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0008_2024.htm), [Resolución DIAN 227 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0227_2025.htm), [Concepto DIAN 18075 de 2023](https://normograma.dian.gov.co/dian/compilacion/docs/oficio_dian_18075_2023.htm), [UN/CEFACT 4461](https://unece.org/fileadmin/DAM/trade/untdid/d16b/tred/tred4461.htm), [Resoluciones DIAN 119 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0119_2024.htm), [189 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0189_2024.htm) y [202 de 2025](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0202_2025.htm).
