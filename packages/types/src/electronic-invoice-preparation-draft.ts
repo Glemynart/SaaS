@@ -102,6 +102,7 @@ export type FiscalCatalogResolutionV2 =
         | 'ENTRY_NOT_CURATED'
         | 'CODE_NOT_FOUND'
         | 'INVALID_AS_OF_DATE'
+        | 'EVALUATION_DATE_UNAVAILABLE'
         | 'OUTSIDE_CATALOG_VALIDITY'
         | 'SOURCE_VALUE_MISSING'
         | 'INTERNAL_MAPPING_NOT_CURATED'
@@ -366,8 +367,19 @@ export interface ElectronicInvoicePreparationDraftV2 {
     readonly commercialIssuedAt: string;
     readonly commercialDueDate: string | null;
     readonly preparedAt: string;
+    /** Local calendar date derived from preparedAt using the explicit issuer-profile zone. */
+    readonly preparationDate: string | null;
+    /** Calendar date used to evaluate catalog validity; null means no date was evaluated. */
+    readonly catalogEvaluationDate: string | null;
     readonly fiscalIssueInstant: null;
-    readonly timeZone: null;
+    /** Raw explicitly configured IANA identifier, retained for traceability. */
+    readonly timeZone: string | null;
+    readonly timeZoneStatus: 'VALID' | 'MISSING' | 'INVALID';
+    readonly timeZoneSource: {
+      readonly kind: 'ISSUER_PROFILE_ENVIRONMENT';
+      readonly profileId: string;
+      readonly environment: 'HABILITACION' | 'PRODUCCION';
+    } | null;
   };
   readonly references: {
     readonly documentType: FiscalCatalogResolutionV2;

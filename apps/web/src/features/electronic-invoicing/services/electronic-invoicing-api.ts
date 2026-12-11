@@ -24,6 +24,7 @@ export interface ElectronicInvoiceIssuerProfile {
   id: string;
   ambiente: IssuerEnvironment;
   responsabilidadesTributarias: string[];
+  zonaHorariaFiscal: string | null;
   rangos: ElectronicInvoiceNumberingRange[];
 }
 
@@ -229,6 +230,7 @@ export const electronicInvoicingApi = {
   upsertProfile: (input: {
     ambiente: IssuerEnvironment;
     responsabilidadesTributarias: string[];
+    zonaHorariaFiscal: string | null;
     motivo: string;
   }) =>
     request<ElectronicInvoiceIssuerProfile>('/api/electronic-invoicing/profiles', {

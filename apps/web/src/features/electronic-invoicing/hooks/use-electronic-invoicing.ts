@@ -18,6 +18,22 @@ export const issuerFiscalLocationQueryKey = (identity?: ElectronicInvoiceIdentit
     identity?.userId ?? '__unverified__',
   ] as const;
 
+export const electronicInvoiceConfigurationQueryKey = (identity?: ElectronicInvoiceIdentity) =>
+  [
+    ...configurationKey,
+    identity?.tenantId ?? '__unverified__',
+    identity?.userId ?? '__unverified__',
+  ] as const;
+
+export const recentElectronicInvoiceTransmissionsQueryKey = (
+  identity?: ElectronicInvoiceIdentity,
+) =>
+  [
+    ...transmissionsKey,
+    identity?.tenantId ?? '__unverified__',
+    identity?.userId ?? '__unverified__',
+  ] as const;
+
 function useElectronicInvoiceIdentity() {
   const me = useMe();
   const user = me.data?.user;
@@ -57,25 +73,56 @@ export function useUpdateIssuerFiscalLocation(identity: ElectronicInvoiceIdentit
 }
 
 export function useElectronicInvoiceConfiguration() {
-  return useQuery({
-    queryKey: configurationKey,
+  const { me, identity, isAdmin } = useElectronicInvoiceIdentity();
+  const query = useQuery({
+    queryKey: electronicInvoiceConfigurationQueryKey(identity),
     queryFn: electronicInvoicingApi.getConfiguration,
+    enabled: Boolean(identity && isAdmin),
   });
+
+  return {
+    ...query,
+    data: identity && isAdmin ? query.data : undefined,
+    identity,
+    isAdmin,
+    isLoading: me.isLoading || me.isFetching || (Boolean(identity && isAdmin) && query.isLoading),
+    isError:
+      me.isError || (!me.isLoading && !me.isFetching && (!identity || !isAdmin)) || query.isError,
+  };
 }
 
 export function useRecentElectronicInvoiceTransmissions() {
-  return useQuery({
-    queryKey: transmissionsKey,
+  const { me, identity, isAdmin } = useElectronicInvoiceIdentity();
+  const query = useQuery({
+    queryKey: recentElectronicInvoiceTransmissionsQueryKey(identity),
     queryFn: electronicInvoicingApi.getRecentTransmissions,
+    enabled: Boolean(identity && isAdmin),
     staleTime: 30_000,
   });
+
+  return {
+    ...query,
+    data: identity && isAdmin ? query.data : undefined,
+    identity,
+    isAdmin,
+    isLoading: me.isLoading || me.isFetching || (Boolean(identity && isAdmin) && query.isLoading),
+    isError:
+      me.isError || (!me.isLoading && !me.isFetching && (!identity || !isAdmin)) || query.isError,
+  };
 }
 
 export function useUpsertElectronicInvoiceProfile() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: electronicInvoicingApi.upsertProfile,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: configurationKey }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: configurationKey }),
+        queryClient.invalidateQueries({
+          queryKey: ['electronic-invoicing', 'preparation-draft'],
+        }),
+      ]);
+    },
   });
 }
 

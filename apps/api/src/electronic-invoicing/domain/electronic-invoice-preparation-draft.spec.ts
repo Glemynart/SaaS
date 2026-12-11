@@ -90,6 +90,7 @@ function input(
       environment: 'PRODUCCION',
       declaredTaxResponsibilities: ['O-13'],
       activeNumberingRangeCount: 1,
+      fiscalTimeZone: 'America/Bogota',
     },
     customerMaster: {
       id: 'customer-a',
@@ -192,8 +193,16 @@ describe('electronic invoice preparation draft v2', () => {
     expect(draft.dates).toMatchObject({
       commercialIssuedAt: '2026-12-02T14:30:00.000Z',
       commercialDueDate: '2026-12-16',
+      preparationDate: '2026-12-03',
+      catalogEvaluationDate: '2026-12-03',
+      timeZone: 'America/Bogota',
+      timeZoneStatus: 'VALID',
+      timeZoneSource: {
+        kind: 'ISSUER_PROFILE_ENVIRONMENT',
+        profileId: 'profile-a',
+        environment: 'PRODUCCION',
+      },
       fiscalIssueInstant: null,
-      timeZone: null,
     });
   });
 
@@ -256,7 +265,6 @@ describe('electronic invoice preparation draft v2', () => {
         'PAYMENT_TERMS_MAPPING_NOT_VERIFIED',
         'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
         'FISCAL_ISSUE_INSTANT',
-        'FISCAL_TIME_ZONE',
         'NUMBERING_REVALIDATION',
       ]),
     );
@@ -266,6 +274,109 @@ describe('electronic invoice preparation draft v2', () => {
     expect(draft.pendingRequirements.map(({ code }) => code)).not.toContain(
       'BUYER_IDENTIFICATION_TYPE_MAPPING',
     );
+    expect(draft.pendingRequirements.map(({ code }) => code)).not.toContain(
+      'FISCAL_TIME_ZONE',
+    );
+  });
+
+  it('uses the explicit issuer-environment zone for catalog dates across the UTC adoption boundary', () => {
+    const preparedAt = new Date('2024-05-01T02:30:00.000Z');
+    const bogotaDraft = buildElectronicInvoicePreparationDraftV2(
+      input({ preparedAt }),
+    );
+
+    expect(bogotaDraft.dates).toMatchObject({
+      preparedAt: '2024-05-01T02:30:00.000Z',
+      preparationDate: '2024-04-30',
+      catalogEvaluationDate: '2024-04-30',
+      timeZone: 'America/Bogota',
+      timeZoneStatus: 'VALID',
+      timeZoneSource: {
+        kind: 'ISSUER_PROFILE_ENVIRONMENT',
+        profileId: 'profile-a',
+        environment: 'PRODUCCION',
+      },
+      fiscalIssueInstant: null,
+    });
+    expect(bogotaDraft.references.documentType).toMatchObject({
+      status: 'PENDING',
+      reason: 'OUTSIDE_CATALOG_VALIDITY',
+    });
+
+    const utcDraft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        preparedAt,
+        issuerProfile: {
+          ...input().issuerProfile!,
+          fiscalTimeZone: 'UTC',
+        },
+      }),
+    );
+    expect(utcDraft.dates.preparationDate).toBe('2024-05-01');
+    expect(utcDraft.references.documentType.status).toBe('RESOLVED');
+  });
+
+  it.each([
+    ['missing', null, 'MISSING'],
+    ['invalid', 'America/Unknown', 'INVALID'],
+  ] as const)(
+    'fails closed when the issuer fiscal time zone is %s',
+    (_label, fiscalTimeZone, timeZoneStatus) => {
+      const base = input();
+      const profile = base.issuerProfile!;
+      const draft = buildElectronicInvoicePreparationDraftV2({
+        ...base,
+        issuerProfile: { ...profile, fiscalTimeZone },
+      });
+
+      expect(draft.dates).toMatchObject({
+        timeZone: fiscalTimeZone,
+        timeZoneStatus,
+        preparationDate: null,
+        catalogEvaluationDate: null,
+        fiscalIssueInstant: null,
+        commercialIssuedAt: base.invoice.commercialIssuedAt,
+        commercialDueDate: base.invoice.commercialDueDate,
+      });
+      expect(draft.dates.timeZoneSource).toEqual({
+        kind: 'ISSUER_PROFILE_ENVIRONMENT',
+        profileId: 'profile-a',
+        environment: 'PRODUCCION',
+      });
+      expect(draft.references.documentType).toMatchObject({
+        status: 'PENDING',
+        reason: 'EVALUATION_DATE_UNAVAILABLE',
+      });
+      expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
+        'FISCAL_TIME_ZONE',
+      );
+      expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+      expect(draft.numbering.number).toBeNull();
+      expect(draft.sideEffects).toEqual({
+        databaseWrites: false,
+        ledgerEntriesCreated: false,
+        numberingConsumed: false,
+        transmissionsCreated: false,
+        providerCalls: false,
+      });
+    },
+  );
+
+  it('includes the time zone configuration and catalog evaluation date in the preparation hash', () => {
+    const base = input();
+    const bogota = buildElectronicInvoicePreparationDraftV2(base);
+    const utc = buildElectronicInvoicePreparationDraftV2(
+      input({
+        issuerProfile: {
+          ...base.issuerProfile!,
+          fiscalTimeZone: 'UTC',
+        },
+      }),
+    );
+
+    expect(bogota.context.sourceHash).not.toBe(utc.context.sourceHash);
+    expect(bogota.dates.catalogEvaluationDate).toBe('2026-12-03');
+    expect(utc.dates.catalogEvaluationDate).toBe('2026-12-03');
   });
 
   it('restores identity and payment-form blockers before the catalog adoption date', () => {
@@ -1077,12 +1188,20 @@ describe('electronic invoice preparation draft v2', () => {
 
     expect(draft.sourceIntegrity.status).toBe('REQUIRES_REVIEW');
     expect(draft.issuer.profile).toEqual({ status: 'NOT_CONFIGURED' });
+    expect(draft.dates).toMatchObject({
+      timeZone: null,
+      timeZoneStatus: 'MISSING',
+      preparationDate: null,
+      catalogEvaluationDate: null,
+      timeZoneSource: null,
+    });
     expect(draft.pendingRequirements.map(({ code }) => code)).toEqual(
       expect.arrayContaining([
         'ISSUER_IDENTITY_FIELDS_REVIEW',
         'ISSUER_MUNICIPALITY_REFERENCE',
         'ISSUER_TAX_RESPONSIBILITY_MAPPING',
         'ISSUER_PROFILE_NOT_CONFIGURED',
+        'FISCAL_TIME_ZONE',
         'SOURCE_DECIMAL_INVALID',
         'ISSUANCE_PRECONDITIONS',
       ]),
@@ -1099,7 +1218,7 @@ describe('electronic invoice preparation draft v2', () => {
     expect(second.context.sourceHash).toBe(first.context.sourceHash);
 
     const nextDay = buildElectronicInvoicePreparationDraftV2(
-      input({ preparedAt: new Date('2026-12-04T00:00:00.000Z') }),
+      input({ preparedAt: new Date('2026-12-04T05:00:00.000Z') }),
     );
     expect(nextDay.context.sourceHash).not.toBe(first.context.sourceHash);
   });

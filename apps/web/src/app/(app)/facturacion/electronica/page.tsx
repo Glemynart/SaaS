@@ -254,6 +254,7 @@ export default function ElectronicInvoiceConfigurationPage() {
   const deactivateRange = useDeactivateElectronicInvoiceRange();
   const [environment, setEnvironment] = useState<IssuerEnvironment>('HABILITACION');
   const [responsibilities, setResponsibilities] = useState('');
+  const [fiscalTimeZone, setFiscalTimeZone] = useState('');
   const [profileReason, setProfileReason] = useState('');
   const [rangeForm, setRangeForm] = useState<RangeForm>(EMPTY_RANGE);
   const [success, setSuccess] = useState('');
@@ -263,7 +264,8 @@ export default function ElectronicInvoiceConfigurationPage() {
 
   useEffect(() => {
     setResponsibilities(profile?.responsabilidadesTributarias.join(', ') ?? '');
-  }, [profile?.id, profile?.responsabilidadesTributarias]);
+    setFiscalTimeZone(profile?.zonaHorariaFiscal ?? '');
+  }, [profile?.id, profile?.responsabilidadesTributarias, profile?.zonaHorariaFiscal]);
 
   if (configuration.isLoading) {
     return (
@@ -288,6 +290,7 @@ export default function ElectronicInvoiceConfigurationPage() {
           .split(',')
           .map((item) => item.trim())
           .filter(Boolean),
+        zonaHorariaFiscal: fiscalTimeZone.trim() || null,
         motivo: profileReason,
       },
       {
@@ -471,6 +474,31 @@ export default function ElectronicInvoiceConfigurationPage() {
               onChange={(event) => setResponsibilities(event.target.value)}
               placeholder="Ejemplo: códigos separados por coma"
             />
+          </div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label htmlFor="fiscal-time-zone">Zona horaria fiscal (IANA)</Label>
+            <div className="flex flex-wrap gap-2">
+              <Input
+                id="fiscal-time-zone"
+                value={fiscalTimeZone}
+                onChange={(event) => setFiscalTimeZone(event.target.value)}
+                placeholder="America/Bogota"
+                maxLength={64}
+                aria-describedby="fiscal-time-zone-help"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setFiscalTimeZone('America/Bogota')}
+              >
+                Usar America/Bogota
+              </Button>
+            </div>
+            <p id="fiscal-time-zone-help" className="text-xs text-muted-foreground">
+              Se configura por empresa y ambiente. Para Colombia se sugiere America/Bogota; el
+              sistema no la infiere ni la guarda automáticamente. Esta selección no autoriza emisión
+              fiscal.
+            </p>
           </div>
           <div className="space-y-1.5 sm:col-span-2">
             <Label htmlFor="profile-reason">Motivo del cambio</Label>

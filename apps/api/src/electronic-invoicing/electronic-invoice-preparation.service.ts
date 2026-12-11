@@ -138,6 +138,7 @@ export class ElectronicInvoicePreparationService {
                 id: true,
                 ambiente: true,
                 responsabilidadesTributarias: true,
+                zonaHorariaFiscal: true,
                 rangos: {
                   where: { estado: EstadoRangoNumeracionElectronica.ACTIVO },
                   select: { id: true },
@@ -356,6 +357,7 @@ export class ElectronicInvoicePreparationService {
                 declaredTaxResponsibilities:
                   profile.responsabilidadesTributarias,
                 activeNumberingRangeCount: profile.rangos.length,
+                fiscalTimeZone: profile.zonaHorariaFiscal,
               }
             : null,
           customerMaster: customer

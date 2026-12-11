@@ -4,6 +4,7 @@ import {
   ArrayUnique,
   IsArray,
   IsEnum,
+  IsOptional,
   IsString,
   MaxLength,
   MinLength,
@@ -34,6 +35,12 @@ export class UpsertIssuerProfileDto {
   @MinLength(1, { each: true })
   @MaxLength(32, { each: true })
   responsabilidadesTributarias: string[];
+
+  @Transform(trimValue)
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  zonaHorariaFiscal?: string | null;
 
   @Transform(trimValue)
   @IsString()

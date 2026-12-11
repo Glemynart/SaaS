@@ -1,24 +1,19 @@
 import type { ElectronicInvoicePreparationDraftV2 } from '@saas/types';
 
-const resolvedCurrency = {
-  status: 'RESOLVED',
-  applicability: 'PREPARATION_DATE_ONLY',
-  reference: {
-    source: 'SYNTHETIC_CURATED_CATALOG',
-    catalogId: 'DIAN_FE_CURRENCY',
-    catalogVersion: 'synthetic-v1',
-    code: 'COP',
-    label: 'Peso colombiano',
-    validFrom: '2026-01-01',
-  },
+const pendingCurrency = {
+  status: 'PENDING',
+  catalogId: 'DIAN_FE_CURRENCY',
+  source: 'DIAN_FE_ANNEX',
+  catalogVersion: '1.9',
+  reason: 'EVALUATION_DATE_UNAVAILABLE',
 } as const;
 
 const pendingDocumentType = {
   status: 'PENDING',
   catalogId: 'DIAN_FE_IDENTIFICATION_TYPE',
-  source: 'SYNTHETIC_UNCURATED_MAPPING',
-  catalogVersion: null,
-  reason: 'ENTRY_NOT_CURATED',
+  source: 'DIAN_FE_TOOLBOX',
+  catalogVersion: '1.9',
+  reason: 'EVALUATION_DATE_UNAVAILABLE',
 } as const;
 
 export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePreparationDraftV2 {
@@ -85,9 +80,9 @@ export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePre
         resolution: {
           status: 'PENDING',
           catalogId: 'DIAN_FE_PERSON_TYPE',
-          source: 'SYNTHETIC_UNCURATED_MAPPING',
-          catalogVersion: null,
-          reason: 'SOURCE_VALUE_MISSING',
+          source: 'DIAN_FE_TOOLBOX',
+          catalogVersion: '1.9',
+          reason: 'EVALUATION_DATE_UNAVAILABLE',
         },
       },
     },
@@ -123,23 +118,23 @@ export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePre
           unitOfMeasure: {
             status: 'PENDING',
             catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
-            source: 'SYNTHETIC_UNCURATED_MAPPING',
+            source: 'DIAN_FE_TOOLBOX',
             catalogVersion: null,
-            reason: 'ENTRY_NOT_CURATED',
+            reason: 'EVALUATION_DATE_UNAVAILABLE',
           },
           productService: {
             status: 'PENDING',
             catalogId: 'DIAN_FE_PRODUCT_SERVICE',
-            source: 'SYNTHETIC_UNCURATED_MAPPING',
+            source: 'UNSPSC_OR_APPROVED_SOURCE',
             catalogVersion: null,
-            reason: 'ENTRY_NOT_CURATED',
+            reason: 'EVALUATION_DATE_UNAVAILABLE',
           },
           taxClassification: {
             status: 'PENDING',
             catalogId: 'DIAN_FE_TAX_CLASSIFICATION',
-            source: 'SYNTHETIC_UNCURATED_MAPPING',
-            catalogVersion: null,
-            reason: 'ENTRY_NOT_CURATED',
+            source: 'DIAN_FE_ANNEX',
+            catalogVersion: '1.9',
+            reason: 'EVALUATION_DATE_UNAVAILABLE',
           },
         },
       },
@@ -148,7 +143,7 @@ export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePre
       subtotal: { coefficient: '123456789', scale: 2 },
       taxes: null,
       total: { coefficient: '123456789', scale: 2 },
-      currency: resolvedCurrency,
+      currency: pendingCurrency,
       currencyScale: 2,
       amountsSource: 'BILLING_INVOICE_FROZEN_TOTALS',
     },
@@ -175,8 +170,12 @@ export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePre
       preparedAt: '2026-12-03T12:00:00.000Z',
       fiscalIssueInstant: null,
       timeZone: null,
+      preparationDate: null,
+      catalogEvaluationDate: null,
+      timeZoneStatus: 'MISSING',
+      timeZoneSource: null,
     },
-    references: { documentType: pendingDocumentType, currency: resolvedCurrency },
+    references: { documentType: pendingDocumentType, currency: pendingCurrency },
     numbering: {
       status: 'NOT_ALLOCATED',
       configuredActiveRangeCount: 0,
@@ -190,6 +189,12 @@ export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePre
         path: 'issuer.profile',
         source: 'SYNTHETIC_FIXTURE',
         reason: 'Synthetic unresolved state.',
+      },
+      {
+        code: 'FISCAL_TIME_ZONE',
+        path: 'issuer.profile.zonaHorariaFiscal',
+        source: 'SYNTHETIC_FIXTURE',
+        reason: 'A valid explicit fiscal time zone is unavailable.',
       },
     ],
     candidateSnapshotV2: {

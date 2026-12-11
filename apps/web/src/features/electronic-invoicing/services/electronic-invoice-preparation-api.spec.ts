@@ -10,6 +10,19 @@ import {
 describe('electronic invoice preparation API client', () => {
   afterEach(() => jest.restoreAllMocks());
 
+  it('accepts no catalog evaluation date only when the fiscal time zone is missing', () => {
+    const draft = electronicInvoicePreparationDraftFixture();
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(draft)).toBe(true);
+
+    const inconsistent = structuredClone(draft) as unknown as {
+      dates: { preparationDate: string | null; catalogEvaluationDate: string | null };
+    };
+    inconsistent.dates.preparationDate = '2026-12-03';
+    inconsistent.dates.catalogEvaluationDate = '2026-12-03';
+
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(inconsistent)).toBe(false);
+  });
+
   it('requests the encoded invoice and explicit environment without browser caching', async () => {
     const draft = electronicInvoicePreparationDraftFixture();
     const expectedDraft = {

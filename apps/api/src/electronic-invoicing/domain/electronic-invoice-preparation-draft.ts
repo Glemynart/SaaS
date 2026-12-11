@@ -22,6 +22,11 @@ import {
 } from './fiscal-catalog-registry-v2';
 import { isFiscalUnitCandidateSnapshot } from './fiscal-unit-candidates';
 import {
+  calendarDateAtTimeZone,
+  resolveFiscalTimeZoneStatus,
+  type FiscalTimeZoneStatus,
+} from './fiscal-time-zone';
+import {
   DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2,
   DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2,
 } from './dian-fe-toolbox-v1_9-2026_2';
@@ -100,6 +105,7 @@ export interface PreparationIssuerProfileSource {
   readonly environment: 'HABILITACION' | 'PRODUCCION';
   readonly declaredTaxResponsibilities: readonly string[];
   readonly activeNumberingRangeCount: number;
+  readonly fiscalTimeZone: string | null;
 }
 
 export interface PreparationCustomerMasterSource {
@@ -177,7 +183,21 @@ export function buildElectronicInvoicePreparationDraftV2(
   input: BuildElectronicInvoicePreparationDraftInput,
 ): ElectronicInvoicePreparationDraftV2 {
   const preparedAt = input.preparedAt.toISOString();
-  const preparationDate = preparedAt.slice(0, 10);
+  const timeZone = input.issuerProfile?.fiscalTimeZone ?? null;
+  const timeZoneStatus: FiscalTimeZoneStatus =
+    resolveFiscalTimeZoneStatus(timeZone);
+  const preparationDate =
+    timeZoneStatus === 'VALID' && timeZone
+      ? calendarDateAtTimeZone(input.preparedAt, timeZone)
+      : null;
+  const catalogEvaluationDate = preparationDate;
+  const timeZoneSource = input.issuerProfile
+    ? {
+        kind: 'ISSUER_PROFILE_ENVIRONMENT' as const,
+        profileId: input.issuerProfile.id,
+        environment: input.issuerProfile.environment,
+      }
+    : null;
   const documentType = resolveFiscalCatalogReference(
     'DIAN_FE_DOCUMENT_TYPE',
     '01',
@@ -427,12 +447,16 @@ export function buildElectronicInvoicePreparationDraftV2(
     'FUTURE_ISSUANCE_TRANSACTION',
     'The commercial issue timestamp and preparation timestamp do not define the future fiscal issue instant.',
   );
-  addPending(
-    'FISCAL_TIME_ZONE',
-    'dates.timeZone',
-    'TENANT_CONFIGURATION',
-    'No tenant fiscal IANA time zone is configured or approved.',
-  );
+  if (timeZoneStatus !== 'VALID' || preparationDate === null) {
+    addPending(
+      'FISCAL_TIME_ZONE',
+      'dates.timeZone',
+      'ISSUER_PROFILE_ENVIRONMENT_CONFIGURATION',
+      timeZoneStatus === 'INVALID'
+        ? 'The fiscal IANA time zone configured for this issuer environment is invalid.'
+        : 'No valid fiscal IANA time zone is configured for this issuer environment.',
+    );
+  }
   addPending(
     'NUMBERING_REVALIDATION',
     'numbering',
@@ -479,7 +503,12 @@ export function buildElectronicInvoicePreparationDraftV2(
     contractVersion: 'electronic-invoice-preparation-draft/v2',
     tenantId: input.tenantId,
     environment: input.environment,
-    preparedAsOfDate: preparationDate,
+    preparedAsOfDate: catalogEvaluationDate,
+    preparationDate,
+    catalogEvaluationDate,
+    timeZone,
+    timeZoneStatus,
+    timeZoneSource,
     invoice: input.invoice,
     tenant: input.tenant,
     issuerProfile: input.issuerProfile,
@@ -738,8 +767,12 @@ export function buildElectronicInvoicePreparationDraftV2(
       commercialIssuedAt: input.invoice.commercialIssuedAt,
       commercialDueDate: input.invoice.commercialDueDate,
       preparedAt,
+      preparationDate,
+      catalogEvaluationDate,
       fiscalIssueInstant: null,
-      timeZone: null,
+      timeZone,
+      timeZoneStatus,
+      timeZoneSource,
     },
     references: { documentType, currency },
     numbering: {
@@ -773,7 +806,7 @@ export function buildElectronicInvoicePreparationDraftV2(
 
 function resolvePaymentMeansCandidateEvidence(
   declaration: PreparationPaymentDeclarationSource | null,
-  asOfDate: string,
+  asOfDate: string | null,
 ): {
   readonly resolution: FiscalCatalogResolution | null;
   readonly reason: string;
@@ -841,7 +874,7 @@ function resolvePaymentMeansCandidateEvidence(
 
 function pendingResolution(
   catalogId: FiscalCatalogId,
-  asOfDate: string,
+  asOfDate: string | null,
 ): FiscalCatalogResolution {
   const catalog = FISCAL_CATALOGS_V2.find(
     (candidate) => candidate.id === catalogId,
@@ -870,7 +903,7 @@ function pendingResolution(
 function resolveFiscalUnitCandidateSnapshot(
   candidate: FiscalCatalogCandidateV2 | null,
   persistedSnapshot: unknown,
-  asOfDate: string,
+  asOfDate: string | null,
 ): FiscalCatalogResolution {
   if (!candidate) {
     if (persistedSnapshot === null) {
@@ -911,6 +944,12 @@ function resolveFiscalUnitCandidateSnapshot(
     asOfDate,
   );
   if (
+    resolution.status === 'PENDING' &&
+    resolution.reason === 'EVALUATION_DATE_UNAVAILABLE'
+  ) {
+    return { ...resolution, candidate };
+  }
+  if (
     resolution.status === 'RESOLVED' &&
     !resolvedUnitReferenceMatchesCandidate(resolution, candidate)
   ) {
@@ -947,7 +986,7 @@ function resolvedUnitReferenceMatchesCandidate(
 
 function resolveInternalIdentificationTypeCandidate(
   internalType: string | null,
-  asOfDate: string,
+  asOfDate: string | null,
 ): FiscalCatalogResolution {
   if (!internalType) {
     return pendingResolution('DIAN_FE_IDENTIFICATION_TYPE', asOfDate);
@@ -973,7 +1012,7 @@ function resolveInternalIdentificationTypeCandidate(
 
 function resolveInternalPersonTypeCandidate(
   internalType: string | null,
-  asOfDate: string,
+  asOfDate: string | null,
 ): FiscalCatalogResolution {
   if (!internalType) {
     return pendingResolution('DIAN_FE_PERSON_TYPE', asOfDate);

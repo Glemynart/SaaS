@@ -130,7 +130,7 @@ export const FISCAL_CATALOGS_V2: readonly CatalogDescriptor[] = [
 export function resolveFiscalCatalogReference(
   catalogId: FiscalCatalogId,
   code: string,
-  asOfDate: string,
+  asOfDate: string | null,
 ): FiscalCatalogResolution {
   const catalog = FISCAL_CATALOGS_V2.find(
     (candidate) => candidate.id === catalogId,
@@ -142,6 +142,16 @@ export function resolveFiscalCatalogReference(
       source: 'UNVERIFIED_SOURCE',
       catalogVersion: null,
       reason: 'ENTRY_NOT_CURATED',
+    };
+  }
+
+  if (asOfDate === null) {
+    return {
+      status: 'PENDING',
+      catalogId,
+      source: catalog.source,
+      catalogVersion: catalog.version,
+      reason: 'EVALUATION_DATE_UNAVAILABLE',
     };
   }
 

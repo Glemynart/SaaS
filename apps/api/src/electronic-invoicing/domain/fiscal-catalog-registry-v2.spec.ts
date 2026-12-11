@@ -54,6 +54,18 @@ describe('fiscal catalog registry v2', () => {
     });
   });
 
+  it('keeps catalog validity unevaluated when no fiscal calendar date exists', () => {
+    expect(
+      resolveFiscalCatalogReference('DIAN_FE_DOCUMENT_TYPE', '01', null),
+    ).toEqual({
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_DOCUMENT_TYPE',
+      source: 'DIAN_FE_ANNEX',
+      catalogVersion: '1.9',
+      reason: 'EVALUATION_DATE_UNAVAILABLE',
+    });
+  });
+
   it.each([
     [
       'DIAN_FE_IDENTIFICATION_TYPE',

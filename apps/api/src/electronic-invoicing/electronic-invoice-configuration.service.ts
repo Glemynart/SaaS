@@ -23,6 +23,7 @@ import {
   getNumberingRangeStatus,
   parseDateOnly,
 } from './domain/numbering';
+import { isValidFiscalTimeZone } from './domain/fiscal-time-zone';
 
 interface AllocatedElectronicInvoiceNumber {
   prefijo: string;
@@ -102,10 +103,35 @@ export class ElectronicInvoiceConfigurationService {
           tenantId_ambiente: { tenantId, ambiente: dto.ambiente },
         },
       });
-      const changed =
+      const requestedTimeZone = dto.zonaHorariaFiscal;
+      const fiscalTimeZone =
+        requestedTimeZone === undefined
+          ? (existing?.zonaHorariaFiscal ?? null)
+          : requestedTimeZone?.trim() || null;
+      if (
+        requestedTimeZone !== undefined &&
+        fiscalTimeZone !== null &&
+        !isValidFiscalTimeZone(fiscalTimeZone)
+      ) {
+        throw new BadRequestException(
+          'La zona horaria fiscal debe ser un identificador IANA válido, por ejemplo America/Bogota.',
+        );
+      }
+
+      const changedFields: string[] = [];
+      if (
         !existing ||
         JSON.stringify(existing.responsabilidadesTributarias) !==
-          JSON.stringify(responsibilities);
+          JSON.stringify(responsibilities)
+      ) {
+        changedFields.push('responsabilidadesTributarias');
+      }
+      if (
+        requestedTimeZone !== undefined &&
+        (!existing || existing.zonaHorariaFiscal !== fiscalTimeZone)
+      ) {
+        changedFields.push('zonaHorariaFiscal');
+      }
 
       const profile = await prisma.perfilEmisorElectronico.upsert({
         where: {
@@ -115,11 +141,15 @@ export class ElectronicInvoiceConfigurationService {
           tenantId,
           ambiente: dto.ambiente,
           responsabilidadesTributarias: responsibilities,
+          zonaHorariaFiscal: fiscalTimeZone,
         },
-        update: { responsabilidadesTributarias: responsibilities },
+        update: {
+          responsabilidadesTributarias: responsibilities,
+          zonaHorariaFiscal: fiscalTimeZone,
+        },
       });
 
-      if (changed) {
+      if (changedFields.length > 0) {
         await this.audit.log(
           {
             tenantId,
@@ -131,7 +161,7 @@ export class ElectronicInvoiceConfigurationService {
             entityId: profile.id,
             metadata: {
               ambiente: profile.ambiente,
-              fields: ['responsabilidadesTributarias'],
+              fields: changedFields,
               reason: dto.motivo,
             },
           },
