@@ -15,6 +15,7 @@ import type { ElectronicInvoicePreflightResult } from '../electronic-invoice-pre
 import type { FiscalDecimalV2 } from './electronic-invoice-snapshot-v2';
 import {
   FISCAL_CATALOGS_V2,
+  findFiscalCatalogCandidates,
   resolveFiscalCatalogReference,
   type FiscalCatalogId,
   type FiscalCatalogResolution,
@@ -249,6 +250,19 @@ export function buildElectronicInvoicePreparationDraftV2(
     });
   };
 
+  const unitOfMeasureResolutions = input.invoice.lines.map((line) => {
+    const candidate = isFiscalUnitCandidateSnapshot(
+      line.fiscalUnitCandidateSnapshot,
+    )
+      ? line.fiscalUnitCandidateSnapshot
+      : null;
+    return resolveFiscalUnitCandidateSnapshot(
+      candidate,
+      line.fiscalUnitCandidateSnapshot,
+      preparationDate,
+    );
+  });
+
   for (const issue of input.sourceIntegrityIssues) {
     addPending(
       'ISSUANCE_PRECONDITIONS',
@@ -352,13 +366,16 @@ export function buildElectronicInvoicePreparationDraftV2(
   }
 
   for (const [index] of input.invoice.lines.entries()) {
-    addPending(
-      'UNIT_OF_MEASURE_REFERENCE',
-      'lines[' + index + '].unitOfMeasure',
-      'BILLING_INVOICE_ITEM',
-      'InvoiceItem does not freeze a fiscal unit code.',
-      'DIAN_FE_UNIT_OF_MEASURE',
-    );
+    const unitResolution = unitOfMeasureResolutions[index];
+    if (unitResolution.status !== 'RESOLVED') {
+      addPending(
+        'UNIT_OF_MEASURE_REFERENCE',
+        'lines[' + index + '].unitOfMeasure',
+        'BILLING_INVOICE_ITEM',
+        `The explicit frozen DIAN unit is not resolved for this preparation (${unitResolution.reason}). Product master values are not substituted.`,
+        'DIAN_FE_UNIT_OF_MEASURE',
+      );
+    }
     addPending(
       'PRODUCT_SERVICE_REFERENCE',
       'lines[' + index + '].productService',
@@ -512,7 +529,7 @@ export function buildElectronicInvoicePreparationDraftV2(
 
   const activeRangeCount = input.issuerProfile?.activeNumberingRangeCount ?? 0;
   const buyerDocumentTypeResolution = buyerDocumentType;
-  const lineDrafts = input.invoice.lines.map((line) => {
+  const lineDrafts = input.invoice.lines.map((line, index) => {
     const fiscalUnitCandidate = isFiscalUnitCandidateSnapshot(
       line.fiscalUnitCandidateSnapshot,
     )
@@ -551,11 +568,7 @@ export function buildElectronicInvoicePreparationDraftV2(
         taxRateIsClassification: false as const,
       },
       references: {
-        unitOfMeasure: resolveFiscalUnitCandidateSnapshot(
-          fiscalUnitCandidate,
-          line.fiscalUnitCandidateSnapshot,
-          preparationDate,
-        ),
+        unitOfMeasure: unitOfMeasureResolutions[index],
         productService: pendingResolution(
           'DIAN_FE_PRODUCT_SERVICE',
           preparationDate,
@@ -799,6 +812,14 @@ function resolvePaymentMeansCandidateEvidence(
   }
 
   const ambiguous = declaration.paymentMeans === 'ELECTRONIC_TRANSFER';
+  const candidateCodes = ambiguous
+    ? new Set(['47', '45', '46', '30', '31'])
+    : new Set(['ZZZ']);
+  const candidates = findFiscalCatalogCandidates(
+    catalogId,
+    (entry) => candidateCodes.has(entry.code),
+    { includeCatalogsWithVerifiedValidity: true },
+  );
   const resolution: FiscalCatalogResolution = {
     status: 'PENDING',
     catalogId,
@@ -808,6 +829,7 @@ function resolvePaymentMeansCandidateEvidence(
     reason: ambiguous
       ? 'SOURCE_CODE_AMBIGUOUS'
       : 'INTERNAL_MAPPING_NOT_CURATED',
+    ...(candidates.length > 0 ? { candidates } : {}),
   };
   return {
     resolution,
@@ -851,25 +873,76 @@ function resolveFiscalUnitCandidateSnapshot(
   asOfDate: string,
 ): FiscalCatalogResolution {
   if (!candidate) {
-    const result = pendingResolution('DIAN_FE_UNIT_OF_MEASURE', asOfDate);
-    if (persistedSnapshot === null) return result;
+    if (persistedSnapshot === null) {
+      return pendingResolution('DIAN_FE_UNIT_OF_MEASURE', asOfDate);
+    }
+    const snapshotCode =
+      typeof persistedSnapshot === 'object' &&
+      persistedSnapshot !== null &&
+      !Array.isArray(persistedSnapshot) &&
+      typeof (persistedSnapshot as Record<string, unknown>).code === 'string'
+        ? (persistedSnapshot as Record<string, string>).code
+        : null;
+    if (snapshotCode) {
+      const sourceResolution = resolveFiscalCatalogReference(
+        'DIAN_FE_UNIT_OF_MEASURE',
+        snapshotCode,
+        asOfDate,
+      );
+      if (
+        sourceResolution.status === 'PENDING' &&
+        sourceResolution.reason === 'SOURCE_CODE_AMBIGUOUS'
+      ) {
+        return sourceResolution;
+      }
+    }
     return {
       status: 'PENDING',
       catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
       source: 'DIAN_FE_TOOLBOX',
       catalogVersion: null,
-      reason: 'ENTRY_NOT_CURATED',
+      reason: 'SOURCE_VALUE_MISSING',
     };
   }
 
-  return {
-    status: 'PENDING',
-    catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
-    source: candidate.source,
-    catalogVersion: null,
-    reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
-    candidate,
-  };
+  const resolution = resolveFiscalCatalogReference(
+    'DIAN_FE_UNIT_OF_MEASURE',
+    candidate.code,
+    asOfDate,
+  );
+  if (
+    resolution.status === 'RESOLVED' &&
+    !resolvedUnitReferenceMatchesCandidate(resolution, candidate)
+  ) {
+    return {
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
+      source: candidate.source,
+      catalogVersion: resolution.reference.catalogVersion,
+      reason: 'SOURCE_VALUE_MISSING',
+    };
+  }
+  return resolution;
+}
+
+function resolvedUnitReferenceMatchesCandidate(
+  resolution: Extract<FiscalCatalogResolution, { status: 'RESOLVED' }>,
+  candidate: FiscalCatalogCandidateV2,
+): boolean {
+  const evidence = resolution.reference.sourceEvidence;
+  return (
+    resolution.reference.source === candidate.source &&
+    resolution.reference.catalogId === candidate.catalogId &&
+    resolution.reference.code === candidate.code &&
+    resolution.reference.label === candidate.label &&
+    evidence?.provenance === candidate.provenance &&
+    evidence.archiveSha256 === candidate.sourceArchiveSha256 &&
+    evidence.sourceReleaseLabel === candidate.sourceReleaseLabel &&
+    evidence.sourceWorkbookPath === candidate.sourceWorkbookPath &&
+    evidence.sourceWorkbookSha256 === candidate.sourceWorkbookSha256 &&
+    evidence.worksheet === candidate.worksheet &&
+    evidence.sourceCell === candidate.sourceCell
+  );
 }
 
 function resolveInternalIdentificationTypeCandidate(

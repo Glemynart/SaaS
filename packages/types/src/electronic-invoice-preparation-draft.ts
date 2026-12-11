@@ -51,16 +51,11 @@ export interface FiscalCatalogReferenceV2 {
   };
 }
 
-/**
- * A source-backed catalog value that is not safe to use in an issued snapshot
- * until its individual catalog version and effective date are verified.
- */
-export interface FiscalCatalogCandidateV2 {
-  readonly status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN';
+/** A source-backed value offered for review, not by itself an internal mapping decision. */
+interface FiscalCatalogCandidateBaseV2 {
   readonly provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED';
   readonly catalogId: FiscalCatalogIdV2;
   readonly source: 'DIAN_FE_TOOLBOX';
-  readonly catalogVersion: null;
   readonly sourceReleaseLabel: string;
   readonly sourceArchiveSha256: string;
   readonly sourceWorkbookPath: string;
@@ -72,7 +67,25 @@ export interface FiscalCatalogCandidateV2 {
   readonly label: string;
   readonly sourceCode?: string;
   readonly note?: string;
+  readonly authorityReference?: string;
 }
+
+/**
+ * A source-backed catalog row for which the individual table's version and
+ * effective date are not established. It cannot resolve an issued snapshot.
+ */
+export type FiscalCatalogCandidateV2 =
+  | (FiscalCatalogCandidateBaseV2 & {
+      readonly status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN';
+      readonly catalogVersion: null;
+      readonly validFrom: null;
+    })
+  /** A dated source row offered only because the internal declaration is ambiguous. */
+  | (FiscalCatalogCandidateBaseV2 & {
+      readonly status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_WITH_CATALOG_VALIDITY';
+      readonly catalogVersion: string;
+      readonly validFrom: string;
+    });
 
 export type FiscalCatalogResolutionV2 =
   | {

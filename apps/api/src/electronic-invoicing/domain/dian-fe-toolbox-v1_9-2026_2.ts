@@ -9034,6 +9034,7 @@ export const DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2 = {
     "controlChangeEvidence": "El control de cambios inspeccionado no establece versión individual ni vigencia efectiva para esta tabla. Los códigos duplicados de origen se conservaron por separado.",
     "controlChangeRow": 16,
     "controlChangeLabel": "13.3.6 Unidades de Cantidad @unitCode",
+    "authorityReference": "Anexo Técnico FEV 1.9 §13.2.8.6 (cbc:InvoicedQuantity/@unitCode; tabla 13.3.6); §18.3 (las tablas de la Caja pueden modificarse y sus cambios se documentan en 1.1 Control de Cambios). La fila 16 identifica la tabla, pero no acredita una versión individual ni una fecha efectiva.",
     "entries": [
       {
         "code": "4",

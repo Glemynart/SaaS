@@ -134,6 +134,7 @@ describe('electronic invoice preparation API client', () => {
       catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
       source: 'DIAN_FE_TOOLBOX',
       catalogVersion: null,
+      validFrom: null,
       sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
       sourceArchiveSha256: '868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5',
       sourceWorkbookPath: 'Anexo técnico/Tablas referenciadas/13.3.6 UnitCode.xlsx',
@@ -251,6 +252,44 @@ describe('electronic invoice preparation API client', () => {
       ...draft,
       payment: candidateDraft.payment,
     };
+    const versionedTransferCandidate = {
+      ...formCandidate,
+      status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_WITH_CATALOG_VALIDITY',
+      catalogId: 'DIAN_FE_PAYMENT_MEANS',
+      catalogVersion: '1.9',
+      validFrom: '2024-05-01',
+      sourceWorkbookPath: 'Anexo técnico/Tablas referenciadas/13.3.4.2 PaymentMeansCode.xlsx',
+      sourceWorkbookSha256: 'c085486ff9b939d97e72276a4323126f8c462f74f6f7b3aca1ea3fc1b9f291e1',
+      sourceCell: 'D4',
+      code: '47',
+      label: 'Transferencia Débito Bancaria',
+      authorityReference: 'Anexo Técnico FEV 1.9 §13.2.8.4.2',
+    };
+    const secondVersionedTransferCandidate = {
+      ...versionedTransferCandidate,
+      code: '45',
+      label: 'Transferencia Crédito Bancario',
+      sourceCell: 'D22',
+    };
+    const unresolvedTransferCandidateDraft = {
+      ...draft,
+      payment: {
+        ...candidateDraft.payment,
+        means: {
+          ...candidateDraft.payment.means,
+          status: 'UNRESOLVED',
+          catalogVersion: '1.9',
+          catalogResolution: {
+            status: 'PENDING',
+            catalogId: 'DIAN_FE_PAYMENT_MEANS',
+            source: 'DIAN_FE_TOOLBOX',
+            catalogVersion: '1.9',
+            reason: 'SOURCE_CODE_AMBIGUOUS',
+            candidates: [versionedTransferCandidate, secondVersionedTransferCandidate],
+          },
+        },
+      },
+    };
     expect(
       electronicInvoicePreparationApiContract.isPreparationDraft({
         ...draft,
@@ -275,6 +314,9 @@ describe('electronic invoice preparation API client', () => {
     expect(electronicInvoicePreparationApiContract.isPreparationDraft(paymentCandidateDraft)).toBe(
       true,
     );
+    expect(
+      electronicInvoicePreparationApiContract.isPreparationDraft(unresolvedTransferCandidateDraft),
+    ).toBe(true);
     expect(electronicInvoicePreparationApiContract.isPreparationDraft(candidateDraft)).toBe(true);
 
     const invalidCandidateDraft = {

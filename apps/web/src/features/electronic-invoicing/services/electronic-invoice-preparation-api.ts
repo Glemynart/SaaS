@@ -147,13 +147,11 @@ function isCatalogResolution(value: unknown): value is FiscalCatalogResolutionV2
 }
 
 export function isFiscalCatalogCandidate(value: unknown): value is FiscalCatalogCandidateV2 {
-  return (
-    isRecord(value) &&
-    value.status === 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN' &&
+  if (!isRecord(value)) return false;
+  const sourceFieldsAreValid =
     value.provenance === 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED' &&
     isFiscalCatalogId(value.catalogId) &&
     value.source === 'DIAN_FE_TOOLBOX' &&
-    value.catalogVersion === null &&
     isNonEmptyString(value.sourceReleaseLabel) &&
     typeof value.sourceArchiveSha256 === 'string' &&
     /^[a-f0-9]{64}$/.test(value.sourceArchiveSha256) &&
@@ -166,7 +164,17 @@ export function isFiscalCatalogCandidate(value: unknown): value is FiscalCatalog
     isNonEmptyString(value.code) &&
     isNonEmptyString(value.label) &&
     (value.sourceCode === undefined || isString(value.sourceCode)) &&
-    (value.note === undefined || isString(value.note))
+    (value.note === undefined || isString(value.note)) &&
+    (value.authorityReference === undefined || isNonEmptyString(value.authorityReference));
+  if (!sourceFieldsAreValid) return false;
+
+  return (
+    (value.status === 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN' &&
+      value.catalogVersion === null &&
+      value.validFrom === null) ||
+    (value.status === 'SOURCE_ARCHIVE_VALUE_VERIFIED_WITH_CATALOG_VALIDITY' &&
+      isNonEmptyString(value.catalogVersion) &&
+      isIsoDate(value.validFrom))
   );
 }
 

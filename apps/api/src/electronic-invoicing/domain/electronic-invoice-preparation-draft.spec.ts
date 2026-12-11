@@ -363,6 +363,71 @@ describe('electronic invoice preparation draft v2', () => {
     expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
   });
 
+  it('does not infer a fiscal unit from mutable product text or accept an altered frozen source row', () => {
+    const base = input();
+    const withoutFiscalSelection = buildElectronicInvoicePreparationDraftV2(
+      input({
+        invoice: {
+          ...base.invoice,
+          lines: [
+            {
+              ...base.invoice.lines[0],
+              description: 'Hora de consultoría',
+              commercialUnitSnapshot: 'Hora',
+              commercialUnitSource: 'PRODUCT_DEFAULT',
+              fiscalUnitCandidateSnapshot: null,
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(
+      withoutFiscalSelection.lines[0].references.unitOfMeasure,
+    ).toMatchObject({
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_UNIT_OF_MEASURE',
+      reason: 'SOURCE_VALUE_MISSING',
+    });
+    expect(
+      withoutFiscalSelection.lines[0].unitSnapshots.fiscal.code,
+    ).toBeNull();
+    expect(
+      withoutFiscalSelection.pendingRequirements.filter(
+        ({ code }) => code === 'UNIT_OF_MEASURE_REFERENCE',
+      ),
+    ).toHaveLength(1);
+
+    const selection = resolveFiscalUnitCandidate('HUR');
+    expect(selection.status).toBe('UNIQUE');
+    if (selection.status !== 'UNIQUE') return;
+    const alteredSelection = {
+      ...selection.candidate,
+      controlChangeEvidence: 'tampered evidence',
+    };
+    const alteredDraft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        invoice: {
+          ...base.invoice,
+          lines: [
+            {
+              ...base.invoice.lines[0],
+              fiscalUnitCandidateSnapshot: alteredSelection,
+              fiscalUnitSelectionSource: 'INVOICE_LINE_OVERRIDE',
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(alteredDraft.lines[0].references.unitOfMeasure).toMatchObject({
+      status: 'PENDING',
+      reason: 'SOURCE_VALUE_MISSING',
+    });
+    expect(alteredDraft.lines[0].unitSnapshots.fiscal.code).toBeNull();
+    expect(alteredDraft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+  });
+
   it.each([
     ['CC', '13', 'Cédula de ciudadanía'],
     ['CE', '22', 'Cédula de extranjería **'],
@@ -716,6 +781,29 @@ describe('electronic invoice preparation draft v2', () => {
       sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
     });
     expect(means.reason).toContain('47, 45, 46, 30 y 31');
+    expect(means.catalogResolution).toMatchObject({
+      status: 'PENDING',
+      reason: 'SOURCE_CODE_AMBIGUOUS',
+      candidates: [
+        {
+          code: '47',
+          label: 'Transferencia Débito Bancaria',
+          sourceCell: 'D4',
+        },
+        {
+          code: '45',
+          label: 'Transferencia Crédito Bancario',
+          sourceCell: 'D22',
+        },
+        {
+          code: '46',
+          label: 'Transferencia Débito Interbancario',
+          sourceCell: 'D23',
+        },
+        { code: '30', label: 'Transferencia Crédito', sourceCell: 'B34' },
+        { code: '31', label: 'Transferencia Débito', sourceCell: 'B35' },
+      ],
+    });
     expect(means.status).toBe('UNRESOLVED');
     expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
       'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
@@ -875,6 +963,47 @@ describe('electronic invoice preparation draft v2', () => {
     expect(draft.pendingRequirements.map(({ code }) => code)).toContain(
       'PAYMENT_MEANS_CODE_MAPPING_NOT_VERIFIED',
     );
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+  });
+
+  it('preserves the DIAN ZZZ source row without mapping the internal OTHER category', () => {
+    const draft = buildElectronicInvoicePreparationDraftV2(
+      input({
+        paymentDeclaration: {
+          id: 'other-payment-declaration',
+          revision: 1,
+          paymentForm: 'CONTADO',
+          paymentDueDate: null,
+          paymentMeans: 'OTHER',
+          otherPaymentMeansDescription: 'Otro medio sintético',
+          source: 'ADMIN_ATTESTATION_OF_SALE_TERMS',
+          captureStage: 'AFTER_BILLING_ISSUE',
+          legalReference: 'DIAN_RESOLUTION_227_2025_1.5.1.2.2.1',
+          technicalReferenceVersion: 'FEV_1.9',
+          attestedTerms: true,
+          actorType: 'HUMAN',
+          createdAt: new Date('2026-12-03T14:00:00.000Z'),
+        },
+      }),
+    );
+
+    expect(draft.payment.means).toMatchObject({
+      status: 'UNRESOLVED',
+      catalogResolution: {
+        status: 'PENDING',
+        reason: 'INTERNAL_MAPPING_NOT_CURATED',
+        candidates: [
+          {
+            status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_WITH_CATALOG_VALIDITY',
+            catalogVersion: '1.9',
+            validFrom: '2024-05-01',
+            code: 'ZZZ',
+            label: 'Otro*',
+            sourceCell: 'B15',
+          },
+        ],
+      },
+    });
     expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
   });
 

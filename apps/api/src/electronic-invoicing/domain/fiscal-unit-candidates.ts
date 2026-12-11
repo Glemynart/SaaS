@@ -124,24 +124,19 @@ export function isFiscalUnitCandidateSnapshot(
     typeof candidate.code === 'string'
       ? resolveFiscalUnitCandidate(candidate.code)
       : { status: 'NOT_FOUND' as const };
+  if (resolution.status !== 'UNIQUE') return false;
+
+  const expected = toCandidate(resolution.candidate) as unknown as Record<
+    string,
+    unknown
+  >;
+  const expectedKeys = Object.keys(expected).sort();
+  const actualKeys = Object.keys(candidate).sort();
   return (
-    resolution.status === 'UNIQUE' &&
-    candidate.status ===
-      'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN' &&
-    candidate.provenance === 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED' &&
-    candidate.source === 'DIAN_FE_TOOLBOX' &&
-    candidate.catalogId === 'DIAN_FE_UNIT_OF_MEASURE' &&
-    candidate.catalogVersion === null &&
-    candidate.validFrom === null &&
-    candidate.sourceArchiveSha256 ===
-      DIAN_FE_UNIT_CATALOG_SOURCE_V1_9_2026_2.archiveSha256 &&
-    candidate.sourceWorkbookSha256 ===
-      DIAN_FE_UNIT_CATALOG_SOURCE_V1_9_2026_2.sourceWorkbookSha256 &&
-    candidate.label === resolution.candidate.label &&
-    candidate.sourceCell === resolution.candidate.sourceCell &&
-    candidate.sourceReleaseLabel ===
-      DIAN_FE_UNIT_CATALOG_SOURCE_V1_9_2026_2.packageLabel &&
-    typeof candidate.verifiedAt === 'string' &&
-    /^\d{4}-\d{2}-\d{2}$/.test(candidate.verifiedAt)
+    expectedKeys.length === actualKeys.length &&
+    expectedKeys.every(
+      (key, index) =>
+        key === actualKeys[index] && candidate[key] === expected[key],
+    )
   );
 }
