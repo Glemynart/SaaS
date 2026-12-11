@@ -541,7 +541,10 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       status: string;
       finalIssuanceAuthorization: string;
       payment: {
-        means: { status: string; declaration: { value: string; technicalCode: null } | null };
+        means: {
+          status: string;
+          declaration: { value: string } | null;
+        };
       };
       numbering: { number: null; consecutiveReserved: false };
       sideEffects: Record<string, false>;
@@ -552,7 +555,7 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       payment: {
         means: {
           status: 'UNRESOLVED',
-          declaration: { value: 'ELECTRONIC_TRANSFER', technicalCode: null },
+          declaration: { value: 'ELECTRONIC_TRANSFER' },
         },
       },
       numbering: { number: null, consecutiveReserved: false },
@@ -564,6 +567,7 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
         providerCalls: false,
       },
     });
+    expect(updatedDraft.payment.means.declaration).not.toHaveProperty('technicalCode');
 
     const crossTenantResponse = await page.evaluate(async (invoiceId) => {
       const response = await fetch(
