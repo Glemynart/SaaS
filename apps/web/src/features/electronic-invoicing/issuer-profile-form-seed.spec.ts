@@ -70,6 +70,36 @@ describe('createIssuerProfileFormSeed', () => {
     });
 
     expect(changed?.key).not.toBe(loaded?.key);
-    expect(shouldApplyIssuerProfileFormSeed(loaded?.key ?? null, changed)).toBe(true);
+    expect(shouldApplyIssuerProfileFormSeed(loaded?.key ?? null, changed?.key ?? null)).toBe(true);
   });
+
+  it.each([
+    ['tenant', { tenantId: 'tenant-b', userId: 'admin-a' }],
+    ['user', { tenantId: 'tenant-a', userId: 'admin-b' }],
+  ])(
+    'creates an applicable empty form seed when the authenticated %s changes',
+    (_identityPart, nextIdentityValue) => {
+      const previousIdentity = createIssuerProfileFormSeed({
+        configurationReady: true,
+        identity,
+        environment: 'PRODUCCION',
+        profile,
+      });
+      const nextIdentity = createIssuerProfileFormSeed({
+        configurationReady: true,
+        identity: nextIdentityValue,
+        environment: 'PRODUCCION',
+        profile: undefined,
+      });
+
+      expect(nextIdentity?.key).not.toBe(previousIdentity?.key);
+      expect(nextIdentity).toMatchObject({
+        responsabilidadesTributarias: '',
+        zonaHorariaFiscal: '',
+      });
+      expect(
+        shouldApplyIssuerProfileFormSeed(previousIdentity?.key ?? null, nextIdentity?.key ?? null),
+      ).toBe(true);
+    },
+  );
 });
