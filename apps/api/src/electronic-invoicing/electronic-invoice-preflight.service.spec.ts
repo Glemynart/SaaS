@@ -30,12 +30,27 @@ function makeInvoice(overrides: Record<string, unknown> = {}) {
     terceroNumeroDocumentoSnapshot: '900000001',
     items: [
       {
+        id: 'line-a',
         subtotal: new Prisma.Decimal('100.00'),
         porcentajeImpuesto: new Prisma.Decimal('19.00'),
         valorImpuesto: new Prisma.Decimal('19.00'),
       },
     ],
     ...overrides,
+  };
+}
+
+function makePreparationDraftLine(
+  sourceBillingLineId = 'line-a',
+  sourceHash = 'a'.repeat(64),
+) {
+  return {
+    id: `fiscal-${sourceBillingLineId}`,
+    productoSnapshot: {
+      source: 'BILLING_FROZEN_LINE',
+      sourceBillingLineId,
+      sourceHash,
+    },
   };
 }
 
@@ -175,6 +190,177 @@ describe('ElectronicInvoicePreflightService', () => {
     expect(result.commercial.status).toBe('BLOCKED');
     expect(result.commercial.blockers).toContain(blocker);
     expect(result.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+  });
+
+  it.each([
+    ['unexpected source line', [makePreparationDraftLine('other-line')]],
+    [
+      'outdated line source hash',
+      [makePreparationDraftLine('line-a', 'b'.repeat(64))],
+    ],
+    [
+      'missing source snapshot',
+      [{ id: 'fiscal-line-a', productoSnapshot: null }],
+    ],
+    [
+      'duplicate source line',
+      [makePreparationDraftLine(), makePreparationDraftLine()],
+    ],
+  ])(
+    'keeps a marked draft blocked with an invalid %s identity',
+    async (_name, lines) => {
+      const f = fixture();
+      f.facturaElectronica.findMany.mockResolvedValue([
+        {
+          tenantId: 'tenant-a',
+          billingInvoiceId: 'invoice-a',
+          estado: EstadoFacturaElectronica.BORRADOR,
+          ambientePreparacion: 'PRODUCCION',
+          versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+          hashOrigenPreparacion: 'a'.repeat(64),
+          hashContextoPreparacion: 'b'.repeat(64),
+          lineasBorradorEsperadas: 1,
+          lineas: lines,
+          transmisiones: [],
+        } as never,
+      ]);
+
+      const result = await f.service.evaluateBillingInvoice('invoice-a', {
+        environment: 'PRODUCCION',
+        billingSnapshotHash: 'a'.repeat(64),
+        preparationHash: 'b'.repeat(64),
+      });
+
+      expect(result.fiscal.conflicts).toContain(
+        'FISCAL_DOCUMENT_HISTORY_REQUIRES_REVIEW',
+      );
+    },
+  );
+
+  it('does not treat a legacy untagged BORRADOR as the new editable preparation draft', async () => {
+    const f = fixture();
+    f.facturaElectronica.findMany.mockResolvedValue([
+      {
+        tenantId: 'tenant-a',
+        billingInvoiceId: 'invoice-a',
+        estado: EstadoFacturaElectronica.BORRADOR,
+        ambientePreparacion: null,
+        versionBorradorPreparacion: null,
+        hashOrigenPreparacion: null,
+        hashContextoPreparacion: null,
+        lineas: [makePreparationDraftLine()],
+        transmisiones: [],
+      } as never,
+    ]);
+
+    const result = await f.service.evaluateBillingInvoice('invoice-a');
+
+    expect(result.fiscal).toEqual({
+      status: 'REQUIRES_REVIEW',
+      conflicts: ['FISCAL_DOCUMENT_HISTORY_REQUIRES_REVIEW'],
+    });
+  });
+
+  it.each([
+    ['HABILITACION', 'PRODUCCION'],
+    ['PRODUCCION', 'HABILITACION'],
+  ])(
+    'ignores a complete draft in %s while evaluating %s',
+    async (storedEnvironment, requestedEnvironment) => {
+      const f = fixture();
+      f.facturaElectronica.findMany.mockResolvedValue([
+        {
+          tenantId: 'tenant-a',
+          billingInvoiceId: 'invoice-a',
+          estado: EstadoFacturaElectronica.BORRADOR,
+          ambientePreparacion: storedEnvironment,
+          versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+          hashOrigenPreparacion: 'a'.repeat(64),
+          hashContextoPreparacion: 'b'.repeat(64),
+          lineasBorradorEsperadas: 1,
+          lineas: [makePreparationDraftLine()],
+          transmisiones: [],
+        } as never,
+      ]);
+
+      const result = await f.service.evaluateBillingInvoice('invoice-a', {
+        environment: requestedEnvironment as 'HABILITACION' | 'PRODUCCION',
+        billingSnapshotHash: 'a'.repeat(64),
+        preparationHash: 'c'.repeat(64),
+      });
+
+      expect(result.fiscal).toEqual({ status: 'NO_CONFLICTS', conflicts: [] });
+      expect(result.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    },
+  );
+
+  it.each([
+    ['different Billing snapshot hash', 'b'.repeat(64), 'b'.repeat(64)],
+    ['invalid Billing snapshot hash', 'not-a-hash', 'b'.repeat(64)],
+    [
+      'different preparation hash in same environment',
+      'a'.repeat(64),
+      'c'.repeat(64),
+    ],
+    [
+      'invalid preparation hash in same environment',
+      'a'.repeat(64),
+      'not-a-hash',
+    ],
+  ])(
+    'does not exempt a same-environment draft with %s',
+    async (_name, billingSnapshotHash, preparationHash) => {
+      const f = fixture();
+      f.facturaElectronica.findMany.mockResolvedValue([
+        {
+          tenantId: 'tenant-a',
+          billingInvoiceId: 'invoice-a',
+          estado: EstadoFacturaElectronica.BORRADOR,
+          ambientePreparacion: 'PRODUCCION',
+          versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+          hashOrigenPreparacion: 'a'.repeat(64),
+          hashContextoPreparacion: 'b'.repeat(64),
+          lineasBorradorEsperadas: 1,
+          lineas: [makePreparationDraftLine()],
+          transmisiones: [],
+        } as never,
+      ]);
+
+      const result = await f.service.evaluateBillingInvoice('invoice-a', {
+        environment: 'PRODUCCION',
+        billingSnapshotHash,
+        preparationHash,
+      });
+
+      expect(result.fiscal.conflicts).toContain(
+        'FISCAL_DOCUMENT_HISTORY_REQUIRES_REVIEW',
+      );
+    },
+  );
+
+  it('keeps a marked draft blocked if it has any transmission history', async () => {
+    const f = fixture();
+    f.facturaElectronica.findMany.mockResolvedValue([
+      {
+        tenantId: 'tenant-a',
+        billingInvoiceId: 'invoice-a',
+        estado: EstadoFacturaElectronica.BORRADOR,
+        ambientePreparacion: 'PRODUCCION',
+        versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+        hashOrigenPreparacion: 'a'.repeat(64),
+        hashContextoPreparacion: 'b'.repeat(64),
+        lineasBorradorEsperadas: 1,
+        lineas: [{ id: 'line-a' }],
+        transmisiones: [{ intentos: [] }],
+      } as never,
+    ]);
+
+    const result = await f.service.evaluateBillingInvoice('invoice-a');
+
+    expect(result.fiscal).toMatchObject({
+      status: 'REQUIRES_REVIEW',
+      conflicts: ['FISCAL_DOCUMENT_HISTORY_REQUIRES_REVIEW'],
+    });
   });
 
   it('does not distinguish a missing invoice from a cross-tenant reference', async () => {

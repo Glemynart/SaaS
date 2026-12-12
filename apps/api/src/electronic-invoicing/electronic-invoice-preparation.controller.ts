@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { ActiveTenantGuard } from '../auth/guards/active-tenant.guard';
@@ -20,5 +20,14 @@ export class ElectronicInvoicePreparationController {
     @Query('environment') environment: string | undefined,
   ) {
     return this.preparation.buildDraft(invoiceId, environment);
+  }
+
+  @Roles(UserRole.ADMIN)
+  @Post('invoices/:invoiceId/preparation-draft')
+  persistDraft(
+    @Param('invoiceId') invoiceId: string,
+    @Query('environment') environment: string | undefined,
+  ) {
+    return this.preparation.persistDraft(invoiceId, environment);
   }
 }

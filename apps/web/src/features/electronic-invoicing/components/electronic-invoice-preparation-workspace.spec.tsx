@@ -120,6 +120,50 @@ describe('electronic invoice preparation administrative workspace', () => {
     expect(draft.sideEffects.providerCalls).toBe(false);
   });
 
+  it('offers persistence only for an explicitly selected environment and an issued invoice', () => {
+    workspaceState
+      .mockReturnValueOnce(['HABILITACION', jest.fn()] as never)
+      .mockReturnValueOnce([null, jest.fn()] as never)
+      .mockReturnValueOnce([false, jest.fn()] as never)
+      .mockReturnValueOnce([null, jest.fn()] as never)
+      .mockReturnValueOnce([null, jest.fn()] as never)
+      .mockReturnValueOnce([false, jest.fn()] as never)
+      .mockReturnValue([null, jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: electronicInvoicePreparationDraftFixture(),
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const issuedMarkup = renderWorkspace({ user: admin });
+    expect(issuedMarkup).toContain('Guardar borrador incompleto');
+    expect(issuedMarkup).toContain('no se asigna numeración');
+
+    const base = electronicInvoicePreparationDraftFixture();
+    const unissued = {
+      ...base,
+      source: { ...base.source, commercialStatus: 'DRAFT' as const },
+    };
+    workspaceState
+      .mockReset()
+      .mockReturnValueOnce(['HABILITACION', jest.fn()] as never)
+      .mockReturnValueOnce([null, jest.fn()] as never)
+      .mockReturnValue([null, jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: unissued,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+    const draftMarkup = renderWorkspace({ user: admin });
+    expect(draftMarkup).not.toContain('Guardar borrador incompleto');
+  });
+
   it('shows literal issuer declarations separately from an explicitly selected pending candidate', () => {
     const base = electronicInvoicePreparationDraftFixture();
     const candidate = {

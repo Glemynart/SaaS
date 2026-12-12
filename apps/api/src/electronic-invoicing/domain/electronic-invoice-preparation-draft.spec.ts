@@ -557,6 +557,43 @@ describe('electronic invoice preparation draft v2', () => {
     expect(utc.dates.catalogEvaluationDate).toBe('2026-12-03');
   });
 
+  it('separates stable frozen Billing identity from environment and date dependent preparation context', () => {
+    const base = input();
+    const production = buildElectronicInvoicePreparationDraftV3(base);
+    const habilitacion = buildElectronicInvoicePreparationDraftV3(
+      input({
+        environment: 'HABILITACION',
+        preparedAt: new Date('2026-12-04T12:00:00.000Z'),
+        issuerProfile: {
+          ...base.issuerProfile!,
+          environment: 'HABILITACION',
+        },
+      }),
+    );
+
+    expect(habilitacion.context.billingSnapshotHash).toBe(
+      production.context.billingSnapshotHash,
+    );
+    expect(habilitacion.context.sourceHash).not.toBe(
+      production.context.sourceHash,
+    );
+    expect(habilitacion.dates.preparationDate).not.toBe(
+      production.dates.preparationDate,
+    );
+
+    const changedFrozenSnapshot = buildElectronicInvoicePreparationDraftV3(
+      input({
+        invoice: {
+          ...base.invoice,
+          customerLegalNameSnapshot: 'Nombre congelado diferente',
+        },
+      }),
+    );
+    expect(changedFrozenSnapshot.context.billingSnapshotHash).not.toBe(
+      production.context.billingSnapshotHash,
+    );
+  });
+
   it('restores identity and payment-form blockers before the catalog adoption date', () => {
     const base = input();
     const draft = buildElectronicInvoicePreparationDraftV3(

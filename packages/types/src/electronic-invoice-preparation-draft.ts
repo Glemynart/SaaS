@@ -237,6 +237,9 @@ export interface ElectronicInvoicePreparationDraftV3 {
     readonly billingInvoiceId: string;
     readonly environment: 'HABILITACION' | 'PRODUCCION';
     readonly preparedAt: string;
+    /** Stable hash of the tenant-scoped, frozen Billing invoice and line snapshot. */
+    readonly billingSnapshotHash: string;
+    /** Contextual preparation hash, including environment, date, issuer profile, and catalog evidence. */
     readonly sourceHash: string;
     readonly consistency: 'ADVISORY_READ_ONLY_RECHECK_REQUIRED_BEFORE_ISSUANCE';
   };
@@ -468,6 +471,27 @@ export interface ElectronicInvoicePreparationDraftV3 {
   readonly finalIssuanceAuthorization: 'NOT_AUTHORIZED';
   readonly sideEffects: {
     readonly databaseWrites: false;
+    readonly ledgerEntriesCreated: false;
+    readonly numberingConsumed: false;
+    readonly transmissionsCreated: false;
+    readonly providerCalls: false;
+  };
+}
+
+/** Minimal receipt returned by the explicit create-or-get draft action. */
+export interface PersistedElectronicInvoicePreparationDraftV1 {
+  readonly contractVersion: 'electronic-invoice-persisted-preparation-draft/v1';
+  readonly id: string;
+  readonly billingInvoiceId: string;
+  readonly environment: 'HABILITACION' | 'PRODUCCION';
+  readonly status: 'BORRADOR';
+  readonly preparationStatus: 'INCOMPLETE';
+  readonly billingSnapshotHash: string;
+  readonly preparationHash: string;
+  readonly createdAt: string;
+  readonly persistence: 'CREATED' | 'REUSED';
+  readonly finalIssuanceAuthorization: 'NOT_AUTHORIZED';
+  readonly sideEffects: {
     readonly ledgerEntriesCreated: false;
     readonly numberingConsumed: false;
     readonly transmissionsCreated: false;

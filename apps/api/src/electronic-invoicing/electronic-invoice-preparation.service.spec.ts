@@ -37,6 +37,20 @@ const preflightResult: ElectronicInvoicePreflightResult = {
   businessSideEffects: 'NONE',
 };
 
+function persistedDraftLine(
+  sourceHash: string,
+  sourceBillingLineId = 'line-a',
+) {
+  return {
+    id: `fiscal-${sourceBillingLineId}`,
+    productoSnapshot: {
+      source: 'BILLING_FROZEN_LINE',
+      sourceBillingLineId,
+      sourceHash,
+    },
+  };
+}
+
 function makeFixture(
   rol: UserRole = UserRole.ADMIN,
   invoiceOverrides: Record<string, unknown> = {},
@@ -69,6 +83,18 @@ function makeFixture(
   let capturedTenantSelect: Record<string, unknown> | null = null;
   let capturedInvoiceSelect: Record<string, unknown> | null = null;
   let capturedThirdPartySelect: Record<string, unknown> | null = null;
+  let capturedExistingDraftQuery: {
+    where: Record<string, unknown>;
+    select: Record<string, unknown>;
+  } | null = null;
+  let capturedCreateData: Record<string, unknown> | null = null;
+  let capturedAuditInput: {
+    action: string;
+    entityType: string;
+    entityId: string;
+    idempotencyKey: string;
+    metadata: Record<string, unknown>;
+  } | null = null;
   const prisma = {
     tenant: {
       findFirst: jest
@@ -117,6 +143,12 @@ function makeFixture(
                 id: 'line-a',
                 productServiceId: 'product-a',
                 descripcion: 'Servicio',
+                unidadComercialSnapshot: 'servicio',
+                unidadComercialSource: 'PRODUCT_DEFAULT',
+                unidadComercialCapturedAt: new Date('2026-12-01T12:00:00.000Z'),
+                fiscalUnitCandidateSnapshot: null,
+                fiscalUnitSelectionSource: null,
+                fiscalUnitCapturedAt: null,
                 cantidad: new Prisma.Decimal('1.250'),
                 valorUnitario: new Prisma.Decimal('80.00'),
                 subtotal: new Prisma.Decimal('100.00'),
@@ -177,25 +209,72 @@ function makeFixture(
     electronicInvoicePaymentDeclaration: {
       findFirst: jest.fn().mockResolvedValue(null),
     },
+    facturaElectronica: {
+      findFirst: jest
+        .fn()
+        .mockImplementation(
+          (args: {
+            where: Record<string, unknown>;
+            select: Record<string, unknown>;
+          }) => {
+            capturedExistingDraftQuery = args;
+            return Promise.resolve(null);
+          },
+        ),
+      create: jest
+        .fn()
+        .mockImplementation(({ data }: { data: Record<string, unknown> }) => {
+          capturedCreateData = data;
+          return Promise.resolve({
+            id: 'electronic-invoice-draft-a',
+            estado: 'BORRADOR',
+            createdAt: new Date('2026-12-12T15:00:00.000Z'),
+            ambientePreparacion: data.ambientePreparacion,
+            versionBorradorPreparacion: data.versionBorradorPreparacion,
+            hashOrigenPreparacion: data.hashOrigenPreparacion,
+            hashContextoPreparacion: data.hashContextoPreparacion,
+            transmisiones: [],
+          });
+        }),
+    },
   };
   let transactionOptions:
     | { isolationLevel?: Prisma.TransactionIsolationLevel }
     | undefined;
+  let transactionDepth = 0;
+  let transactionStarts = 0;
   const execute = jest.fn(
-    (
+    async (
       work: (client: never, tenantContext: typeof context) => Promise<unknown>,
       options?: { isolationLevel?: Prisma.TransactionIsolationLevel },
     ) => {
-      transactionOptions = options;
-      return work(prisma as never, { ...context, rol });
+      if (transactionDepth === 0) {
+        transactionStarts += 1;
+        transactionOptions = options;
+      }
+      transactionDepth += 1;
+      try {
+        return await work(prisma as never, { ...context, rol });
+      } finally {
+        transactionDepth -= 1;
+      }
     },
   );
   const preflight = {
     evaluateBillingInvoice: jest.fn().mockResolvedValue(preflightResult),
   };
+  const audit = {
+    log: jest
+      .fn()
+      .mockImplementation((input: NonNullable<typeof capturedAuditInput>) => {
+        capturedAuditInput = input;
+        return Promise.resolve({ id: 'audit-event-a' });
+      }),
+  };
   const service = new ElectronicInvoicePreparationService(
     { execute } as never,
     preflight as never,
+    audit as never,
   );
 
   return {
@@ -203,14 +282,403 @@ function makeFixture(
     execute,
     prisma,
     preflight,
+    audit,
     getCapturedTenantSelect: () => capturedTenantSelect,
     getCapturedInvoiceSelect: () => capturedInvoiceSelect,
     getCapturedThirdPartySelect: () => capturedThirdPartySelect,
+    getCapturedExistingDraftQuery: () => capturedExistingDraftQuery,
+    getCapturedCreateData: () => capturedCreateData,
+    getCapturedAuditInput: () => capturedAuditInput,
     getTransactionOptions: () => transactionOptions,
+    getTransactionStarts: () => transactionStarts,
   };
 }
 
 describe('ElectronicInvoicePreparationService', () => {
+  it('persists an incomplete tenant-scoped draft without fiscal inference or issuance side effects', async () => {
+    const f = makeFixture();
+
+    const receipt = await f.service.persistDraft('invoice-a', 'PRODUCCION');
+
+    expect(f.getTransactionStarts()).toBe(1);
+    expect(f.getTransactionOptions()).toEqual({
+      isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+    });
+    const existingDraftQuery = f.getCapturedExistingDraftQuery();
+    expect(existingDraftQuery).not.toBeNull();
+    if (!existingDraftQuery) {
+      throw new Error('Existing draft query was not captured.');
+    }
+    expect(existingDraftQuery.where).toEqual({
+      tenantId: 'tenant-a',
+      billingInvoiceId: 'invoice-a',
+      ambientePreparacion: 'PRODUCCION',
+    });
+    expect(existingDraftQuery.select.versionBorradorPreparacion).toBe(true);
+    expect(existingDraftQuery.select.hashOrigenPreparacion).toBe(true);
+    expect(existingDraftQuery.select.hashContextoPreparacion).toBe(true);
+    expect(existingDraftQuery.select.lineasBorradorEsperadas).toBe(true);
+    expect(existingDraftQuery.select.lineas).toEqual({
+      select: { id: true, productoSnapshot: true },
+    });
+
+    const createData = f.getCapturedCreateData();
+    expect(createData).not.toBeNull();
+    if (!createData) throw new Error('Draft create data was not captured.');
+    expect(createData).toMatchObject({
+      tenantId: 'tenant-a',
+      billingInvoiceId: 'invoice-a',
+      ambientePreparacion: 'PRODUCCION',
+      versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+      estado: 'BORRADOR',
+      moneda: 'COP',
+      fechaEmision: null,
+      prefijo: null,
+      numero: null,
+      rangoNumeracionId: null,
+      cufe: null,
+      subtotal: new Prisma.Decimal('100.00'),
+      impuestos: new Prisma.Decimal('19.00'),
+      total: new Prisma.Decimal('119.00'),
+    });
+    expect(createData.hashOrigenPreparacion).toMatch(/^[a-f0-9]{64}$/);
+    expect(createData.hashContextoPreparacion).toMatch(/^[a-f0-9]{64}$/);
+    expect(createData.hashOrigenPreparacion).not.toBe(
+      createData.hashContextoPreparacion,
+    );
+    expect(createData.adquirenteSnapshot).toMatchObject({
+      authority: 'BILLING_FROZEN_SNAPSHOTS',
+      commercialSnapshot: {
+        thirdParty: {
+          legalName: 'Tercero congelado',
+          documentNumber: '900000001',
+        },
+      },
+    });
+    expect(createData.adquirenteSnapshot).not.toHaveProperty(
+      'currentMasterSuggestions',
+    );
+    const lines = createData.lineas as {
+      create: Record<string, unknown>[];
+    };
+    expect(lines.create).toHaveLength(1);
+    expect(lines.create[0]).toMatchObject({
+      tenantId: 'tenant-a',
+      productServiceId: 'product-a',
+      unidad: null,
+      cantidad: new Prisma.Decimal('1.250'),
+      valorUnitario: new Prisma.Decimal('80.00'),
+      porcentajeImpuesto: new Prisma.Decimal('19.00'),
+      subtotal: new Prisma.Decimal('100.00'),
+      impuestos: new Prisma.Decimal('19.00'),
+      total: new Prisma.Decimal('119.00'),
+    });
+    expect(lines.create[0].productoSnapshot).toMatchObject({
+      source: 'BILLING_FROZEN_LINE',
+      sourceBillingLineId: 'line-a',
+      sourceHash: createData.hashOrigenPreparacion,
+      taxRateIsClassification: false,
+      fiscalUnitResolution: { status: 'PENDING' },
+      taxClassificationResolution: { status: 'PENDING' },
+    });
+
+    expect(receipt).toMatchObject({
+      contractVersion: 'electronic-invoice-persisted-preparation-draft/v1',
+      id: 'electronic-invoice-draft-a',
+      status: 'BORRADOR',
+      preparationStatus: 'INCOMPLETE',
+      persistence: 'CREATED',
+      billingSnapshotHash: createData.hashOrigenPreparacion,
+      preparationHash: createData.hashContextoPreparacion,
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+      sideEffects: {
+        ledgerEntriesCreated: false,
+        numberingConsumed: false,
+        transmissionsCreated: false,
+        providerCalls: false,
+      },
+    });
+    const auditInput = f.getCapturedAuditInput();
+    expect(auditInput).not.toBeNull();
+    if (!auditInput) throw new Error('Audit input was not captured.');
+    expect(auditInput).toMatchObject({
+      action: 'ELECTRONIC_INVOICE_PREPARATION_DRAFT_CREATED',
+      entityType: 'FacturaElectronica',
+      entityId: 'electronic-invoice-draft-a',
+      idempotencyKey:
+        'preparation-draft:invoice-a:PRODUCCION:electronic-invoice-preparation-draft/v3',
+      metadata: {
+        numberingConsumed: false,
+        ledgerMutation: false,
+        providerCall: false,
+        transmissionCreated: false,
+      },
+    });
+    expect(f.audit.log).toHaveBeenCalledWith(auditInput, f.prisma);
+  });
+
+  it('reuses the same tagged draft idempotently and never creates a replacement', async () => {
+    const f = makeFixture();
+    const preview = await f.service.buildDraft('invoice-a', 'HABILITACION');
+    f.prisma.facturaElectronica.findFirst.mockResolvedValueOnce({
+      id: 'persisted-draft-a',
+      estado: 'BORRADOR',
+      createdAt: new Date('2026-12-12T14:00:00.000Z'),
+      ambientePreparacion: 'HABILITACION',
+      versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+      hashOrigenPreparacion: preview.context.billingSnapshotHash,
+      hashContextoPreparacion: preview.context.sourceHash,
+      lineasBorradorEsperadas: preview.lines.length,
+      lineas: [persistedDraftLine(preview.context.billingSnapshotHash)],
+      transmisiones: [],
+    });
+
+    const receipt = await f.service.persistDraft('invoice-a', 'HABILITACION');
+
+    expect(receipt).toMatchObject({
+      id: 'persisted-draft-a',
+      persistence: 'REUSED',
+      billingSnapshotHash: preview.context.billingSnapshotHash,
+      preparationHash: preview.context.sourceHash,
+    });
+    expect(f.prisma.facturaElectronica.create).not.toHaveBeenCalled();
+    expect(f.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('refuses same-environment reuse when the real preparation context changes', async () => {
+    const f = makeFixture();
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-12T15:00:00.000Z'));
+    try {
+      const original = await f.service.buildDraft('invoice-a', 'HABILITACION');
+      f.prisma.facturaElectronica.findFirst.mockResolvedValueOnce({
+        id: 'persisted-draft-a',
+        estado: 'BORRADOR',
+        createdAt: new Date('2026-12-12T15:00:00.000Z'),
+        ambientePreparacion: 'HABILITACION',
+        versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+        hashOrigenPreparacion: original.context.billingSnapshotHash,
+        hashContextoPreparacion: original.context.sourceHash,
+        lineasBorradorEsperadas: original.lines.length,
+        lineas: [persistedDraftLine(original.context.billingSnapshotHash)],
+        transmisiones: [],
+      });
+
+      jest.setSystemTime(new Date('2026-12-13T15:00:00.000Z'));
+      const retry = await f.service.buildDraft('invoice-a', 'HABILITACION');
+
+      expect(retry.context.billingSnapshotHash).toBe(
+        original.context.billingSnapshotHash,
+      );
+      expect(retry.context.sourceHash).not.toBe(original.context.sourceHash);
+      await expect(
+        f.service.persistDraft('invoice-a', 'HABILITACION'),
+      ).rejects.toThrow(
+        'El contexto fiscal de preparación cambió; el borrador existente no se actualizará automáticamente.',
+      );
+      expect(f.prisma.facturaElectronica.create).not.toHaveBeenCalled();
+      expect(f.audit.log).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([
+    'missing source line',
+    'duplicated source line',
+    'unexpected source line',
+    'line with another stable hash',
+    'incorrect expected count',
+  ])('does not reuse a persisted draft with an %s', async (invalidity) => {
+    const items = ['line-a', 'line-b'].map((id) => ({
+      id,
+      productServiceId: `product-${id}`,
+      descripcion: 'Servicio',
+      unidadComercialSnapshot: 'servicio',
+      unidadComercialSource: 'PRODUCT_DEFAULT',
+      unidadComercialCapturedAt: new Date('2026-12-01T12:00:00.000Z'),
+      fiscalUnitCandidateSnapshot: null,
+      fiscalUnitSelectionSource: null,
+      fiscalUnitCapturedAt: null,
+      cantidad: new Prisma.Decimal('0.625'),
+      valorUnitario: new Prisma.Decimal('80.00'),
+      subtotal: new Prisma.Decimal('50.00'),
+      porcentajeImpuesto: new Prisma.Decimal('19.00'),
+      valorImpuesto: new Prisma.Decimal('9.50'),
+    }));
+    const f = makeFixture(UserRole.ADMIN, {
+      subtotal: new Prisma.Decimal('100.00'),
+      impuestos: new Prisma.Decimal('19.00'),
+      total: new Prisma.Decimal('119.00'),
+      items,
+    });
+    const preview = await f.service.buildDraft('invoice-a', 'HABILITACION');
+    const expectedLines = [
+      persistedDraftLine(preview.context.billingSnapshotHash, 'line-a'),
+      persistedDraftLine(preview.context.billingSnapshotHash, 'line-b'),
+    ];
+    let lines = expectedLines;
+    let expectedCount = expectedLines.length;
+    switch (invalidity) {
+      case 'missing source line':
+        lines = expectedLines.slice(0, 1);
+        break;
+      case 'duplicated source line':
+        lines = [expectedLines[0], expectedLines[0]];
+        break;
+      case 'unexpected source line':
+        lines = [
+          expectedLines[0],
+          persistedDraftLine(preview.context.billingSnapshotHash, 'other-line'),
+        ];
+        break;
+      case 'line with another stable hash':
+        lines = [
+          expectedLines[0],
+          persistedDraftLine('f'.repeat(64), 'line-b'),
+        ];
+        break;
+      case 'incorrect expected count':
+        expectedCount -= 1;
+        break;
+    }
+    f.prisma.facturaElectronica.findFirst.mockResolvedValueOnce({
+      id: 'persisted-draft-a',
+      estado: 'BORRADOR',
+      createdAt: new Date('2026-12-12T14:00:00.000Z'),
+      ambientePreparacion: 'HABILITACION',
+      versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+      hashOrigenPreparacion: preview.context.billingSnapshotHash,
+      hashContextoPreparacion: preview.context.sourceHash,
+      lineasBorradorEsperadas: expectedCount,
+      lineas: lines,
+      transmisiones: [],
+    });
+
+    await expect(
+      f.service.persistDraft('invoice-a', 'HABILITACION'),
+    ).rejects.toThrow(
+      'Las líneas congeladas del borrador persistido no coinciden con la factura; requiere conciliación.',
+    );
+    expect(f.prisma.facturaElectronica.create).not.toHaveBeenCalled();
+    expect(f.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('recovers a unique-create race by re-reading the matching draft without duplicate audit or creation', async () => {
+    const f = makeFixture();
+    const preview = await f.service.buildDraft('invoice-a', 'HABILITACION');
+    const persisted = {
+      id: 'persisted-draft-after-race',
+      estado: 'BORRADOR',
+      createdAt: new Date('2026-12-12T15:00:00.000Z'),
+      ambientePreparacion: 'HABILITACION',
+      versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+      hashOrigenPreparacion: preview.context.billingSnapshotHash,
+      hashContextoPreparacion: preview.context.sourceHash,
+      lineasBorradorEsperadas: preview.lines.length,
+      lineas: [persistedDraftLine(preview.context.billingSnapshotHash)],
+      transmisiones: [],
+    };
+    f.prisma.facturaElectronica.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(persisted);
+    f.prisma.facturaElectronica.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: '6.19.3',
+        meta: {
+          target: 'facturas_electronicas_preparation_draft_identity_key',
+        },
+      }),
+    );
+
+    const receipt = await f.service.persistDraft('invoice-a', 'HABILITACION');
+
+    expect(receipt).toMatchObject({
+      id: 'persisted-draft-after-race',
+      persistence: 'REUSED',
+      billingSnapshotHash: preview.context.billingSnapshotHash,
+      preparationHash: preview.context.sourceHash,
+    });
+    expect(f.prisma.facturaElectronica.create).toHaveBeenCalledTimes(1);
+    expect(f.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('does not infer a line discount that Billing did not freeze explicitly', async () => {
+    const f = makeFixture(UserRole.ADMIN, {
+      subtotal: new Prisma.Decimal('90.00'),
+      impuestos: new Prisma.Decimal('19.00'),
+      total: new Prisma.Decimal('109.00'),
+      items: [
+        {
+          id: 'line-a',
+          productServiceId: 'product-a',
+          descripcion: 'Servicio con diferencia de subtotal',
+          unidadComercialSnapshot: 'servicio',
+          unidadComercialSource: 'PRODUCT_DEFAULT',
+          unidadComercialCapturedAt: new Date('2026-12-01T12:00:00.000Z'),
+          fiscalUnitCandidateSnapshot: null,
+          fiscalUnitSelectionSource: null,
+          fiscalUnitCapturedAt: null,
+          cantidad: new Prisma.Decimal('1.250'),
+          valorUnitario: new Prisma.Decimal('80.00'),
+          subtotal: new Prisma.Decimal('90.00'),
+          porcentajeImpuesto: new Prisma.Decimal('19.00'),
+          valorImpuesto: new Prisma.Decimal('19.00'),
+        },
+      ],
+    });
+
+    await expect(
+      f.service.persistDraft('invoice-a', 'PRODUCCION'),
+    ).rejects.toThrow(
+      'La línea no conserva todos los importes comerciales necesarios para guardarse sin inferencias.',
+    );
+    expect(f.prisma.facturaElectronica.create).not.toHaveBeenCalled();
+    expect(f.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('does not persist historical lines without a frozen tax amount', async () => {
+    const f = makeFixture(UserRole.ADMIN, {
+      items: [
+        {
+          id: 'line-a',
+          productServiceId: 'product-a',
+          descripcion: 'Servicio',
+          unidadComercialSnapshot: null,
+          unidadComercialSource: null,
+          unidadComercialCapturedAt: null,
+          fiscalUnitCandidateSnapshot: null,
+          fiscalUnitSelectionSource: null,
+          fiscalUnitCapturedAt: null,
+          cantidad: new Prisma.Decimal('1.250'),
+          valorUnitario: new Prisma.Decimal('80.00'),
+          subtotal: new Prisma.Decimal('100.00'),
+          porcentajeImpuesto: null,
+          valorImpuesto: null,
+        },
+      ],
+    });
+
+    await expect(
+      f.service.persistDraft('invoice-a', 'PRODUCCION'),
+    ).rejects.toThrow(
+      'La línea no conserva todos los importes comerciales necesarios para guardarse sin inferencias.',
+    );
+    expect(f.prisma.facturaElectronica.create).not.toHaveBeenCalled();
+  });
+
+  it('requires ADMIN before building or writing a persisted draft', async () => {
+    const f = makeFixture(UserRole.OPERADOR);
+
+    await expect(
+      f.service.persistDraft('invoice-a', 'PRODUCCION'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(f.preflight.evaluateBillingInvoice).not.toHaveBeenCalled();
+    expect(f.prisma.facturaElectronica.create).not.toHaveBeenCalled();
+    expect(f.audit.log).not.toHaveBeenCalled();
+  });
+
   it('builds an advisory draft from tenant-scoped Billing and master data in one read transaction', async () => {
     const f = makeFixture();
 

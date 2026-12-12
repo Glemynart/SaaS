@@ -2333,6 +2333,18 @@ model FacturaElectronica {
   billingInvoiceId String?
   billingInvoice   Invoice? @relation(fields: [billingInvoiceId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict, map: "facturas_electronicas_billing_invoice_tenant_fkey")
 
+  // Explicit identity of a persisted preparation draft. Legacy documents keep
+  // these fields NULL; creation never backfills or rewrites their history.
+  // The partial unique index over this identity is maintained in SQL migration
+  // because Prisma 6 cannot represent its WHERE predicate in schema.prisma.
+  ambientePreparacion       AmbienteEmisorElectronico?
+  versionBorradorPreparacion String? @db.VarChar(80)
+  // Stable identity of the frozen Billing source, independent of environment/date.
+  hashOrigenPreparacion      String? @db.Char(64)
+  // Context hash captures environment, date, issuer profile, and catalog evidence.
+  hashContextoPreparacion    String? @db.Char(64)
+  lineasBorradorEsperadas    Int?
+
   estado             EstadoFacturaElectronica @default(BORRADOR)
   moneda             String                   @default("COP") @db.Char(3)
   emisorSnapshot     Json?
@@ -2392,7 +2404,9 @@ model LineaFacturaElectronica {
 
   productoSnapshot  Json?
   descripcion       String   @db.VarChar(500)
-  unidad            String   @db.VarChar(10)
+  // A fiscal unit may be unresolved in an incomplete draft. It must be
+  // explicitly resolved before the aggregate can leave BORRADOR.
+  unidad            String?  @db.VarChar(10)
   cantidad          Decimal  @db.Decimal(12, 3)
   valorUnitario     Decimal  @db.Decimal(14, 2)
   descuento         Decimal  @default(0) @db.Decimal(14, 2)

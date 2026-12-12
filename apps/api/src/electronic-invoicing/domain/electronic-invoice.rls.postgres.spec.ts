@@ -195,6 +195,95 @@ describe('electronic invoice PostgreSQL RLS', () => {
     ).rejects.toThrow();
   });
 
+  it('restricts nullable fiscal units and immutable issuance state to tagged preparation drafts', async () => {
+    const draftId = `rls-fe-draft-${suffix}`;
+    const sourceHash = 'a'.repeat(64);
+    const preparationHash = 'b'.repeat(64);
+    await runAsTenant(tenantA, () =>
+      tenantPrisma.execute(async (client) => {
+        await client.$executeRawUnsafe(
+          `INSERT INTO "facturas_electronicas" ("id", "createdAt", "updatedAt", "tenantId", "billingInvoiceId", "ambientePreparacion", "versionBorradorPreparacion", "hashOrigenPreparacion", "hashContextoPreparacion", "lineasBorradorEsperadas") VALUES ('${draftId}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '${tenantA}', '${billingInvoiceA}', 'PRODUCCION', 'electronic-invoice-preparation-draft/v3', '${sourceHash}', '${preparationHash}', 1)`,
+        );
+        await client.$executeRawUnsafe(
+          `INSERT INTO "lineas_facturas_electronicas" ("id", "createdAt", "tenantId", "facturaElectronicaId", "productoSnapshot", "descripcion", "unidad", "cantidad", "valorUnitario", "descuento", "subtotal", "impuestos", "total") VALUES ('rls-fe-draft-line-${suffix}', CURRENT_TIMESTAMP, '${tenantA}', '${draftId}', '{"source":"BILLING_FROZEN_LINE","sourceBillingLineId":"billing-line-a","sourceHash":"${sourceHash}"}'::jsonb, 'Borrador de preparación incompleto', NULL, 1, 100, 0, 100, 19, 119)`,
+        );
+      }),
+    );
+
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "facturas_electronicas" SET "estado" = 'LISTA_PARA_EMITIR' WHERE "id" = '${draftId}' AND "tenantId" = '${tenantA}'`,
+      ),
+    ).rejects.toThrow('A persisted preparation draft snapshot is immutable');
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "facturas_electronicas" SET "prefijo" = 'RLS' WHERE "id" = '${draftId}' AND "tenantId" = '${tenantA}'`,
+      ),
+    ).rejects.toThrow('A persisted preparation draft snapshot is immutable');
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "facturas_electronicas" SET "adquirenteSnapshot" = '{}'::jsonb WHERE "id" = '${draftId}' AND "tenantId" = '${tenantA}'`,
+      ),
+    ).rejects.toThrow('A persisted preparation draft snapshot is immutable');
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "facturas_electronicas" SET "hashContextoPreparacion" = '${'c'.repeat(64)}' WHERE "id" = '${draftId}' AND "tenantId" = '${tenantA}'`,
+      ),
+    ).rejects.toThrow('A persisted preparation draft snapshot is immutable');
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "lineas_facturas_electronicas" SET "descripcion" = 'Snapshot alterado' WHERE "facturaElectronicaId" = '${draftId}' AND "tenantId" = '${tenantA}'`,
+      ),
+    ).rejects.toThrow('Persisted preparation draft lines are immutable');
+    await expect(
+      prisma.$executeRawUnsafe(
+        `DELETE FROM "lineas_facturas_electronicas" WHERE "facturaElectronicaId" = '${draftId}' AND "tenantId" = '${tenantA}'`,
+      ),
+    ).rejects.toThrow('Persisted preparation draft lines are immutable');
+    await expect(
+      prisma.$executeRawUnsafe(
+        `INSERT INTO "lineas_facturas_electronicas" ("id", "createdAt", "tenantId", "facturaElectronicaId", "productoSnapshot", "descripcion", "unidad", "cantidad", "valorUnitario", "descuento", "subtotal", "impuestos", "total") VALUES ('rls-fe-draft-extra-line-${suffix}', CURRENT_TIMESTAMP, '${tenantA}', '${draftId}', '{"source":"BILLING_FROZEN_LINE","sourceBillingLineId":"billing-line-extra","sourceHash":"${sourceHash}"}'::jsonb, 'Línea añadida después del snapshot', 'NIU', 1, 100, 0, 100, 19, 119)`,
+      ),
+    ).rejects.toThrow(
+      'Preparation draft already contains its complete line snapshot',
+    );
+    await expect(
+      prisma.$executeRawUnsafe(
+        `INSERT INTO "transmisiones_facturas_electronicas" ("id", "createdAt", "tenantId", "facturaElectronicaId", "eventoId", "claveIdempotencia", "versionPayload", "hashPayload", "payloadCanonico", "providerId", "contractVersion") VALUES ('rls-fe-draft-transmission-${suffix}', CURRENT_TIMESTAMP, '${tenantA}', '${draftId}', 'ISSUE', '${'b'.repeat(64)}', 'payload-v1', '${'c'.repeat(64)}', '{}', 'MATIAS', 'matias-sandbox/v1')`,
+      ),
+    ).rejects.toThrow('A persisted preparation draft cannot be transmitted');
+    await expect(
+      prisma.$executeRawUnsafe(
+        `INSERT INTO "facturas_electronicas" ("id", "createdAt", "updatedAt", "tenantId", "billingInvoiceId", "ambientePreparacion", "versionBorradorPreparacion", "hashOrigenPreparacion", "hashContextoPreparacion") VALUES ('${draftId}-legacy-version', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '${tenantA}', '${billingInvoiceA}', 'PRODUCCION', 'electronic-invoice-preparation-draft/v2', '${sourceHash}', '${preparationHash}')`,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      prisma.$executeRawUnsafe(
+        `INSERT INTO "lineas_facturas_electronicas" ("id", "createdAt", "tenantId", "facturaElectronicaId", "descripcion", "unidad", "cantidad", "valorUnitario", "descuento", "subtotal", "impuestos", "total") VALUES ('rls-fe-legacy-null-line-${suffix}', CURRENT_TIMESTAMP, '${tenantA}', '${invoiceA}', 'Línea heredada', NULL, 1, 100, 0, 100, 19, 119)`,
+      ),
+    ).rejects.toThrow(
+      'An unresolved fiscal unit is allowed only on a tagged preparation draft',
+    );
+  });
+
+  it('rejects a v3 draft that commits without every expected frozen Billing line', async () => {
+    const draftId = `rls-fe-draft-incomplete-${suffix}`;
+    const sourceHash = 'd'.repeat(64);
+    const preparationHash = 'e'.repeat(64);
+
+    await expect(
+      runAsTenant(tenantB, () =>
+        tenantPrisma.execute((client) =>
+          client.$executeRawUnsafe(
+            `INSERT INTO "facturas_electronicas" ("id", "createdAt", "updatedAt", "tenantId", "billingInvoiceId", "ambientePreparacion", "versionBorradorPreparacion", "hashOrigenPreparacion", "hashContextoPreparacion", "lineasBorradorEsperadas") VALUES ('${draftId}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '${tenantB}', '${billingInvoiceB}', 'PRODUCCION', 'electronic-invoice-preparation-draft/v3', '${sourceHash}', '${preparationHash}', 1)`,
+          ),
+        ),
+      ),
+    ).rejects.toThrow(
+      'A persisted preparation draft must contain exactly its expected frozen Billing lines',
+    );
+  });
+
   it('prevents a Billing tenant change from moving the linked fiscal record', async () => {
     await expect(
       prisma.invoice.update({
