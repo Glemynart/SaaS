@@ -117,6 +117,8 @@ export type PreparationPendingCodeV2 =
   | 'ISSUER_PROFILE_NOT_CONFIGURED'
   | 'ISSUER_IDENTIFICATION_TYPE_MAPPING'
   | 'ISSUER_MUNICIPALITY_REFERENCE'
+  | 'BUYER_FISCAL_LOCATION_REQUIRED'
+  | 'BUYER_MUNICIPALITY_REFERENCE'
   | 'ISSUER_TAX_RESPONSIBILITY_MAPPING'
   | 'BUYER_IDENTIFICATION_TYPE_MAPPING'
   | 'BUYER_PERSON_TYPE_MAPPING'
@@ -144,6 +146,8 @@ export type PreparationSourceIntegrityCodeV2 =
   | 'CUSTOMER_MASTER_NOT_FOUND_IN_TENANT'
   | 'THIRD_PARTY_MASTER_NOT_FOUND_IN_TENANT'
   | 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT'
+  | 'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT'
+  | 'BUYER_FISCAL_LOCATION_SNAPSHOT_INVALID'
   | 'BILLING_STATUS_CHANGED_DURING_PREPARATION';
 
 export interface PreparationSourceIntegrityIssueV2 {
@@ -174,10 +178,42 @@ export interface PreparationThirdPartyMasterSuggestionV2 {
     readonly name: string;
     readonly department: string;
   } | null;
+  /** Explicit mutable fiscal declaration; never a replacement for an invoice snapshot. */
+  readonly fiscalLocation: {
+    readonly address: string | null;
+    readonly municipality: {
+      readonly id: string;
+      readonly daneCode: string;
+      readonly name: string;
+      readonly departmentDaneCode: string;
+      readonly departmentName: string;
+    } | null;
+    readonly catalogId: string | null;
+    readonly catalogVersion: string | null;
+    readonly capturedAt: string | null;
+  };
 }
 
-export interface ElectronicInvoicePreparationDraftV2 {
-  readonly contractVersion: 'electronic-invoice-preparation-draft/v2';
+export interface PreparationFiscalLocationSnapshotV3 {
+  readonly source:
+    | 'BILLING_FROZEN_SNAPSHOT'
+    | 'NOT_CAPTURED_HISTORICALLY'
+    | 'INCONSISTENT_SNAPSHOT';
+  readonly address: string | null;
+  readonly municipality: {
+    readonly id: string;
+    readonly daneCode: string;
+    readonly name: string;
+    readonly departmentDaneCode: string;
+    readonly departmentName: string;
+  } | null;
+  readonly catalogId: string | null;
+  readonly catalogVersion: string | null;
+  readonly capturedAt: string | null;
+}
+
+export interface ElectronicInvoicePreparationDraftV3 {
+  readonly contractVersion: 'electronic-invoice-preparation-draft/v3';
   readonly status: 'INCOMPLETE';
   readonly context: {
     readonly tenantId: string;
@@ -214,7 +250,13 @@ export interface ElectronicInvoicePreparationDraftV2 {
     readonly thirdPartyId: string | null;
   };
   readonly issuer: {
-    readonly source: 'CURRENT_TENANT_MASTER';
+    readonly source: 'TENANT_TAX_IDENTITY';
+    readonly locationSource: 'TENANT_ELECTRONIC_INVOICE_ISSUER_LOCATION' | 'NOT_CONFIGURED';
+    readonly municipalityCatalog: {
+      readonly id: string;
+      readonly version: string;
+    } | null;
+    readonly municipalityReference: FiscalCatalogResolutionV2;
     readonly legalName: string;
     readonly taxId: string;
     readonly verificationDigit: string;
@@ -259,6 +301,9 @@ export interface ElectronicInvoicePreparationDraftV2 {
         readonly verificationDigit: string | null;
       };
     };
+    /** Frozen only at future Billing issuance; historical invoices remain explicitly unknown. */
+    readonly fiscalLocationSnapshot: PreparationFiscalLocationSnapshotV3;
+    readonly fiscalLocationReference: FiscalCatalogResolutionV2;
     readonly currentMasterSuggestions: {
       readonly customer: PreparationCustomerMasterSuggestionV2 | null;
       readonly thirdParty: PreparationThirdPartyMasterSuggestionV2 | null;

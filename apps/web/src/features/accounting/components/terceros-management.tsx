@@ -36,6 +36,9 @@ function terceroPayload(data: TerceroFormData): TerceroPayload {
     telefono: data.telefono || undefined,
     direccion: data.direccion || undefined,
     municipioId: data.municipioId || undefined,
+    // Empty fiscal values are sent explicitly so an edit can clear a prior declaration.
+    direccionFiscal: data.direccionFiscal,
+    municipioFiscalId: data.municipioFiscalId,
     responsabilidadesFiscales: (data.responsabilidadesFiscales ?? '')
       .split(',')
       .map((value) => value.trim())

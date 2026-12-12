@@ -12,7 +12,8 @@ import {
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { ElectronicInvoicePreflightService } from './electronic-invoice-preflight.service';
 import {
-  buildElectronicInvoicePreparationDraftV2,
+  buildElectronicInvoicePreparationDraftV3,
+  inspectFrozenBuyerFiscalLocation,
   type PreparationPaymentDeclarationSource,
   type PreparationSourceIntegrityIssue,
 } from './domain/electronic-invoice-preparation-draft';
@@ -97,6 +98,16 @@ export class ElectronicInvoicePreparationService {
             terceroTipoPersonaSnapshot: true,
             terceroNumeroDocumentoSnapshot: true,
             terceroDigitoVerificacionSnapshot: true,
+            terceroDireccionFiscalSnapshot: true,
+            terceroMunicipioFiscalIdSnapshot: true,
+            terceroMunicipioFiscalCodigoDaneSnapshot: true,
+            terceroMunicipioFiscalNombreSnapshot: true,
+            terceroDepartamentoFiscalCodigoDaneSnapshot: true,
+            terceroDepartamentoFiscalSnapshot: true,
+            terceroCatalogoMunicipioFiscalIdSnapshot: true,
+            terceroCatalogoMunicipioFiscalVersionSnapshot: true,
+            terceroUbicacionFiscalOrigenSnapshot: true,
+            terceroUbicacionFiscalCapturadaEnSnapshot: true,
             items: {
               orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
               select: {
@@ -171,6 +182,15 @@ export class ElectronicInvoicePreparationService {
                     primerApellido: true,
                     segundoApellido: true,
                     direccion: true,
+                    direccionFiscal: true,
+                    municipioFiscalId: true,
+                    municipioFiscalCodigoDane: true,
+                    municipioFiscalNombre: true,
+                    departamentoFiscalCodigoDane: true,
+                    departamentoFiscal: true,
+                    catalogoMunicipioFiscalId: true,
+                    catalogoMunicipioFiscalVersion: true,
+                    ubicacionFiscalCapturadaEn: true,
                     municipio: {
                       select: {
                         id: true,
@@ -274,6 +294,93 @@ export class ElectronicInvoicePreparationService {
             thirdParty.digitoVerificacion,
           );
         }
+        const frozenFiscalLocationState = inspectFrozenBuyerFiscalLocation({
+          thirdPartyFiscalAddressSnapshot:
+            invoice.terceroDireccionFiscalSnapshot,
+          thirdPartyFiscalMunicipalityIdSnapshot:
+            invoice.terceroMunicipioFiscalIdSnapshot,
+          thirdPartyFiscalMunicipalityDaneCodeSnapshot:
+            invoice.terceroMunicipioFiscalCodigoDaneSnapshot,
+          thirdPartyFiscalMunicipalityNameSnapshot:
+            invoice.terceroMunicipioFiscalNombreSnapshot,
+          thirdPartyFiscalDepartmentDaneCodeSnapshot:
+            invoice.terceroDepartamentoFiscalCodigoDaneSnapshot,
+          thirdPartyFiscalDepartmentNameSnapshot:
+            invoice.terceroDepartamentoFiscalSnapshot,
+          thirdPartyFiscalMunicipalityCatalogIdSnapshot:
+            invoice.terceroCatalogoMunicipioFiscalIdSnapshot,
+          thirdPartyFiscalMunicipalityCatalogVersionSnapshot:
+            invoice.terceroCatalogoMunicipioFiscalVersionSnapshot,
+          thirdPartyFiscalLocationSourceSnapshot:
+            invoice.terceroUbicacionFiscalOrigenSnapshot,
+          thirdPartyFiscalLocationCapturedAtSnapshot:
+            invoice.terceroUbicacionFiscalCapturadaEnSnapshot?.toISOString() ??
+            null,
+        });
+        if (frozenFiscalLocationState === 'INCONSISTENT') {
+          sourceIntegrityIssues.push({
+            code: 'BUYER_FISCAL_LOCATION_SNAPSHOT_INVALID',
+            path: 'buyer.fiscalLocationSnapshot',
+          });
+        }
+        if (frozenFiscalLocationState === 'CAPTURED' && thirdParty) {
+          addFrozenBuyerMismatch(
+            sourceIntegrityIssues,
+            'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.address',
+            invoice.terceroDireccionFiscalSnapshot,
+            thirdParty.direccionFiscal,
+            'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          );
+          addFrozenBuyerMismatch(
+            sourceIntegrityIssues,
+            'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.municipalityCode',
+            invoice.terceroMunicipioFiscalCodigoDaneSnapshot,
+            thirdParty.municipioFiscalCodigoDane,
+            'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          );
+          addFrozenBuyerMismatch(
+            sourceIntegrityIssues,
+            'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.municipalityId',
+            invoice.terceroMunicipioFiscalIdSnapshot,
+            thirdParty.municipioFiscalId,
+            'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          );
+          addFrozenBuyerMismatch(
+            sourceIntegrityIssues,
+            'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.municipalityName',
+            invoice.terceroMunicipioFiscalNombreSnapshot,
+            thirdParty.municipioFiscalNombre,
+            'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          );
+          addFrozenBuyerMismatch(
+            sourceIntegrityIssues,
+            'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.departmentCode',
+            invoice.terceroDepartamentoFiscalCodigoDaneSnapshot,
+            thirdParty.departamentoFiscalCodigoDane,
+            'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          );
+          addFrozenBuyerMismatch(
+            sourceIntegrityIssues,
+            'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.departmentName',
+            invoice.terceroDepartamentoFiscalSnapshot,
+            thirdParty.departamentoFiscal,
+            'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          );
+          addFrozenBuyerMismatch(
+            sourceIntegrityIssues,
+            'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.catalogId',
+            invoice.terceroCatalogoMunicipioFiscalIdSnapshot,
+            thirdParty.catalogoMunicipioFiscalId,
+            'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          );
+          addFrozenBuyerMismatch(
+            sourceIntegrityIssues,
+            'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.catalogVersion',
+            invoice.terceroCatalogoMunicipioFiscalVersionSnapshot,
+            thirdParty.catalogoMunicipioFiscalVersion,
+            'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+          );
+        }
         if (preflight.source.commercialStatus !== invoice.status) {
           sourceIntegrityIssues.push({
             code: 'BILLING_STATUS_CHANGED_DURING_PREPARATION',
@@ -281,7 +388,7 @@ export class ElectronicInvoicePreparationService {
           });
         }
 
-        return buildElectronicInvoicePreparationDraftV2({
+        return buildElectronicInvoicePreparationDraftV3({
           tenantId: context.tenantId,
           environment,
           preparedAt: new Date(),
@@ -309,6 +416,27 @@ export class ElectronicInvoicePreparationService {
               invoice.terceroNumeroDocumentoSnapshot,
             thirdPartyVerificationDigitSnapshot:
               invoice.terceroDigitoVerificacionSnapshot,
+            thirdPartyFiscalAddressSnapshot:
+              invoice.terceroDireccionFiscalSnapshot,
+            thirdPartyFiscalMunicipalityIdSnapshot:
+              invoice.terceroMunicipioFiscalIdSnapshot,
+            thirdPartyFiscalMunicipalityDaneCodeSnapshot:
+              invoice.terceroMunicipioFiscalCodigoDaneSnapshot,
+            thirdPartyFiscalMunicipalityNameSnapshot:
+              invoice.terceroMunicipioFiscalNombreSnapshot,
+            thirdPartyFiscalDepartmentDaneCodeSnapshot:
+              invoice.terceroDepartamentoFiscalCodigoDaneSnapshot,
+            thirdPartyFiscalDepartmentNameSnapshot:
+              invoice.terceroDepartamentoFiscalSnapshot,
+            thirdPartyFiscalMunicipalityCatalogIdSnapshot:
+              invoice.terceroCatalogoMunicipioFiscalIdSnapshot,
+            thirdPartyFiscalMunicipalityCatalogVersionSnapshot:
+              invoice.terceroCatalogoMunicipioFiscalVersionSnapshot,
+            thirdPartyFiscalLocationSourceSnapshot:
+              invoice.terceroUbicacionFiscalOrigenSnapshot,
+            thirdPartyFiscalLocationCapturedAtSnapshot:
+              invoice.terceroUbicacionFiscalCapturadaEnSnapshot?.toISOString() ??
+              null,
             lines: invoice.items.map((item) => ({
               id: item.id,
               productServiceId: item.productServiceId,
@@ -347,6 +475,9 @@ export class ElectronicInvoicePreparationService {
                   name: tenant.electronicInvoiceIssuerLocation.municipioNombre,
                   department:
                     tenant.electronicInvoiceIssuerLocation.departamento,
+                  catalogId: tenant.electronicInvoiceIssuerLocation.catalogId,
+                  catalogVersion:
+                    tenant.electronicInvoiceIssuerLocation.catalogVersion,
                 }
               : null,
           },
@@ -387,6 +518,29 @@ export class ElectronicInvoicePreparationService {
                       department: thirdParty.municipio.departamento,
                     }
                   : null,
+                fiscalLocation: {
+                  address: thirdParty.direccionFiscal,
+                  municipality:
+                    thirdParty.municipioFiscalId &&
+                    thirdParty.municipioFiscalCodigoDane &&
+                    thirdParty.municipioFiscalNombre &&
+                    thirdParty.departamentoFiscalCodigoDane &&
+                    thirdParty.departamentoFiscal
+                      ? {
+                          id: thirdParty.municipioFiscalId,
+                          daneCode: thirdParty.municipioFiscalCodigoDane,
+                          name: thirdParty.municipioFiscalNombre,
+                          departmentDaneCode:
+                            thirdParty.departamentoFiscalCodigoDane,
+                          departmentName: thirdParty.departamentoFiscal,
+                        }
+                      : null,
+                  catalogId: thirdParty.catalogoMunicipioFiscalId,
+                  catalogVersion: thirdParty.catalogoMunicipioFiscalVersion,
+                  capturedAt:
+                    thirdParty.ubicacionFiscalCapturadaEn?.toISOString() ??
+                    null,
+                },
               }
             : null,
           paymentDeclaration: paymentDeclaration
@@ -432,6 +586,7 @@ function addFrozenBuyerMismatch(
   path: string,
   frozenValue: string | null,
   currentValue: string | null,
+  code: PreparationSourceIntegrityIssue['code'] = 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT',
 ): void {
   if (
     frozenValue !== null &&
@@ -439,7 +594,7 @@ function addFrozenBuyerMismatch(
     frozenValue !== currentValue
   ) {
     issues.push({
-      code: 'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT',
+      code,
       path,
     });
   }

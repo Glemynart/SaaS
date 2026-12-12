@@ -74,6 +74,45 @@ describe('electronic invoice preparation API client', () => {
     expect(electronicInvoicePreparationApiContract.isPreparationDraft(nullableDraft)).toBe(true);
   });
 
+  it('requires a dated, versioned DANE reference for a frozen buyer municipality', () => {
+    const valid = structuredClone(electronicInvoicePreparationDraftFixture());
+    valid.buyer.fiscalLocationSnapshot = {
+      source: 'BILLING_FROZEN_SNAPSHOT',
+      address: 'Dirección fiscal declarada',
+      municipality: {
+        id: 'municipality-a',
+        daneCode: '05001',
+        name: 'Medellín',
+        departmentDaneCode: '05',
+        departmentName: 'Antioquia',
+      },
+      catalogId: 'DANE_DIVIPOLA_MGN_2025',
+      catalogVersion: '2025',
+      capturedAt: '2026-12-02T11:00:00.000Z',
+    };
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(valid)).toBe(true);
+
+    const missingVersion = structuredClone(valid);
+    missingVersion.buyer.fiscalLocationSnapshot.catalogVersion = null;
+    const malformedCode = structuredClone(valid);
+    malformedCode.buyer.fiscalLocationSnapshot.municipality!.daneCode = '5001';
+    const undated = structuredClone(valid);
+    undated.buyer.fiscalLocationSnapshot.capturedAt = null;
+
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(missingVersion)).toBe(false);
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(malformedCode)).toBe(false);
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(undated)).toBe(false);
+  });
+
+  it('does not let historical absence conceal values and keeps inconsistent evidence inspectable', () => {
+    const draft = structuredClone(electronicInvoicePreparationDraftFixture());
+    draft.buyer.fiscalLocationSnapshot.address = 'Ubicación heredada sin captura';
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(draft)).toBe(false);
+
+    draft.buyer.fiscalLocationSnapshot.source = 'INCONSISTENT_SNAPSHOT';
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(draft)).toBe(true);
+  });
+
   it('rejects unknown catalog references and impossible issuance claims', () => {
     const valid = electronicInvoicePreparationDraftFixture();
     const unknownCatalog = structuredClone(valid) as unknown as {

@@ -48,6 +48,27 @@ export function TerceroDetail({
         <Row label="Teléfono" value={tercero.telefono || '—'} />
         <Row label="Dirección" value={tercero.direccion || '—'} />
         <Row label="Municipio" value={municipioNombre || tercero.municipioId || '—'} />
+        <Row label="Dirección fiscal declarada" value={tercero.direccionFiscal || '—'} />
+        <Row
+          label="Municipio fiscal declarado"
+          value={
+            tercero.municipioFiscalNombre
+              ? `${tercero.municipioFiscalNombre} — ${tercero.departamentoFiscal ?? 'Departamento no disponible'} (${tercero.municipioFiscalCodigoDane ?? 'código no disponible'})`
+              : '—'
+          }
+        />
+        <Row
+          label="Procedencia de referencia municipal fiscal"
+          value={
+            tercero.catalogoMunicipioFiscalId && tercero.catalogoMunicipioFiscalVersion
+              ? `${tercero.catalogoMunicipioFiscalId} ${tercero.catalogoMunicipioFiscalVersion}; declarado el ${tercero.ubicacionFiscalCapturadaEn ? new Date(tercero.ubicacionFiscalCapturadaEn).toLocaleDateString('es-CO') : 'sin fecha'}`
+              : 'Sin referencia municipal fiscal declarada'
+          }
+        />
+        <p className="border-b border-border-soft pb-3 text-xs text-muted-foreground">
+          La referencia DANE describe el dato capturado; no implica validación ni aceptación por la
+          DIAN.
+        </p>
         <Row
           label="Responsabilidades fiscales"
           value={tercero.responsabilidadesFiscales.join(', ') || '—'}

@@ -832,6 +832,28 @@ export class BillingService {
         terceroTipoPersonaSnapshot: thirdParty.tipoPersona,
         terceroNumeroDocumentoSnapshot: thirdParty.numeroDocumento,
         terceroDigitoVerificacionSnapshot: thirdParty.digitoVerificacion,
+        // Only the explicit fiscal declaration is frozen. Contact/commercial
+        // address and municipality are deliberately not used as fallbacks.
+        terceroDireccionFiscalSnapshot: thirdParty.direccionFiscal ?? null,
+        terceroMunicipioFiscalIdSnapshot: thirdParty.municipioFiscalId ?? null,
+        terceroMunicipioFiscalCodigoDaneSnapshot:
+          thirdParty.municipioFiscalCodigoDane ?? null,
+        terceroMunicipioFiscalNombreSnapshot:
+          thirdParty.municipioFiscalNombre ?? null,
+        terceroDepartamentoFiscalCodigoDaneSnapshot:
+          thirdParty.departamentoFiscalCodigoDane ?? null,
+        terceroDepartamentoFiscalSnapshot:
+          thirdParty.departamentoFiscal ?? null,
+        terceroCatalogoMunicipioFiscalIdSnapshot:
+          thirdParty.catalogoMunicipioFiscalId ?? null,
+        terceroCatalogoMunicipioFiscalVersionSnapshot:
+          thirdParty.catalogoMunicipioFiscalVersion ?? null,
+        terceroUbicacionFiscalOrigenSnapshot:
+          thirdParty.ubicacionFiscalCapturadaEn
+            ? 'THIRD_PARTY_DECLARED_FISCAL_LOCATION'
+            : null,
+        terceroUbicacionFiscalCapturadaEnSnapshot:
+          thirdParty.ubicacionFiscalCapturadaEn ?? null,
       },
       include: { items: true, customer: true, tercero: true },
     });

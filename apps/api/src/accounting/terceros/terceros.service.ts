@@ -15,6 +15,10 @@ import { CreateTerceroDto } from './dto/create-tercero.dto';
 import { UpdateTerceroDto } from './dto/update-tercero.dto';
 import { TerceroQueryDto } from './dto/tercero-query.dto';
 import { TipoPersona } from '@prisma/client';
+import { DIVIPOLA_MGN_2025_MUNICIPALITIES } from '../../dane/divipola-mgn-2025';
+
+const DANE_MUNICIPALITY_CATALOG_ID = 'DANE_DIVIPOLA_MGN_2025';
+const DANE_MUNICIPALITY_CATALOG_VERSION = '2025';
 
 @Injectable()
 export class TercerosService {
@@ -34,6 +38,12 @@ export class TercerosService {
         dto.numeroDocumento,
       );
       await this.ensureMunicipio(tx, dto.municipioId);
+      const fiscalMunicipality = dto.municipioFiscalId
+        ? await this.resolveFiscalMunicipality(tx, dto.municipioFiscalId)
+        : null;
+      const fiscalAddress = this.trimOptional(dto.direccionFiscal);
+      const fiscalLocationCapturedAt =
+        fiscalAddress || fiscalMunicipality ? new Date() : null;
 
       const tercero = await tx.tercero.create({
         data: {
@@ -60,6 +70,20 @@ export class TercerosService {
           telefono: dto.telefono,
           direccion: dto.direccion,
           municipioId: dto.municipioId,
+          direccionFiscal: fiscalAddress,
+          municipioFiscalId: fiscalMunicipality?.id ?? null,
+          municipioFiscalCodigoDane: fiscalMunicipality?.codigo ?? null,
+          municipioFiscalNombre: fiscalMunicipality?.nombre ?? null,
+          departamentoFiscalCodigoDane:
+            fiscalMunicipality?.departamentoCodigo ?? null,
+          departamentoFiscal: fiscalMunicipality?.departamento ?? null,
+          catalogoMunicipioFiscalId: fiscalMunicipality
+            ? DANE_MUNICIPALITY_CATALOG_ID
+            : null,
+          catalogoMunicipioFiscalVersion: fiscalMunicipality
+            ? DANE_MUNICIPALITY_CATALOG_VERSION
+            : null,
+          ubicacionFiscalCapturadaEn: fiscalLocationCapturedAt,
           ...(dto.activo !== undefined && { activo: dto.activo }),
         },
       });
@@ -73,6 +97,13 @@ export class TercerosService {
           metadata: {
             tipoDocumento: tercero.tipoDocumento,
             numeroDocumento: tercero.numeroDocumento,
+            ubicacionFiscalDeclarada: Boolean(
+              fiscalAddress || fiscalMunicipality,
+            ),
+            ...(fiscalMunicipality && {
+              ubicacionFiscalCatalogId: DANE_MUNICIPALITY_CATALOG_ID,
+              ubicacionFiscalCatalogVersion: DANE_MUNICIPALITY_CATALOG_VERSION,
+            }),
           },
         },
         tx,
@@ -144,6 +175,25 @@ export class TercerosService {
       });
       if (dto.municipioId) await this.ensureMunicipio(tx, dto.municipioId);
 
+      const fiscalAddressProvided = dto.direccionFiscal !== undefined;
+      const fiscalMunicipalityProvided = dto.municipioFiscalId !== undefined;
+      const fiscalAddress = fiscalAddressProvided
+        ? this.trimOptional(dto.direccionFiscal)
+        : current.direccionFiscal;
+      const fiscalMunicipalityId = fiscalMunicipalityProvided
+        ? this.trimOptional(dto.municipioFiscalId)
+        : current.municipioFiscalId;
+      const fiscalMunicipality =
+        fiscalMunicipalityProvided && fiscalMunicipalityId
+          ? await this.resolveFiscalMunicipality(tx, fiscalMunicipalityId)
+          : null;
+      const fiscalLocationCapturedAt =
+        fiscalAddressProvided || fiscalMunicipalityProvided
+          ? fiscalAddress || fiscalMunicipalityId
+            ? new Date()
+            : null
+          : current.ubicacionFiscalCapturadaEn;
+
       const updated = await tx.tercero.update({
         where: { id: current.id },
         data: {
@@ -195,6 +245,24 @@ export class TercerosService {
           ...(dto.municipioId !== undefined && {
             municipioId: dto.municipioId,
           }),
+          ...(fiscalAddressProvided && { direccionFiscal: fiscalAddress }),
+          ...(fiscalMunicipalityProvided && {
+            municipioFiscalId: fiscalMunicipality?.id ?? null,
+            municipioFiscalCodigoDane: fiscalMunicipality?.codigo ?? null,
+            municipioFiscalNombre: fiscalMunicipality?.nombre ?? null,
+            departamentoFiscalCodigoDane:
+              fiscalMunicipality?.departamentoCodigo ?? null,
+            departamentoFiscal: fiscalMunicipality?.departamento ?? null,
+            catalogoMunicipioFiscalId: fiscalMunicipality
+              ? DANE_MUNICIPALITY_CATALOG_ID
+              : null,
+            catalogoMunicipioFiscalVersion: fiscalMunicipality
+              ? DANE_MUNICIPALITY_CATALOG_VERSION
+              : null,
+          }),
+          ...((fiscalAddressProvided || fiscalMunicipalityProvided) && {
+            ubicacionFiscalCapturadaEn: fiscalLocationCapturedAt,
+          }),
           ...(dto.activo !== undefined && { activo: dto.activo }),
         },
       });
@@ -205,6 +273,24 @@ export class TercerosService {
           action: 'TERCERO_UPDATE',
           entityType: 'Tercero',
           entityId: updated.id,
+          metadata: {
+            ...(fiscalAddressProvided || fiscalMunicipalityProvided
+              ? {
+                  ubicacionFiscalCamposActualizados: [
+                    ...(fiscalAddressProvided ? ['direccionFiscal'] : []),
+                    ...(fiscalMunicipalityProvided
+                      ? ['municipioFiscalId']
+                      : []),
+                  ],
+                  ubicacionFiscalCatalogId: fiscalMunicipality
+                    ? DANE_MUNICIPALITY_CATALOG_ID
+                    : null,
+                  ubicacionFiscalCatalogVersion: fiscalMunicipality
+                    ? DANE_MUNICIPALITY_CATALOG_VERSION
+                    : null,
+                }
+              : {}),
+          },
         },
         tx,
       );
@@ -295,5 +381,60 @@ export class TercerosService {
       select: { id: true },
     });
     if (!municipio) throw new BadRequestException('Municipio no encontrado');
+  }
+
+  private trimOptional(value?: string | null): string | null {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : null;
+  }
+
+  private async resolveFiscalMunicipality(
+    tx: TenantPrismaClient,
+    municipioId: string,
+  ) {
+    const municipality = await tx.municipioDane.findUnique({
+      where: { id: municipioId },
+      select: { id: true, codigo: true, nombre: true, departamento: true },
+    });
+    if (!municipality) {
+      throw new BadRequestException(
+        'El municipio de la ubicación fiscal no existe en el catálogo local.',
+      );
+    }
+
+    const matches = DIVIPOLA_MGN_2025_MUNICIPALITIES.filter(
+      (candidate) => candidate.codigo === municipality.codigo,
+    );
+    if (matches.length !== 1) {
+      throw new ConflictException(
+        'El municipio no tiene una referencia única en DANE DIVIPOLA MGN 2025.',
+      );
+    }
+
+    const reference = matches[0];
+    if (
+      !/^\d{5}$/.test(municipality.codigo) ||
+      municipality.codigo.slice(0, 2) !== reference.departamentoCodigo ||
+      this.normalizeCatalogName(municipality.nombre) !==
+        this.normalizeCatalogName(reference.nombre) ||
+      this.normalizeCatalogName(municipality.departamento) !==
+        this.normalizeCatalogName(reference.departamento)
+    ) {
+      throw new ConflictException(
+        'El municipio del catálogo local difiere de DANE DIVIPOLA MGN 2025.',
+      );
+    }
+
+    return {
+      id: municipality.id,
+      codigo: reference.codigo,
+      nombre: reference.nombre,
+      departamentoCodigo: reference.departamentoCodigo,
+      departamento: reference.departamento,
+    };
+  }
+
+  private normalizeCatalogName(value: string): string {
+    return value.normalize('NFKC').trim().toLocaleLowerCase('es-CO');
   }
 }

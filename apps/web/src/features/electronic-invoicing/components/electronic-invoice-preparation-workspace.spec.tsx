@@ -350,6 +350,13 @@ describe('electronic invoice preparation administrative workspace', () => {
             personType: 'NATURAL',
             address: null,
             municipality: null,
+            fiscalLocation: {
+              address: null,
+              municipality: null,
+              catalogId: null,
+              catalogVersion: null,
+              capturedAt: null,
+            },
           },
         },
         personType: {

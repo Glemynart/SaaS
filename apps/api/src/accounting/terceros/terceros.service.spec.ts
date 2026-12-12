@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
@@ -153,6 +154,92 @@ describe('TercerosService tenant isolation', () => {
       expect.objectContaining({ action: 'TERCERO_CREATE' }),
       tx,
     );
+  });
+
+  it('stores an explicitly selected fiscal location from the pinned DANE catalog', async () => {
+    tx.municipioDane.findUnique
+      .mockResolvedValueOnce({
+        id: 'municipio-comercial',
+        codigo: '11001',
+        nombre: 'Bogotá, D.C.',
+        departamento: 'Bogotá, D.C.',
+      })
+      .mockResolvedValueOnce({
+        id: 'municipio-medellin',
+        codigo: '05001',
+        nombre: 'Medellín',
+        departamento: 'Antioquia',
+      });
+    const dto = {
+      tipoDocumento: TipoDocIdentidad.NIT,
+      numeroDocumento: '900000002',
+      tipoPersona: TipoPersona.JURIDICA,
+      razonSocial: 'Comprador de prueba',
+      direccion: 'Dirección comercial',
+      municipioId: 'municipio-comercial',
+      direccionFiscal: '  Calle fiscal 123  ',
+      municipioFiscalId: 'municipio-medellin',
+    } as CreateTerceroDto;
+
+    await service.create('tenant-a', 'user-a', dto);
+
+    const createCall = (
+      tx.tercero.create.mock.calls as unknown as unknown[][]
+    )[0]?.[0] as {
+      data: Record<string, unknown>;
+    };
+    expect(createCall.data).toMatchObject({
+      direccion: 'Dirección comercial',
+      municipioId: 'municipio-comercial',
+      direccionFiscal: 'Calle fiscal 123',
+      municipioFiscalId: 'municipio-medellin',
+      municipioFiscalCodigoDane: '05001',
+      municipioFiscalNombre: 'Medellín',
+      departamentoFiscalCodigoDane: '05',
+      departamentoFiscal: 'Antioquia',
+      catalogoMunicipioFiscalId: 'DANE_DIVIPOLA_MGN_2025',
+      catalogoMunicipioFiscalVersion: '2025',
+    });
+    expect(
+      (audit.log.mock.calls as unknown as unknown[][])[0]?.[0],
+    ).not.toHaveProperty('metadata.direccionFiscal');
+  });
+
+  it('rejects a fiscal municipality that is absent from the persisted DANE catalog', async () => {
+    tx.municipioDane.findUnique.mockResolvedValueOnce(null);
+    const dto = {
+      tipoDocumento: TipoDocIdentidad.NIT,
+      numeroDocumento: '900000003',
+      tipoPersona: TipoPersona.JURIDICA,
+      razonSocial: 'Comprador de prueba',
+      municipioFiscalId: 'foreign-municipality',
+    } as CreateTerceroDto;
+
+    await expect(
+      service.create('tenant-a', 'user-a', dto),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(tx.tercero.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects DANE code/name/department drift instead of trusting a mutable master row', async () => {
+    tx.municipioDane.findUnique.mockResolvedValueOnce({
+      id: 'municipio-medellin',
+      codigo: '05001',
+      nombre: 'Medellín',
+      departamento: 'Cundinamarca',
+    });
+    const dto = {
+      tipoDocumento: TipoDocIdentidad.NIT,
+      numeroDocumento: '900000004',
+      tipoPersona: TipoPersona.JURIDICA,
+      razonSocial: 'Comprador de prueba',
+      municipioFiscalId: 'municipio-medellin',
+    } as CreateTerceroDto;
+
+    await expect(
+      service.create('tenant-a', 'user-a', dto),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.tercero.create).not.toHaveBeenCalled();
   });
 
   it('rejects third party creation if its transactional audit fails', async () => {

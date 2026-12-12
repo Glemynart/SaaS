@@ -5,6 +5,7 @@ import {
   IsEnum,
   IsEmail,
   IsArray,
+  MaxLength,
 } from 'class-validator';
 import { TipoPersona } from '@prisma/client';
 
@@ -40,6 +41,10 @@ export class UpdateTerceroDto {
   @IsString() @IsOptional() telefono?: string;
   @IsString() @IsOptional() direccion?: string;
   @IsString() @IsOptional() municipioId?: string;
+
+  // These fields never reuse the third party's commercial/contact address.
+  @IsString() @MaxLength(500) @IsOptional() direccionFiscal?: string | null;
+  @IsString() @IsOptional() municipioFiscalId?: string | null;
 
   @IsBoolean() @IsOptional() activo?: boolean;
 }

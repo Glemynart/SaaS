@@ -545,7 +545,7 @@ describe('BillingService', () => {
     ],
   });
 
-  function prepareIssueMocks() {
+  function prepareIssueMocks(fiscalLocation: Record<string, unknown> = {}) {
     txMock.invoice.findFirst.mockResolvedValue(preparedInvoice());
     txMock.customer.findFirst.mockImplementation(
       ({ where }: { where: Record<string, unknown> }) =>
@@ -572,9 +572,12 @@ describe('BillingService', () => {
       segundoNombre: null,
       primerApellido: null,
       segundoApellido: null,
+      direccion: 'Dirección comercial, nunca fiscal por fallback',
+      municipioId: 'commercial-municipality',
       activo: true,
       esCliente: true,
       deletedAt: null,
+      ...fiscalLocation,
     });
     txMock.periodoContable.findFirst.mockImplementation((input: unknown) => {
       periodQueryInputs.push(input);
@@ -644,12 +647,59 @@ describe('BillingService', () => {
       customerNitSnapshot: '900123456-7',
       terceroRazonSocialSnapshot: 'Cliente Demo SAS',
       terceroTipoPersonaSnapshot: 'JURIDICA',
+      terceroDireccionFiscalSnapshot: null,
+      terceroMunicipioFiscalIdSnapshot: null,
+      terceroMunicipioFiscalCodigoDaneSnapshot: null,
+      terceroMunicipioFiscalNombreSnapshot: null,
+      terceroDepartamentoFiscalCodigoDaneSnapshot: null,
+      terceroDepartamentoFiscalSnapshot: null,
+      terceroCatalogoMunicipioFiscalIdSnapshot: null,
+      terceroCatalogoMunicipioFiscalVersionSnapshot: null,
+      terceroUbicacionFiscalOrigenSnapshot: null,
+      terceroUbicacionFiscalCapturadaEnSnapshot: null,
     });
     expect(result).toEqual(
       expect.objectContaining({
         comprobanteContable: { id: 'voucher-1', numero: 1 },
       }),
     );
+  });
+
+  it('freezes only the third party declared fiscal location when issuing', async () => {
+    const capturedAt = new Date('2026-12-10T18:30:00.000Z');
+    prepareIssueMocks({
+      direccionFiscal: 'Calle fiscal 10',
+      municipioFiscalId: 'municipio-medellin',
+      municipioFiscalCodigoDane: '05001',
+      municipioFiscalNombre: 'Medellín',
+      departamentoFiscalCodigoDane: '05',
+      departamentoFiscal: 'Antioquia',
+      catalogoMunicipioFiscalId: 'DANE_DIVIPOLA_MGN_2025',
+      catalogoMunicipioFiscalVersion: '2025',
+      ubicacionFiscalCapturadaEn: capturedAt,
+    });
+
+    await service.updateInvoiceStatus('tenant-1', 'user-1', 'invoice-1', {
+      status: PrismaInvoiceStatus.ISSUED,
+    });
+
+    const invoiceUpdate = invoiceUpdateInputs[0] as {
+      data: Record<string, unknown>;
+    };
+    expect(invoiceUpdate.data).toMatchObject({
+      terceroDireccionFiscalSnapshot: 'Calle fiscal 10',
+      terceroMunicipioFiscalIdSnapshot: 'municipio-medellin',
+      terceroMunicipioFiscalCodigoDaneSnapshot: '05001',
+      terceroMunicipioFiscalNombreSnapshot: 'Medellín',
+      terceroDepartamentoFiscalCodigoDaneSnapshot: '05',
+      terceroDepartamentoFiscalSnapshot: 'Antioquia',
+      terceroCatalogoMunicipioFiscalIdSnapshot: 'DANE_DIVIPOLA_MGN_2025',
+      terceroCatalogoMunicipioFiscalVersionSnapshot: '2025',
+      terceroUbicacionFiscalOrigenSnapshot:
+        'THIRD_PARTY_DECLARED_FISCAL_LOCATION',
+      terceroUbicacionFiscalCapturadaEnSnapshot: capturedAt,
+    });
+    expect(registeredVoucherInputs).toHaveLength(1);
   });
 
   it('usa la fecha calendario de Bogotá al seleccionar el período contable', async () => {

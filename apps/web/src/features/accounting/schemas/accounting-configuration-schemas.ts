@@ -64,6 +64,8 @@ export const terceroSchema = z
     telefono: z.string().trim().optional(),
     direccion: z.string().trim().optional(),
     municipioId: z.string().optional(),
+    direccionFiscal: z.string().trim().max(500).optional(),
+    municipioFiscalId: z.string().optional(),
     activo: z.boolean().optional(),
   })
   .superRefine((data, context) => {

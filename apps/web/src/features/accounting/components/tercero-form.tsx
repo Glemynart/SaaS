@@ -43,6 +43,8 @@ function emptyValues(): TerceroFormData {
     telefono: '',
     direccion: '',
     municipioId: '',
+    direccionFiscal: '',
+    municipioFiscalId: '',
     activo: true,
   };
 }
@@ -87,6 +89,8 @@ export function TerceroForm({ initialData, onSubmit, isLoading }: TerceroFormPro
             telefono: initialData.telefono ?? '',
             direccion: initialData.direccion ?? '',
             municipioId: initialData.municipioId ?? '',
+            direccionFiscal: initialData.direccionFiscal ?? '',
+            municipioFiscalId: initialData.municipioFiscalId ?? '',
             activo: initialData.activo,
           }
         : emptyValues(),
@@ -224,6 +228,40 @@ export function TerceroForm({ initialData, onSubmit, isLoading }: TerceroFormPro
               {municipios?.map((municipio) => (
                 <option key={municipio.id} value={municipio.id}>
                   {municipio.nombre} — {municipio.departamento}
+                </option>
+              ))}
+            </Select>
+          </FormField>
+        </div>
+      </fieldset>
+
+      <fieldset className="space-y-4 rounded-md border border-border-soft p-4">
+        <legend className="px-1 text-sm font-semibold text-foreground">
+          Ubicación fiscal declarada (opcional)
+        </legend>
+        <p className="text-sm text-muted-foreground">
+          Captura independiente de la dirección comercial o de contacto. Se conserva como dato
+          declarado y la selección municipal se registra con referencia DANE DIVIPOLA MGN 2025; esto
+          no constituye validación por la DIAN.
+        </p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField
+            label="Dirección fiscal declarada"
+            error={errors.direccionFiscal?.message}
+            className="sm:col-span-2"
+          >
+            <Input maxLength={500} {...register('direccionFiscal')} />
+          </FormField>
+          <FormField
+            label="Municipio de la ubicación fiscal"
+            error={errors.municipioFiscalId?.message}
+            className="sm:col-span-2"
+          >
+            <Select disabled={isLoadingMunicipios} {...register('municipioFiscalId')}>
+              <option value="">Sin municipio fiscal declarado</option>
+              {municipios?.map((municipio) => (
+                <option key={municipio.id} value={municipio.id}>
+                  {municipio.nombre} — {municipio.departamento} ({municipio.codigo})
                 </option>
               ))}
             </Select>

@@ -1,4 +1,4 @@
-import type { ElectronicInvoicePreparationDraftV2 } from '@saas/types';
+import type { ElectronicInvoicePreparationDraftV3 } from '@saas/types';
 
 const pendingCurrency = {
   status: 'PENDING',
@@ -16,9 +16,17 @@ const pendingDocumentType = {
   reason: 'EVALUATION_DATE_UNAVAILABLE',
 } as const;
 
-export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePreparationDraftV2 {
+const pendingMunicipality = {
+  status: 'PENDING',
+  catalogId: 'DIAN_FE_MUNICIPALITY',
+  source: 'DIAN_FE_TOOLBOX',
+  catalogVersion: null,
+  reason: 'EVALUATION_DATE_UNAVAILABLE',
+} as const;
+
+export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePreparationDraftV3 {
   return {
-    contractVersion: 'electronic-invoice-preparation-draft/v2',
+    contractVersion: 'electronic-invoice-preparation-draft/v3',
     status: 'INCOMPLETE',
     context: {
       tenantId: 'tenant-synthetic-1',
@@ -46,7 +54,10 @@ export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePre
       thirdPartyId: null,
     },
     issuer: {
-      source: 'CURRENT_TENANT_MASTER',
+      source: 'TENANT_TAX_IDENTITY',
+      locationSource: 'NOT_CONFIGURED',
+      municipalityCatalog: null,
+      municipalityReference: pendingMunicipality,
       legalName: 'Empresa Sintética S.A.S.',
       taxId: '900000000',
       verificationDigit: '1',
@@ -69,6 +80,15 @@ export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePre
           verificationDigit: null,
         },
       },
+      fiscalLocationSnapshot: {
+        source: 'NOT_CAPTURED_HISTORICALLY',
+        address: null,
+        municipality: null,
+        catalogId: null,
+        catalogVersion: null,
+        capturedAt: null,
+      },
+      fiscalLocationReference: pendingMunicipality,
       currentMasterSuggestions: {
         customer: null,
         thirdParty: null,

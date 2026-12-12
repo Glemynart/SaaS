@@ -101,6 +101,16 @@ function makeFixture(
             terceroTipoPersonaSnapshot: null,
             terceroNumeroDocumentoSnapshot: '900000001',
             terceroDigitoVerificacionSnapshot: '1',
+            terceroDireccionFiscalSnapshot: null,
+            terceroMunicipioFiscalIdSnapshot: null,
+            terceroMunicipioFiscalCodigoDaneSnapshot: null,
+            terceroMunicipioFiscalNombreSnapshot: null,
+            terceroDepartamentoFiscalCodigoDaneSnapshot: null,
+            terceroDepartamentoFiscalSnapshot: null,
+            terceroCatalogoMunicipioFiscalIdSnapshot: null,
+            terceroCatalogoMunicipioFiscalVersionSnapshot: null,
+            terceroUbicacionFiscalOrigenSnapshot: null,
+            terceroUbicacionFiscalCapturadaEnSnapshot: null,
             items: [
               {
                 id: 'line-a',
@@ -149,6 +159,15 @@ function makeFixture(
             digitoVerificacion: '1',
             tipoPersona: 'JURIDICA',
             direccion: 'Carrera 2',
+            direccionFiscal: 'Dirección fiscal actual',
+            municipioFiscalId: 'fiscal-municipality-current',
+            municipioFiscalCodigoDane: '05001',
+            municipioFiscalNombre: 'Medellín',
+            departamentoFiscalCodigoDane: '05',
+            departamentoFiscal: 'Antioquia',
+            catalogoMunicipioFiscalId: 'DANE_DIVIPOLA_MGN_2025',
+            catalogoMunicipioFiscalVersion: '2025',
+            ubicacionFiscalCapturadaEn: new Date('2026-12-01T12:00:00.000Z'),
             municipio: null,
           });
         }),
@@ -217,6 +236,8 @@ describe('ElectronicInvoicePreparationService', () => {
     expect(f.getCapturedTenantSelect()).not.toHaveProperty('municipio');
     expect(f.getCapturedInvoiceSelect()).toMatchObject({
       terceroTipoPersonaSnapshot: true,
+      terceroDireccionFiscalSnapshot: true,
+      terceroUbicacionFiscalCapturadaEnSnapshot: true,
     });
     expect(f.prisma.perfilEmisorElectronico.findFirst).toHaveBeenCalledWith({
       where: { tenantId: 'tenant-a', ambiente: 'PRODUCCION' },
@@ -243,6 +264,9 @@ describe('ElectronicInvoicePreparationService', () => {
     });
     expect(f.getCapturedThirdPartySelect()).toMatchObject({
       tipoPersona: true,
+      direccionFiscal: true,
+      municipioFiscalCodigoDane: true,
+      catalogoMunicipioFiscalVersion: true,
     });
     expect(f.preflight.evaluateBillingInvoice).toHaveBeenCalledWith(
       'invoice-a',
@@ -419,6 +443,15 @@ describe('ElectronicInvoicePreparationService', () => {
       digitoVerificacion: '2',
       tipoPersona: 'JURIDICA',
       direccion: 'Carrera 2',
+      direccionFiscal: 'Dirección fiscal actual',
+      municipioFiscalId: 'fiscal-municipality-current',
+      municipioFiscalCodigoDane: '05001',
+      municipioFiscalNombre: 'Medellín',
+      departamentoFiscalCodigoDane: '05',
+      departamentoFiscal: 'Antioquia',
+      catalogoMunicipioFiscalId: 'DANE_DIVIPOLA_MGN_2025',
+      catalogoMunicipioFiscalVersion: '2025',
+      ubicacionFiscalCapturadaEn: new Date('2026-12-01T12:00:00.000Z'),
       municipio: null,
     });
 
@@ -468,6 +501,25 @@ describe('ElectronicInvoicePreparationService', () => {
       documentNumber: '900000001',
       verificationDigit: '1',
     });
+    expect(draft.buyer.fiscalLocationSnapshot).toMatchObject({
+      source: 'NOT_CAPTURED_HISTORICALLY',
+      address: null,
+      municipality: null,
+    });
+    expect(
+      draft.buyer.currentMasterSuggestions.thirdParty?.fiscalLocation,
+    ).toMatchObject({
+      address: 'Dirección fiscal actual',
+      municipality: {
+        daneCode: '05001',
+        departmentDaneCode: '05',
+      },
+      catalogId: 'DANE_DIVIPOLA_MGN_2025',
+      catalogVersion: '2025',
+    });
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({ code: 'BUYER_FISCAL_LOCATION_REQUIRED' }),
+    );
     expect(draft.buyer.currentMasterSuggestions.thirdParty?.personType).toBe(
       'JURIDICA',
     );
@@ -537,6 +589,120 @@ describe('ElectronicInvoicePreparationService', () => {
       }),
     );
     expect(draft.candidateSnapshotV2.status).toBe('NOT_BUILDABLE');
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+  });
+
+  it('uses a frozen buyer fiscal location and reports differences from the current master', async () => {
+    const capturedAt = new Date('2026-12-02T11:00:00.000Z');
+    const f = makeFixture(UserRole.ADMIN, {
+      terceroDireccionFiscalSnapshot: 'Dirección congelada 1',
+      terceroMunicipioFiscalIdSnapshot: 'frozen-municipality',
+      terceroMunicipioFiscalCodigoDaneSnapshot: '05001',
+      terceroMunicipioFiscalNombreSnapshot: 'Medellín',
+      terceroDepartamentoFiscalCodigoDaneSnapshot: '05',
+      terceroDepartamentoFiscalSnapshot: 'Antioquia',
+      terceroCatalogoMunicipioFiscalIdSnapshot: 'DANE_DIVIPOLA_MGN_2025',
+      terceroCatalogoMunicipioFiscalVersionSnapshot: '2025',
+      terceroUbicacionFiscalOrigenSnapshot:
+        'THIRD_PARTY_DECLARED_FISCAL_LOCATION',
+      terceroUbicacionFiscalCapturadaEnSnapshot: capturedAt,
+    });
+
+    const draft = await f.service.buildDraft('invoice-a', 'PRODUCCION');
+
+    expect(draft.buyer.fiscalLocationSnapshot).toEqual({
+      source: 'BILLING_FROZEN_SNAPSHOT',
+      address: 'Dirección congelada 1',
+      municipality: {
+        id: 'frozen-municipality',
+        daneCode: '05001',
+        name: 'Medellín',
+        departmentDaneCode: '05',
+        departmentName: 'Antioquia',
+      },
+      catalogId: 'DANE_DIVIPOLA_MGN_2025',
+      catalogVersion: '2025',
+      capturedAt: capturedAt.toISOString(),
+    });
+    expect(
+      draft.buyer.currentMasterSuggestions.thirdParty?.fiscalLocation.address,
+    ).toBe('Dirección fiscal actual');
+    expect(draft.buyer.fiscalLocationReference).toMatchObject({
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_MUNICIPALITY',
+      reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+      candidate: {
+        status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
+        label: 'MEDELLÍN',
+      },
+    });
+    expect(draft.sourceIntegrity.issues).toContainEqual({
+      code: 'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+      path: 'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.address',
+    });
+    expect(draft.sourceIntegrity.issues).toContainEqual({
+      code: 'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+      path: 'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.municipalityId',
+    });
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    expect(draft.sideEffects).toMatchObject({
+      databaseWrites: false,
+      ledgerEntriesCreated: false,
+      numberingConsumed: false,
+      transmissionsCreated: false,
+    });
+  });
+
+  it('marks a buyer fiscal-location snapshot inconsistent when provenance is missing', async () => {
+    const f = makeFixture(UserRole.ADMIN, {
+      terceroDireccionFiscalSnapshot: 'Dirección sin origen congelado',
+    });
+
+    const draft = await f.service.buildDraft('invoice-a', 'PRODUCCION');
+
+    expect(draft.buyer.fiscalLocationSnapshot).toMatchObject({
+      source: 'INCONSISTENT_SNAPSHOT',
+      address: 'Dirección sin origen congelado',
+      capturedAt: null,
+    });
+    expect(draft.sourceIntegrity.issues).toContainEqual({
+      code: 'BUYER_FISCAL_LOCATION_SNAPSHOT_INVALID',
+      path: 'buyer.fiscalLocationSnapshot',
+    });
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({ code: 'BUYER_FISCAL_LOCATION_REQUIRED' }),
+    );
+    expect(
+      draft.buyer.currentMasterSuggestions.thirdParty?.fiscalLocation.address,
+    ).toBe('Dirección fiscal actual');
+  });
+
+  it('rejects a frozen DANE snapshot whose code and municipality do not match', async () => {
+    const f = makeFixture(UserRole.ADMIN, {
+      terceroDireccionFiscalSnapshot: 'Dirección fiscal congelada',
+      terceroMunicipioFiscalIdSnapshot: 'municipio-fiscal',
+      terceroMunicipioFiscalCodigoDaneSnapshot: '05002',
+      terceroMunicipioFiscalNombreSnapshot: 'Medellín',
+      terceroDepartamentoFiscalCodigoDaneSnapshot: '05',
+      terceroDepartamentoFiscalSnapshot: 'Antioquia',
+      terceroCatalogoMunicipioFiscalIdSnapshot: 'DANE_DIVIPOLA_MGN_2025',
+      terceroCatalogoMunicipioFiscalVersionSnapshot: '2025',
+      terceroUbicacionFiscalOrigenSnapshot:
+        'THIRD_PARTY_DECLARED_FISCAL_LOCATION',
+      terceroUbicacionFiscalCapturadaEnSnapshot: new Date(
+        '2026-12-02T11:00:00.000Z',
+      ),
+    });
+
+    const draft = await f.service.buildDraft('invoice-a', 'PRODUCCION');
+
+    expect(draft.buyer.fiscalLocationSnapshot.source).toBe(
+      'INCONSISTENT_SNAPSHOT',
+    );
+    expect(draft.sourceIntegrity.issues).toContainEqual({
+      code: 'BUYER_FISCAL_LOCATION_SNAPSHOT_INVALID',
+      path: 'buyer.fiscalLocationSnapshot',
+    });
     expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
   });
 });

@@ -1,6 +1,6 @@
 import { FISCAL_PAYMENT_MEANS_DECLARATION_VALUES } from '@saas/types';
 import type {
-  ElectronicInvoicePreparationDraftV2,
+  ElectronicInvoicePreparationDraftV3,
   FiscalDecimalV2,
   FiscalPaymentCaptureStageV1,
   FiscalCatalogCandidateV2,
@@ -75,6 +75,8 @@ const pendingCodes: readonly PreparationPendingCodeV2[] = [
   'ISSUER_PROFILE_NOT_CONFIGURED',
   'ISSUER_IDENTIFICATION_TYPE_MAPPING',
   'ISSUER_MUNICIPALITY_REFERENCE',
+  'BUYER_FISCAL_LOCATION_REQUIRED',
+  'BUYER_MUNICIPALITY_REFERENCE',
   'ISSUER_TAX_RESPONSIBILITY_MAPPING',
   'BUYER_IDENTIFICATION_TYPE_MAPPING',
   'BUYER_PERSON_TYPE_MAPPING',
@@ -221,12 +223,12 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(isString);
 }
 
-function isPreparationDraft(value: unknown): value is ElectronicInvoicePreparationDraftV2 {
+function isPreparationDraft(value: unknown): value is ElectronicInvoicePreparationDraftV3 {
   if (!isRecord(value) || !isRecord(value.context) || !isRecord(value.source)) {
     return false;
   }
   if (
-    value.contractVersion !== 'electronic-invoice-preparation-draft/v2' ||
+    value.contractVersion !== 'electronic-invoice-preparation-draft/v3' ||
     value.status !== 'INCOMPLETE' ||
     (value.context.environment !== 'HABILITACION' && value.context.environment !== 'PRODUCCION') ||
     !isString(value.context.tenantId) ||
@@ -266,7 +268,13 @@ function isPreparationDraft(value: unknown): value is ElectronicInvoicePreparati
     !isStringArray(value.eligibility.pendingFiscalConditions) ||
     !isStringArray(value.eligibility.pendingOperationalConditions) ||
     !isRecord(value.issuer) ||
-    value.issuer.source !== 'CURRENT_TENANT_MASTER' ||
+    value.issuer.source !== 'TENANT_TAX_IDENTITY' ||
+    !isOneOf(value.issuer.locationSource, [
+      'TENANT_ELECTRONIC_INVOICE_ISSUER_LOCATION',
+      'NOT_CONFIGURED',
+    ]) ||
+    !isNullableIssuerMunicipalityCatalog(value.issuer.municipalityCatalog) ||
+    !isCatalogResolution(value.issuer.municipalityReference) ||
     !isString(value.issuer.legalName) ||
     !isString(value.issuer.taxId) ||
     !isString(value.issuer.verificationDigit) ||
@@ -290,6 +298,8 @@ function isPreparationDraft(value: unknown): value is ElectronicInvoicePreparati
     !isNullableString(value.buyer.commercialSnapshot.thirdParty.personType) ||
     !isNullableString(value.buyer.commercialSnapshot.thirdParty.documentNumber) ||
     !isNullableString(value.buyer.commercialSnapshot.thirdParty.verificationDigit) ||
+    !isFiscalLocationSnapshot(value.buyer.fiscalLocationSnapshot) ||
+    !isCatalogResolution(value.buyer.fiscalLocationReference) ||
     !isRecord(value.buyer.currentMasterSuggestions) ||
     !isNullableCustomerSuggestion(value.buyer.currentMasterSuggestions.customer) ||
     !isNullableThirdPartySuggestion(value.buyer.currentMasterSuggestions.thirdParty) ||
@@ -510,6 +520,86 @@ function isNullableMunicipality(value: unknown): boolean {
   );
 }
 
+function isDaneFiscalMunicipality(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    typeof value.daneCode === 'string' &&
+    /^\d{5}$/.test(value.daneCode) &&
+    isNonEmptyString(value.name) &&
+    typeof value.departmentDaneCode === 'string' &&
+    /^\d{2}$/.test(value.departmentDaneCode) &&
+    value.daneCode.startsWith(value.departmentDaneCode) &&
+    isNonEmptyString(value.departmentName)
+  );
+}
+
+function isNullableIssuerMunicipalityCatalog(value: unknown): boolean {
+  return (
+    value === null ||
+    (isRecord(value) && value.id === 'DANE_DIVIPOLA_MGN_2025' && value.version === '2025')
+  );
+}
+
+function isFiscalLocationSnapshot(value: unknown): boolean {
+  if (
+    !isRecord(value) ||
+    !isOneOf(value.source, [
+      'BILLING_FROZEN_SNAPSHOT',
+      'NOT_CAPTURED_HISTORICALLY',
+      'INCONSISTENT_SNAPSHOT',
+    ]) ||
+    !isNullableString(value.address) ||
+    !(value.municipality === null || isFiscalMunicipalityShape(value.municipality)) ||
+    !isNullableString(value.catalogId) ||
+    !isNullableString(value.catalogVersion) ||
+    !(value.capturedAt === null || isValidDateTime(value.capturedAt))
+  ) {
+    return false;
+  }
+
+  const hasLocationData =
+    (value.address !== null && value.address.trim().length > 0) ||
+    value.municipality !== null ||
+    value.catalogId !== null ||
+    value.catalogVersion !== null;
+  if (value.source === 'NOT_CAPTURED_HISTORICALLY') {
+    return (
+      value.address === null &&
+      value.municipality === null &&
+      value.catalogId === null &&
+      value.catalogVersion === null &&
+      value.capturedAt === null
+    );
+  }
+  if (value.source === 'INCONSISTENT_SNAPSHOT') {
+    // Keep malformed-but-typed historical evidence renderable so the operator
+    // can inspect it; an inconsistent value can never pass as a frozen record.
+    return true;
+  }
+
+  if (!hasLocationData || !isValidDateTime(value.capturedAt)) return false;
+  if (value.municipality === null) {
+    return value.catalogId === null && value.catalogVersion === null;
+  }
+  return (
+    isDaneFiscalMunicipality(value.municipality) &&
+    value.catalogId === 'DANE_DIVIPOLA_MGN_2025' &&
+    value.catalogVersion === '2025'
+  );
+}
+
+function isFiscalMunicipalityShape(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isString(value.daneCode) &&
+    isNonEmptyString(value.name) &&
+    isString(value.departmentDaneCode) &&
+    isNonEmptyString(value.departmentName)
+  );
+}
+
 function isIssuerProfile(value: unknown): boolean {
   if (!isRecord(value)) return false;
   if (value.status === 'NOT_CONFIGURED') return true;
@@ -552,7 +642,25 @@ function isNullableThirdPartySuggestion(value: unknown): boolean {
   ) {
     return false;
   }
-  return isNullableMunicipality(value.municipality);
+  if (!isNullableMunicipality(value.municipality) || !isRecord(value.fiscalLocation)) {
+    return false;
+  }
+  const fiscalLocation = value.fiscalLocation;
+  const hasFiscalMunicipality = fiscalLocation.municipality !== null;
+  return (
+    isNullableString(fiscalLocation.address) &&
+    (fiscalLocation.municipality === null ||
+      isDaneFiscalMunicipality(fiscalLocation.municipality)) &&
+    isNullableString(fiscalLocation.catalogId) &&
+    isNullableString(fiscalLocation.catalogVersion) &&
+    ((fiscalLocation.catalogId === null &&
+      fiscalLocation.catalogVersion === null &&
+      !hasFiscalMunicipality) ||
+      (fiscalLocation.catalogId === 'DANE_DIVIPOLA_MGN_2025' &&
+        fiscalLocation.catalogVersion === '2025' &&
+        hasFiscalMunicipality)) &&
+    (fiscalLocation.capturedAt === null || isValidDateTime(fiscalLocation.capturedAt))
+  );
 }
 
 function isPendingRequirement(value: unknown): boolean {
@@ -574,6 +682,8 @@ function isSourceIntegrityIssue(value: unknown): boolean {
       'CUSTOMER_MASTER_NOT_FOUND_IN_TENANT',
       'THIRD_PARTY_MASTER_NOT_FOUND_IN_TENANT',
       'BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT',
+      'BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT',
+      'BUYER_FISCAL_LOCATION_SNAPSHOT_INVALID',
       'BILLING_STATUS_CHANGED_DURING_PREPARATION',
     ].includes(String(value.code)) &&
     isNonEmptyString(value.path)
@@ -807,7 +917,7 @@ export async function getElectronicInvoicePreparationDraft(
   environment: PreparationEnvironment,
   signal?: AbortSignal,
   expectedTenantId?: string,
-): Promise<ElectronicInvoicePreparationDraftV2> {
+): Promise<ElectronicInvoicePreparationDraftV3> {
   let response: Response;
   try {
     response = await fetch(

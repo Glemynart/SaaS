@@ -168,6 +168,11 @@ describe('internal Billing PostgreSQL RLS', () => {
             id: true,
             tenantId: true,
             terceroTipoPersonaSnapshot: true,
+            terceroDireccionFiscalSnapshot: true,
+            terceroMunicipioFiscalCodigoDaneSnapshot: true,
+            terceroDepartamentoFiscalCodigoDaneSnapshot: true,
+            terceroUbicacionFiscalOrigenSnapshot: true,
+            terceroUbicacionFiscalCapturadaEnSnapshot: true,
           },
         }),
         client.invoiceItem.findMany({
@@ -200,6 +205,14 @@ describe('internal Billing PostgreSQL RLS', () => {
           id: invoiceAId,
           tenantId: tenantA,
           terceroTipoPersonaSnapshot: 'NATURAL',
+          terceroDireccionFiscalSnapshot: `Ubicación fiscal congelada ${tenantA}`,
+          terceroMunicipioFiscalCodigoDaneSnapshot: '05001',
+          terceroDepartamentoFiscalCodigoDaneSnapshot: '05',
+          terceroUbicacionFiscalOrigenSnapshot:
+            'THIRD_PARTY_DECLARED_FISCAL_LOCATION',
+          terceroUbicacionFiscalCapturadaEnSnapshot: new Date(
+            '2026-12-01T12:00:00.000Z',
+          ),
         },
       ],
       [{ id: invoiceItemAId, invoiceId: invoiceAId }],
@@ -212,6 +225,14 @@ describe('internal Billing PostgreSQL RLS', () => {
           id: invoiceBId,
           tenantId: tenantB,
           terceroTipoPersonaSnapshot: 'JURIDICA',
+          terceroDireccionFiscalSnapshot: `Ubicación fiscal congelada ${tenantB}`,
+          terceroMunicipioFiscalCodigoDaneSnapshot: '05001',
+          terceroDepartamentoFiscalCodigoDaneSnapshot: '05',
+          terceroUbicacionFiscalOrigenSnapshot:
+            'THIRD_PARTY_DECLARED_FISCAL_LOCATION',
+          terceroUbicacionFiscalCapturadaEnSnapshot: new Date(
+            '2026-12-01T12:00:00.000Z',
+          ),
         },
       ],
       [{ id: invoiceItemBId, invoiceId: invoiceBId }],
@@ -509,7 +530,23 @@ describe('internal Billing PostgreSQL RLS', () => {
       impuestos: 19,
       total: 119,
       ...(terceroTipoPersonaSnapshot
-        ? { status: 'ISSUED' as const, terceroTipoPersonaSnapshot }
+        ? {
+            status: 'ISSUED' as const,
+            terceroTipoPersonaSnapshot,
+            terceroDireccionFiscalSnapshot: `Ubicación fiscal congelada ${tenantId}`,
+            terceroMunicipioFiscalIdSnapshot: `municipality-${tenantId}`,
+            terceroMunicipioFiscalCodigoDaneSnapshot: '05001',
+            terceroMunicipioFiscalNombreSnapshot: 'Medellín',
+            terceroDepartamentoFiscalCodigoDaneSnapshot: '05',
+            terceroDepartamentoFiscalSnapshot: 'Antioquia',
+            terceroCatalogoMunicipioFiscalIdSnapshot: 'DANE_DIVIPOLA_MGN_2025',
+            terceroCatalogoMunicipioFiscalVersionSnapshot: '2025',
+            terceroUbicacionFiscalOrigenSnapshot:
+              'THIRD_PARTY_DECLARED_FISCAL_LOCATION',
+            terceroUbicacionFiscalCapturadaEnSnapshot: new Date(
+              '2026-12-01T12:00:00.000Z',
+            ),
+          }
         : {}),
     };
   }
