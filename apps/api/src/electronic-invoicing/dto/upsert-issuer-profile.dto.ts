@@ -1,4 +1,4 @@
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   ArrayUnique,
@@ -8,6 +8,7 @@ import {
   IsString,
   MaxLength,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 import { AmbienteEmisorElectronico } from '@prisma/client';
 
@@ -23,6 +24,20 @@ function trimValue({ value }: { value: unknown }) {
   return typeof value === 'string' ? value.trim() : value;
 }
 
+export class IssuerTaxResponsibilityReferenceInputDto {
+  @Transform(trimValue)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(32)
+  declarationValue: string;
+
+  @Transform(trimValue)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(32)
+  dianCode: string;
+}
+
 export class UpsertIssuerProfileDto {
   @IsEnum(AmbienteEmisorElectronico)
   ambiente: AmbienteEmisorElectronico;
@@ -35,6 +50,13 @@ export class UpsertIssuerProfileDto {
   @MinLength(1, { each: true })
   @MaxLength(32, { each: true })
   responsabilidadesTributarias: string[];
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(30)
+  @ValidateNested({ each: true })
+  @Type(() => IssuerTaxResponsibilityReferenceInputDto)
+  responsabilidadesTributariasReferencias?: IssuerTaxResponsibilityReferenceInputDto[];
 
   @Transform(trimValue)
   @IsOptional()

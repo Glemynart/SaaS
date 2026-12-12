@@ -291,6 +291,10 @@ function toCandidate(
     source: 'DIAN_FE_TOOLBOX',
     sourceReleaseLabel: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.packageLabel,
     sourceArchiveSha256: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.archiveSha256,
+    archiveSignature: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.archiveSignature,
+    officialReferenceUrl:
+      DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.officialReferencePage,
+    directDownloadUrl: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.directDownload,
     sourceWorkbookPath: catalog.sourceWorkbookPath,
     sourceWorkbookSha256: catalog.sourceWorkbookSha256,
     worksheet: catalog.worksheet,

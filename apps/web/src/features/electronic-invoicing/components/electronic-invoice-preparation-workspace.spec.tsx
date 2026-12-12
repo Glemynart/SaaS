@@ -120,6 +120,79 @@ describe('electronic invoice preparation administrative workspace', () => {
     expect(draft.sideEffects.providerCalls).toBe(false);
   });
 
+  it('shows literal issuer declarations separately from an explicitly selected pending candidate', () => {
+    const base = electronicInvoicePreparationDraftFixture();
+    const candidate = {
+      status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
+      provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
+      catalogId: 'DIAN_FE_TAX_RESPONSIBILITY',
+      source: 'DIAN_FE_TOOLBOX',
+      catalogVersion: null,
+      validFrom: null,
+      sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
+      sourceArchiveSha256: 'a'.repeat(64),
+      sourceWorkbookPath: '13.2.6.1 Responsabilidades fiscales.xlsx',
+      sourceWorkbookSha256: 'b'.repeat(64),
+      worksheet: 'Hoja1',
+      sourceCell: 'B3',
+      verifiedAt: '2026-12-04',
+      code: 'O-13',
+      label: 'Gran contribuyente',
+    } as const;
+    const draft = {
+      ...base,
+      issuer: {
+        ...base.issuer,
+        profile: {
+          status: 'DECLARED_NOT_VERIFIED',
+          id: 'issuer-profile-synthetic',
+          environment: 'HABILITACION',
+          activeNumberingRangeCount: 0,
+          taxResponsibilityEvidence: 'ADMIN_DECLARATION_NOT_OFFICIAL_RUT_VERIFICATION',
+          declaredTaxResponsibilities: [
+            {
+              sourceValue: 'DECLARACION-SINTETICA',
+              selectedReference: {
+                declarationValue: 'DECLARACION-SINTETICA',
+                selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION',
+                selectedAt: '2026-12-11T12:00:00.000Z',
+                candidate,
+              },
+              resolution: {
+                status: 'PENDING',
+                catalogId: 'DIAN_FE_TAX_RESPONSIBILITY',
+                source: 'DIAN_FE_TOOLBOX',
+                catalogVersion: null,
+                reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+                candidate,
+              },
+            },
+          ],
+        },
+      },
+    };
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: draft,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderWorkspace({ user: admin });
+
+    expect(markup).toContain('Responsabilidades declaradas');
+    expect(markup).toContain('Declaración literal: DECLARACION-SINTETICA');
+    expect(markup).toContain('Candidato seleccionado: O-13 — Gran contribuyente');
+    expect(markup).toContain('13.2.6.1 Responsabilidades fiscales.xlsx · Hoja1!B3');
+    expect(markup).toContain('SHA-256 del workbook:');
+    expect(markup).toContain('versión y vigencia no acreditadas');
+    expect(markup).toContain('no verifica oficialmente el RUT');
+    expect(markup).toContain('<strong>NOT_AUTHORIZED</strong>');
+  });
+
   it('shows a resolved payment-form reference without authorizing fiscal issuance', () => {
     const sourceDraft = electronicInvoicePreparationDraftFixture();
     const draft = {

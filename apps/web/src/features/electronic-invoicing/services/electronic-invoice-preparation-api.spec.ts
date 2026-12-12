@@ -410,6 +410,98 @@ describe('electronic invoice preparation API client', () => {
     ).toBe(false);
   });
 
+  it('validates issuer responsibility candidate provenance without treating it as a verified RUT mapping', () => {
+    const draft = electronicInvoicePreparationDraftFixture();
+    const candidate = {
+      status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
+      provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
+      catalogId: 'DIAN_FE_TAX_RESPONSIBILITY',
+      source: 'DIAN_FE_TOOLBOX',
+      catalogVersion: null,
+      validFrom: null,
+      sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
+      sourceArchiveSha256: 'a'.repeat(64),
+      sourceWorkbookPath: '13.2.6.1 Responsabilidades fiscales.xlsx',
+      sourceWorkbookSha256: 'b'.repeat(64),
+      worksheet: 'Hoja1',
+      sourceCell: 'B3',
+      verifiedAt: '2026-12-04',
+      code: 'O-13',
+      label: 'Gran contribuyente',
+    } as const;
+    const configured = {
+      ...draft,
+      issuer: {
+        ...draft.issuer,
+        profile: {
+          status: 'DECLARED_NOT_VERIFIED',
+          id: 'issuer-profile-a',
+          environment: 'PRODUCCION',
+          activeNumberingRangeCount: 0,
+          taxResponsibilityEvidence: 'ADMIN_DECLARATION_NOT_OFFICIAL_RUT_VERIFICATION',
+          declaredTaxResponsibilities: [
+            {
+              sourceValue: 'O-13',
+              selectedReference: {
+                declarationValue: 'O-13',
+                selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION',
+                selectedAt: '2026-12-11T12:00:00.000Z',
+                candidate,
+              },
+              resolution: {
+                status: 'PENDING',
+                catalogId: 'DIAN_FE_TAX_RESPONSIBILITY',
+                source: 'DIAN_FE_TOOLBOX',
+                catalogVersion: null,
+                reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+                candidate,
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(configured)).toBe(true);
+
+    const invalidSelection = structuredClone(configured);
+    invalidSelection.issuer.profile.declaredTaxResponsibilities[0].selectedReference.selectedAt =
+      'not-a-date';
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(invalidSelection)).toBe(
+      false,
+    );
+  });
+
+  it('continues to accept a pre-extension v3 issuer profile without optional responsibility provenance fields', () => {
+    const draft = electronicInvoicePreparationDraftFixture();
+    const legacy = {
+      ...draft,
+      issuer: {
+        ...draft.issuer,
+        profile: {
+          status: 'DECLARED_NOT_VERIFIED',
+          id: 'issuer-profile-legacy',
+          environment: 'PRODUCCION',
+          activeNumberingRangeCount: 0,
+          declaredTaxResponsibilities: [
+            {
+              sourceValue: 'O-13',
+              resolution: {
+                status: 'PENDING',
+                catalogId: 'DIAN_FE_TAX_RESPONSIBILITY',
+                source: 'ISSUER_PROFILE_DECLARATION',
+                catalogVersion: null,
+                reason: 'INTERNAL_MAPPING_NOT_CURATED',
+              },
+            },
+          ],
+        },
+      },
+    };
+
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(legacy)).toBe(true);
+  });
+
   it('accepts a resolved payment-form reference while keeping payment means separate', () => {
     const draft = electronicInvoicePreparationDraftFixture();
     const withResolvedForm = {

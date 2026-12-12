@@ -2548,6 +2548,10 @@ model PerfilEmisorElectronico {
   // normalizan automáticamente ni se presentan como validados por DIAN.
   responsabilidadesTributarias String[] @default([])
 
+  // Referencias candidatas seleccionadas explícitamente por ADMIN. Conservan
+  // procedencia; no verifican la declaración del RUT ni la vigencia DIAN.
+  responsabilidadesTributariasReferencias Json @default("[]")
+
   // Configuración explícita por tenant y ambiente. Los perfiles históricos
   // permanecen NULL hasta que un ADMIN la declare.
   zonaHorariaFiscal String? @db.VarChar(64)

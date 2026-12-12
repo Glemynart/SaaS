@@ -631,7 +631,8 @@ export const DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2 = {
     "worksheet": "Hoja1",
     "catalogVersion": null,
     "validFrom": null,
-    "controlChangeEvidence": "El control la referencia como 13.2.7.1 (fila 10), mientras el workbook es 13.2.6.1; no registra versión, fecha ni modificación.",
+    "controlChangeEvidence": "El Anexo Técnico FEV 1.9 §13.2.7.6 identifica el campo cbc:TaxLevelCode y remite explícitamente a la tabla 13.2.6.1 del Toolbox; el workbook coincide con esa identidad. La fila 10 del Control de Cambios rotula la tabla como 13.2.7.1 y no registra versión, fecha ni modificación. La fila del control no establece vigencia de los códigos.",
+    "authorityReference": "Anexo Técnico FEV 1.9 §13.2.7.6 (cbc:TaxLevelCode; tabla Toolbox 13.2.6.1); Resolución DIAN 165 de 2023, arts. 59–60; Resolución DIAN 8 de 2024, art. 2 (adopción del Anexo FEV 1.9 desde 2024-05-01). La referencia del Anexo acredita la identidad y el uso del catálogo, pero la tabla actual v2026-2 no contiene versión ni intervalo de vigencia propio.",
     "controlChangeRow": 10,
     "controlChangeLabel": "13.2.7.1 Responsabilidades fiscales",
     "entries": [
@@ -668,7 +669,8 @@ export const DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2 = {
       {
         "code": "R-99-PN",
         "label": "No aplica – Otros *",
-        "sourceCell": "B9"
+        "sourceCell": "B9",
+        "note": "No se selecciona automáticamente. El Anexo FEV 1.9 §13.2.7.6 describe un uso condicionado a no contar con las primeras tres responsabilidades; la Caja v2026-2 añadió O-48/O-49 sin establecer aquí vigencia ni una actualización de esa condición. Requiere revisión explícita y no es un valor predeterminado."
       }
     ]
   },

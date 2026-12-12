@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { InvoiceStatus, Prisma, UserRole } from '@prisma/client';
 import type { ElectronicInvoicePreflightResult } from './electronic-invoice-preflight.service';
+import { findFiscalCatalogCandidates } from './domain/fiscal-catalog-registry-v2';
 import { ElectronicInvoicePreparationService } from './electronic-invoice-preparation.service';
 
 const context: {
@@ -132,6 +133,7 @@ function makeFixture(
         id: 'profile-a',
         ambiente: 'PRODUCCION',
         responsabilidadesTributarias: ['O-13'],
+        responsabilidadesTributariasReferencias: [],
         zonaHorariaFiscal: 'America/Bogota',
         rangos: [{ id: 'range-a' }],
       }),
@@ -245,6 +247,7 @@ describe('ElectronicInvoicePreparationService', () => {
         id: true,
         ambiente: true,
         responsabilidadesTributarias: true,
+        responsabilidadesTributariasReferencias: true,
         zonaHorariaFiscal: true,
         rangos: {
           where: { estado: 'ACTIVO' },
@@ -322,6 +325,53 @@ describe('ElectronicInvoicePreparationService', () => {
     expect(typeof draft.dates.preparationDate).toBe('string');
     expect(draft.dates.catalogEvaluationDate).toBe(draft.dates.preparationDate);
     expect(draft.sourceIntegrity).toEqual({ status: 'CONSISTENT', issues: [] });
+  });
+
+  it('uses a persisted explicit issuer candidate without resolving its unverified validity', async () => {
+    const f = makeFixture();
+    const [candidate] = findFiscalCatalogCandidates(
+      'DIAN_FE_TAX_RESPONSIBILITY',
+      ({ code }) => code === 'O-13',
+    );
+    if (!candidate)
+      throw new Error('Pinned official candidate O-13 is required.');
+    f.prisma.perfilEmisorElectronico.findFirst.mockResolvedValueOnce({
+      id: 'profile-a',
+      ambiente: 'PRODUCCION',
+      responsabilidadesTributarias: ['O-13'],
+      responsabilidadesTributariasReferencias: [
+        {
+          declarationValue: 'O-13',
+          selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION',
+          selectedAt: '2026-12-11T12:00:00.000Z',
+          candidate,
+        },
+      ],
+      zonaHorariaFiscal: 'America/Bogota',
+      rangos: [{ id: 'range-a' }],
+    });
+
+    const draft = await f.service.buildDraft('invoice-a', 'PRODUCCION');
+
+    expect(draft.issuer.profile.status).toBe('DECLARED_NOT_VERIFIED');
+    if (draft.issuer.profile.status !== 'DECLARED_NOT_VERIFIED') {
+      throw new Error('Expected the configured issuer profile.');
+    }
+    expect(draft.issuer.profile.declaredTaxResponsibilities[0]).toMatchObject({
+      sourceValue: 'O-13',
+      selectedReference: {
+        selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION',
+        candidate: { code: 'O-13', validFrom: null, catalogVersion: null },
+      },
+      resolution: {
+        status: 'PENDING',
+        reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+      },
+    });
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({ code: 'ISSUER_TAX_RESPONSIBILITY_MAPPING' }),
+    );
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
   });
 
   it('rejects invalid environment before opening a database transaction', async () => {

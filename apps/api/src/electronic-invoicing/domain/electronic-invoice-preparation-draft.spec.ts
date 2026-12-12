@@ -5,6 +5,7 @@ import {
   buildElectronicInvoicePreparationDraftV3,
   type BuildElectronicInvoicePreparationDraftInput,
 } from './electronic-invoice-preparation-draft';
+import { findFiscalCatalogCandidates } from './fiscal-catalog-registry-v2';
 import { resolveFiscalUnitCandidate } from './fiscal-unit-candidates';
 
 const preflight: ElectronicInvoicePreflightResult = {
@@ -101,6 +102,7 @@ function input(
       id: 'profile-a',
       environment: 'PRODUCCION',
       declaredTaxResponsibilities: ['O-13'],
+      taxResponsibilityReferences: [],
       activeNumberingRangeCount: 1,
       fiscalTimeZone: 'America/Bogota',
     },
@@ -232,6 +234,7 @@ describe('electronic invoice preparation draft v2', () => {
           id: 'profile-a',
           environment: 'PRODUCCION',
           declaredTaxResponsibilities: ['O-13'],
+          taxResponsibilityReferences: [],
           activeNumberingRangeCount: 1,
           fiscalTimeZone: null,
         },
@@ -248,6 +251,137 @@ describe('electronic invoice preparation draft v2', () => {
       expect.objectContaining({ code: 'ISSUER_MUNICIPALITY_REFERENCE' }),
     );
     expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+  });
+
+  it('does not treat a matching RUT string as an automatic DIAN responsibility mapping', () => {
+    const draft = buildElectronicInvoicePreparationDraftV3(input());
+    const [responsibility] =
+      draft.issuer.profile.status === 'DECLARED_NOT_VERIFIED'
+        ? draft.issuer.profile.declaredTaxResponsibilities
+        : [];
+
+    expect(responsibility).toMatchObject({
+      sourceValue: 'O-13',
+      selectedReference: null,
+      resolution: {
+        status: 'PENDING',
+        catalogId: 'DIAN_FE_TAX_RESPONSIBILITY',
+        source: 'ISSUER_PROFILE_DECLARATION',
+        reason: 'INTERNAL_MAPPING_NOT_CURATED',
+      },
+    });
+    expect(draft.issuer.profile.status).toBe('DECLARED_NOT_VERIFIED');
+    if (draft.issuer.profile.status === 'DECLARED_NOT_VERIFIED') {
+      expect(draft.issuer.profile.taxResponsibilityEvidence).toBe(
+        'ADMIN_DECLARATION_NOT_OFFICIAL_RUT_VERIFICATION',
+      );
+    }
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({ code: 'ISSUER_TAX_RESPONSIBILITY_MAPPING' }),
+    );
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    expect(draft.numbering.number).toBeNull();
+    expect(draft.sideEffects).toEqual({
+      databaseWrites: false,
+      ledgerEntriesCreated: false,
+      numberingConsumed: false,
+      transmissionsCreated: false,
+      providerCalls: false,
+    });
+  });
+
+  it('preserves an explicit source-backed candidate but leaves its unverified validity pending', () => {
+    const candidate = findFiscalCatalogCandidates(
+      'DIAN_FE_TAX_RESPONSIBILITY',
+      ({ code }) => code === 'O-13',
+    )[0];
+    expect(candidate).toBeDefined();
+    const draft = buildElectronicInvoicePreparationDraftV3(
+      input({
+        issuerProfile: {
+          ...input().issuerProfile!,
+          taxResponsibilityReferences: [
+            {
+              declarationValue: 'O-13',
+              selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION',
+              selectedAt: '2026-12-11T12:00:00.000Z',
+              candidate,
+            },
+          ],
+        },
+      }),
+    );
+    const [responsibility] =
+      draft.issuer.profile.status === 'DECLARED_NOT_VERIFIED'
+        ? draft.issuer.profile.declaredTaxResponsibilities
+        : [];
+
+    expect(responsibility).toMatchObject({
+      sourceValue: 'O-13',
+      selectedReference: {
+        declarationValue: 'O-13',
+        selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION',
+        candidate: {
+          code: 'O-13',
+          source: 'DIAN_FE_TOOLBOX',
+          sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
+          sourceWorkbookPath:
+            'Anexo técnico/Tablas referenciadas/13.2.6.1 Responsabilidades fiscales.xlsx',
+          worksheet: 'Hoja1',
+          sourceCell: 'B3',
+          sourceWorkbookSha256:
+            'a74350a98f4400189044ab6fc0781075bb89145e0bacbe9589c801a3f4e3c755',
+          validFrom: null,
+          catalogVersion: null,
+        },
+      },
+      resolution: {
+        status: 'PENDING',
+        reason: 'CATALOG_VALIDITY_NOT_VERIFIED',
+        candidate: { code: 'O-13' },
+      },
+    });
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({
+        code: 'ISSUER_TAX_RESPONSIBILITY_MAPPING',
+        source: 'ADMIN_SELECTED_DIAN_CATALOG_CANDIDATE',
+      }),
+    );
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+    expect(draft.sideEffects.providerCalls).toBe(false);
+  });
+
+  it('ignores a stored candidate tied to a declaration that is no longer present', () => {
+    const candidate = findFiscalCatalogCandidates(
+      'DIAN_FE_TAX_RESPONSIBILITY',
+      ({ code }) => code === 'O-13',
+    )[0];
+    const draft = buildElectronicInvoicePreparationDraftV3(
+      input({
+        issuerProfile: {
+          ...input().issuerProfile!,
+          declaredTaxResponsibilities: ['O-15'],
+          taxResponsibilityReferences: [
+            {
+              declarationValue: 'O-13',
+              selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION',
+              selectedAt: '2026-12-11T12:00:00.000Z',
+              candidate,
+            },
+          ],
+        },
+      }),
+    );
+    const [responsibility] =
+      draft.issuer.profile.status === 'DECLARED_NOT_VERIFIED'
+        ? draft.issuer.profile.declaredTaxResponsibilities
+        : [];
+
+    expect(responsibility).toMatchObject({
+      sourceValue: 'O-15',
+      selectedReference: null,
+      resolution: { status: 'PENDING', reason: 'INTERNAL_MAPPING_NOT_CURATED' },
+    });
   });
 
   it('resolves evidenced identity mappings while keeping unrelated fiscal data pending', () => {

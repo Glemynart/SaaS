@@ -1,4 +1,8 @@
-import type { ElectronicInvoicePreflightResult } from '@saas/types';
+import type {
+  ElectronicInvoicePreflightResult,
+  FiscalCatalogCandidateV2,
+  IssuerTaxResponsibilityReferenceV1,
+} from '@saas/types';
 
 export type IssuerEnvironment = 'HABILITACION' | 'PRODUCCION';
 export type NumberingRangeStatus = 'INACTIVO' | 'AGOTADO' | 'FUTURO' | 'VENCIDO' | 'VIGENTE';
@@ -24,6 +28,7 @@ export interface ElectronicInvoiceIssuerProfile {
   id: string;
   ambiente: IssuerEnvironment;
   responsabilidadesTributarias: string[];
+  responsabilidadesTributariasReferencias?: IssuerTaxResponsibilityReferenceV1[];
   zonaHorariaFiscal: string | null;
   rangos: ElectronicInvoiceNumberingRange[];
 }
@@ -42,6 +47,7 @@ export interface ElectronicInvoiceConfiguration {
     email: string | null;
   };
   perfiles: ElectronicInvoiceIssuerProfile[];
+  catalogoCandidatosResponsabilidadesTributarias: FiscalCatalogCandidateV2[];
 }
 
 export interface IssuerFiscalLocation {
@@ -230,6 +236,10 @@ export const electronicInvoicingApi = {
   upsertProfile: (input: {
     ambiente: IssuerEnvironment;
     responsabilidadesTributarias: string[];
+    responsabilidadesTributariasReferencias: {
+      declarationValue: string;
+      dianCode: string;
+    }[];
     zonaHorariaFiscal: string | null;
     motivo: string;
   }) =>

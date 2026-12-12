@@ -4023,3 +4023,51 @@ persistentemente protegida; quedan para CI, junto con Browser E2E. El
 incremento no se ha publicado ni fusionado. No se habilitan MATIAS,
 transmisión DIAN, reserva de consecutivos, backfills ni actualización de
 Dusema Dev.
+
+### H2 — Responsabilidades tributarias del emisor — 2026-12-11
+
+La configuración conserva separadamente las declaraciones literales de
+responsabilidad registradas por el ADMIN y las asociaciones explícitas hacia
+candidatos `TaxLevelCode` de DIAN. Una selección queda identificada como
+declarativa y técnica; no acredita el RUT, la situación tributaria, el tipo de
+tributo de una operación ni la autorización de emisión. El formulario no elige
+código por defecto y conserva los valores declarados desconocidos.
+
+El Anexo Técnico FEV 1.9 §13.2.7.6 identifica `cbc:TaxLevelCode` y remite al
+workbook de la tabla 13.2.6.1. La hoja de Control de Cambios del snapshot
+consultado rotula su fila 10 como 13.2.7.1 y no informa versión, fecha ni
+descripción que acredite cambios o vigencia de esa tabla. La Caja DIAN FE 1.9
+v2026-2 archivada el 2026-12-04 contiene O-13, O-15, O-23, O-47, O-48, O-49 y
+R-99-PN; el workbook 13.2.6.1 tiene SHA-256
+`a74350a98f4400189044ab6fc0781075bb89145e0bacbe9589c801a3f4e3c755` y el ZIP
+archivado tiene SHA-256
+`868bc7ac184f646b47a61e2b3a978c0c195fc958e8ec7b54e95010717aa477e5`. El
+micrositio oficial observado el 2026-12-11 continúa publicando FEV 1.9 y su
+Caja; esa consulta no re-verificó bytes de una nueva descarga del ZIP. La
+adopción general del Anexo desde 2024-05-01 no se transfiere como vigencia
+individual al workbook mutable. En consecuencia, los siete valores siguen
+siendo candidatos sin `catalogVersion` ni `validFrom` y ninguno elimina
+`ISSUER_TAX_RESPONSIBILITY_MAPPING`. R-99-PN no es un valor predeterminado;
+el texto del Anexo sobre su uso condicionado tampoco resuelve cómo se aplica
+tras las filas adicionales O-48/O-49.
+
+La implementación local añade una selección ADMIN auditada, validación
+servidor de declaración y código candidato, evidencia de archivo/hoja/celda,
+persistencia JSONB aditiva sin backfill y presentación separada en la UI. El
+borrador mantiene pendientes selecciones sin vigencia demostrada, y una
+selección fijada a una fuente anterior no se resolverá si cambia el snapshot
+vigente. Se conservan zona horaria, ambientes, rangos de numeración e historia;
+no se genera XML, reserva numeración, actualiza facturas, transmite ni autoriza
+emisión. Fuentes primarias: [Anexo FEV 1.9 §13.2.7.6](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=687),
+[micrositio técnico DIAN](https://micrositios.dian.gov.co/sistema-de-facturacion-electronica/documentacion-tecnica/),
+[Resolución 165 de 2023](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0165_2023.htm) y
+[Resolución 8 de 2024](https://normograma.dian.gov.co/dian/compilacion/docs/resolucion_dian_0008_2024.htm).
+
+Validación local focalizada: API 5 suites/76 pruebas; Web 3 suites/35
+pruebas; typecheck API/Web, lint focalizado, Prettier focalizado y
+`git diff --check` aprobados. No se aplicó la migración ni se ejecutaron las
+pruebas PostgreSQL/RLS o Browser E2E localmente. CI ejecuta `prisma migrate
+deploy` y Jest completo en PostgreSQL 17 descartable; Browser E2E migra su
+PostgreSQL efímero y ejecuta `pnpm test:e2e`. Esos checks, junto con el Preview
+automático de Vercel, quedan pendientes de PR. MATIAS permanece NO-GO; no se
+transmite a DIAN, no se reserva numeración y no se actualiza Dusema Dev.

@@ -10,6 +10,7 @@ import {
   Prisma,
   TipoDocumentoElectronico,
 } from '@prisma/client';
+import type { IssuerTaxResponsibilityReferenceV1 } from '@saas/types';
 import { AuditService } from '../audit/audit.service';
 import {
   TenantPrismaClient,
@@ -17,13 +18,76 @@ import {
 } from '../tenant-prisma/tenant-prisma.service';
 import { CreateNumberingRangeDto } from './dto/create-numbering-range.dto';
 import { DeactivateNumberingRangeDto } from './dto/deactivate-numbering-range.dto';
-import { UpsertIssuerProfileDto } from './dto/upsert-issuer-profile.dto';
+import {
+  UpsertIssuerProfileDto,
+  type IssuerTaxResponsibilityReferenceInputDto,
+} from './dto/upsert-issuer-profile.dto';
 import {
   addCalendarYears,
   getNumberingRangeStatus,
   parseDateOnly,
 } from './domain/numbering';
 import { isValidFiscalTimeZone } from './domain/fiscal-time-zone';
+import { findFiscalCatalogCandidates } from './domain/fiscal-catalog-registry-v2';
+import {
+  readIssuerTaxResponsibilityReferences,
+  sameTaxResponsibilityCandidateSnapshot,
+} from './domain/tax-responsibility-references';
+
+function createTaxResponsibilityReferences(
+  declarations: readonly string[],
+  requested: readonly IssuerTaxResponsibilityReferenceInputDto[] | undefined,
+  existing: readonly IssuerTaxResponsibilityReferenceV1[],
+): IssuerTaxResponsibilityReferenceV1[] {
+  if (requested === undefined) return [...existing];
+  const declarationSet = new Set(declarations);
+  const selectedDeclarations = new Set<string>();
+  const candidateOptions = findFiscalCatalogCandidates(
+    'DIAN_FE_TAX_RESPONSIBILITY',
+    () => true,
+    { includeCatalogsWithVerifiedValidity: true },
+  );
+  const selected = requested.map((mapping) => {
+    const declarationValue = mapping.declarationValue.trim();
+    if (!declarationSet.has(declarationValue)) {
+      throw new BadRequestException(
+        'Cada referencia DIAN debe asociarse a una responsabilidad declarada en el perfil.',
+      );
+    }
+    if (selectedDeclarations.has(declarationValue)) {
+      throw new BadRequestException(
+        'Cada declaración del RUT solo puede tener una referencia DIAN seleccionada.',
+      );
+    }
+    selectedDeclarations.add(declarationValue);
+
+    const candidate = candidateOptions.find(
+      (option) => option.code === mapping.dianCode.trim(),
+    );
+    if (!candidate) {
+      throw new BadRequestException(
+        'El código seleccionado no pertenece al catálogo candidato DIAN disponible.',
+      );
+    }
+
+    const priorSelection = existing.find(
+      (reference) =>
+        reference.declarationValue === declarationValue &&
+        sameTaxResponsibilityCandidateSnapshot(reference.candidate, candidate),
+    );
+    return (
+      priorSelection ?? {
+        declarationValue,
+        selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION' as const,
+        selectedAt: new Date().toISOString(),
+        candidate,
+      }
+    );
+  });
+  return selected.sort((left, right) =>
+    left.declarationValue.localeCompare(right.declarationValue),
+  );
+}
 
 interface AllocatedElectronicInvoiceNumber {
   prefijo: string;
@@ -72,8 +136,22 @@ export class ElectronicInvoiceConfigurationService {
 
       return {
         identidadFiscal: tenant,
+        catalogoCandidatosResponsabilidadesTributarias:
+          findFiscalCatalogCandidates(
+            'DIAN_FE_TAX_RESPONSIBILITY',
+            () => true,
+            { includeCatalogsWithVerifiedValidity: true },
+          ),
         perfiles: perfiles.map((profile) => ({
           ...profile,
+          responsabilidadesTributariasReferencias:
+            readIssuerTaxResponsibilityReferences(
+              profile.responsabilidadesTributariasReferencias,
+            ).filter((reference) =>
+              profile.responsabilidadesTributarias.includes(
+                reference.declarationValue,
+              ),
+            ),
           rangos: profile.rangos.map((range) => ({
             ...range,
             estadoOperativo: getNumberingRangeStatus(range),
@@ -103,6 +181,19 @@ export class ElectronicInvoiceConfigurationService {
           tenantId_ambiente: { tenantId, ambiente: dto.ambiente },
         },
       });
+      const existingTaxResponsibilityReferencesJson = existing
+        ? existing.responsabilidadesTributariasReferencias
+        : undefined;
+      const existingTaxResponsibilityReferences = existing
+        ? readIssuerTaxResponsibilityReferences(
+            existingTaxResponsibilityReferencesJson,
+          )
+        : [];
+      const taxResponsibilityReferences = createTaxResponsibilityReferences(
+        responsibilities,
+        dto.responsabilidadesTributariasReferencias,
+        existingTaxResponsibilityReferences,
+      );
       const requestedTimeZone = dto.zonaHorariaFiscal;
       const fiscalTimeZone =
         requestedTimeZone === undefined
@@ -132,6 +223,19 @@ export class ElectronicInvoiceConfigurationService {
       ) {
         changedFields.push('zonaHorariaFiscal');
       }
+      if (
+        dto.responsabilidadesTributariasReferencias !== undefined &&
+        JSON.stringify(existingTaxResponsibilityReferencesJson) !==
+          JSON.stringify(taxResponsibilityReferences)
+      ) {
+        changedFields.push('responsabilidadesTributariasReferencias');
+      }
+
+      const taxResponsibilityReferencesJson =
+        dto.responsabilidadesTributariasReferencias === undefined
+          ? ((existingTaxResponsibilityReferencesJson ??
+              []) as Prisma.InputJsonValue)
+          : (taxResponsibilityReferences as unknown as Prisma.InputJsonValue);
 
       const profile = await prisma.perfilEmisorElectronico.upsert({
         where: {
@@ -141,10 +245,14 @@ export class ElectronicInvoiceConfigurationService {
           tenantId,
           ambiente: dto.ambiente,
           responsabilidadesTributarias: responsibilities,
+          responsabilidadesTributariasReferencias:
+            taxResponsibilityReferencesJson,
           zonaHorariaFiscal: fiscalTimeZone,
         },
         update: {
           responsabilidadesTributarias: responsibilities,
+          responsabilidadesTributariasReferencias:
+            taxResponsibilityReferencesJson,
           zonaHorariaFiscal: fiscalTimeZone,
         },
       });

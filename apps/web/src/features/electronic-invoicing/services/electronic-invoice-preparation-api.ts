@@ -608,11 +608,29 @@ function isIssuerProfile(value: unknown): boolean {
     isNonEmptyString(value.id) &&
     (value.environment === 'HABILITACION' || value.environment === 'PRODUCCION') &&
     isNonNegativeInteger(value.activeNumberingRangeCount) &&
+    (value.taxResponsibilityEvidence === undefined ||
+      value.taxResponsibilityEvidence === 'ADMIN_DECLARATION_NOT_OFFICIAL_RUT_VERIFICATION') &&
     Array.isArray(value.declaredTaxResponsibilities) &&
-    value.declaredTaxResponsibilities.every(
-      (entry) =>
-        isRecord(entry) && isString(entry.sourceValue) && isCatalogResolution(entry.resolution),
-    )
+    value.declaredTaxResponsibilities.every((entry) => {
+      if (
+        !isRecord(entry) ||
+        !isString(entry.sourceValue) ||
+        !isCatalogResolution(entry.resolution)
+      ) {
+        return false;
+      }
+      if (entry.selectedReference === undefined || entry.selectedReference === null) {
+        return true;
+      }
+      if (!isRecord(entry.selectedReference)) return false;
+      return (
+        entry.selectedReference.declarationValue === entry.sourceValue &&
+        entry.selectedReference.selectionSource === 'ADMIN_EXPLICIT_CANDIDATE_SELECTION' &&
+        isValidDateTime(entry.selectedReference.selectedAt) &&
+        isFiscalCatalogCandidate(entry.selectedReference.candidate) &&
+        entry.selectedReference.candidate.catalogId === 'DIAN_FE_TAX_RESPONSIBILITY'
+      );
+    })
   );
 }
 

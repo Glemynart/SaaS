@@ -258,6 +258,7 @@ export default function ElectronicInvoiceConfigurationPage() {
   const deactivateRange = useDeactivateElectronicInvoiceRange();
   const [environment, setEnvironment] = useState<IssuerEnvironment>('HABILITACION');
   const [responsibilities, setResponsibilities] = useState('');
+  const [responsibilityMappings, setResponsibilityMappings] = useState<Record<string, string>>({});
   const [fiscalTimeZone, setFiscalTimeZone] = useState('');
   const [profileReason, setProfileReason] = useState('');
   const [rangeForm, setRangeForm] = useState<RangeForm>(EMPTY_RANGE);
@@ -274,15 +275,40 @@ export default function ElectronicInvoiceConfigurationPage() {
   const lastAppliedProfileFormSeed = useRef<string | null>(null);
   const profileFormSeedKey = profileFormSeed?.key ?? null;
   const profileResponsibilities = profileFormSeed?.responsabilidadesTributarias ?? '';
+  const profileResponsibilityMappings =
+    profileFormSeed?.responsabilidadesTributariasReferencias ?? [];
+  const profileResponsibilityMappingsJson = JSON.stringify(profileResponsibilityMappings);
   const profileFiscalTimeZone = profileFormSeed?.zonaHorariaFiscal ?? '';
+  const declaredResponsibilities = [
+    ...new Set(
+      responsibilities
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const responsibilityCandidates =
+    configuration.data?.catalogoCandidatosResponsabilidadesTributarias ?? [];
 
   useEffect(() => {
     if (!shouldApplyIssuerProfileFormSeed(lastAppliedProfileFormSeed.current, profileFormSeedKey))
       return;
     lastAppliedProfileFormSeed.current = profileFormSeedKey;
     setResponsibilities(profileResponsibilities);
+    setResponsibilityMappings(
+      Object.fromEntries(
+        (JSON.parse(profileResponsibilityMappingsJson) as typeof profileResponsibilityMappings).map(
+          (mapping) => [mapping.declarationValue, mapping.dianCode],
+        ),
+      ),
+    );
     setFiscalTimeZone(profileFiscalTimeZone);
-  }, [profileFormSeedKey, profileResponsibilities, profileFiscalTimeZone]);
+  }, [
+    profileFormSeedKey,
+    profileResponsibilities,
+    profileResponsibilityMappingsJson,
+    profileFiscalTimeZone,
+  ]);
 
   if (configuration.isLoading) {
     return (
@@ -307,6 +333,12 @@ export default function ElectronicInvoiceConfigurationPage() {
           .split(',')
           .map((item) => item.trim())
           .filter(Boolean),
+        responsabilidadesTributariasReferencias: declaredResponsibilities.flatMap(
+          (declarationValue) => {
+            const dianCode = responsibilityMappings[declarationValue];
+            return dianCode ? [{ declarationValue, dianCode }] : [];
+          },
+        ),
         zonaHorariaFiscal: fiscalTimeZone.trim() || null,
         motivo: profileReason,
       },
@@ -479,18 +511,109 @@ export default function ElectronicInvoiceConfigurationPage() {
           Perfil emisor · {ENVIRONMENTS.find((item) => item.value === environment)?.label}
         </h2>
         <p className="mt-1 text-xs text-muted-foreground">
-          Escribe las responsabilidades tributarias tal como aparecen en el RUT. Aquí no se valida
-          el catálogo DIAN.
+          Conserva la declaración literal del RUT. La asociación con un código DIAN se elige
+          explícitamente y no confirma la veracidad del RUT ni habilita emisión.
         </p>
         <form className="mt-4 grid gap-4 sm:grid-cols-2" onSubmit={saveProfile}>
           <div className="space-y-1.5 sm:col-span-2">
-            <Label htmlFor="responsabilidades">Responsabilidades tributarias</Label>
+            <Label htmlFor="responsabilidades">Declaraciones tributarias del RUT</Label>
             <Input
               id="responsabilidades"
               value={responsibilities}
               onChange={(event) => setResponsibilities(event.target.value)}
-              placeholder="Ejemplo: códigos separados por coma"
+              placeholder="Valores tal como aparecen en el RUT, separados por coma"
             />
+          </div>
+          <div className="space-y-3 sm:col-span-2">
+            <div>
+              <h3 className="text-sm font-medium">Referencias candidatas DIAN</h3>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Asocia cada declaración solo después de contrastarla con el RUT. Los valores del
+                catálogo son candidatos identificados en la Caja DIAN FE 1.9 v2026-2; la vigencia de
+                esta tabla no está establecida y cada selección seguirá pendiente.
+              </p>
+            </div>
+            {declaredResponsibilities.length === 0 ? (
+              <p className="rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground">
+                Agrega primero las declaraciones literales del RUT. No se seleccionará ningún código
+                por defecto.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {declaredResponsibilities.map((declarationValue, index) => (
+                  <div
+                    key={`${declarationValue}-${index}`}
+                    className="grid gap-2 rounded-lg border border-border p-3 sm:grid-cols-2"
+                  >
+                    <div className="space-y-1">
+                      <Label htmlFor={`responsabilidad-dian-${index}`}>
+                        Declaración: {declarationValue}
+                      </Label>
+                      <select
+                        id={`responsabilidad-dian-${index}`}
+                        aria-label={`Código DIAN para ${declarationValue}`}
+                        className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                        value={responsibilityMappings[declarationValue] ?? ''}
+                        onChange={(event) =>
+                          setResponsibilityMappings((current) => ({
+                            ...current,
+                            [declarationValue]: event.target.value,
+                          }))
+                        }
+                      >
+                        <option value="">Sin referencia seleccionada</option>
+                        {responsibilityCandidates.map((candidate) => (
+                          <option key={candidate.code} value={candidate.code}>
+                            {candidate.code} — {candidate.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1 text-xs text-muted-foreground">
+                      <p>
+                        {responsibilityMappings[declarationValue]
+                          ? responsibilityCandidates.find(
+                              (candidate) =>
+                                candidate.code === responsibilityMappings[declarationValue],
+                            )?.status === 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN'
+                            ? 'Candidato seleccionado; vigencia de la tabla no establecida.'
+                            : 'Candidato seleccionado; la preparación verificará su vigencia para la fecha fiscal.'
+                          : 'Sin asociación técnica explícita.'}
+                      </p>
+                      {responsibilityCandidates
+                        .filter(
+                          (candidate) =>
+                            candidate.code === responsibilityMappings[declarationValue],
+                        )
+                        .map((candidate) => (
+                          <div key={candidate.code} className="space-y-1 break-words">
+                            <p>
+                              {candidate.sourceReleaseLabel} · {candidate.sourceWorkbookPath} ·{' '}
+                              {candidate.worksheet}!{candidate.sourceCell}
+                            </p>
+                            <p>
+                              SHA-256 workbook: <code>{candidate.sourceWorkbookSha256}</code>
+                            </p>
+                            {candidate.officialReferenceUrl && (
+                              <a
+                                className="underline"
+                                href={candidate.officialReferenceUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                Índice técnico oficial DIAN
+                              </a>
+                            )}
+                            {candidate.note && (
+                              <p className="font-medium text-muted-foreground">{candidate.note}</p>
+                            )}
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
           <div className="space-y-1.5 sm:col-span-2">
             <Label htmlFor="fiscal-time-zone">Zona horaria fiscal (IANA)</Label>

@@ -171,6 +171,7 @@ describe('electronic invoice issuer profile configuration PostgreSQL RLS', () =>
             select: {
               id: true,
               responsabilidadesTributarias: true,
+              responsabilidadesTributariasReferencias: true,
               zonaHorariaFiscal: true,
             },
           }),
@@ -179,6 +180,7 @@ describe('electronic invoice issuer profile configuration PostgreSQL RLS', () =>
     expect(legacyProfile).toEqual({
       id: profileAProduction,
       responsabilidadesTributarias: ['O-13', 'O-15'],
+      responsabilidadesTributariasReferencias: [],
       zonaHorariaFiscal: null,
     });
 
@@ -186,6 +188,9 @@ describe('electronic invoice issuer profile configuration PostgreSQL RLS', () =>
       configuration.upsertIssuerProfile(adminA, {
         ambiente: 'PRODUCCION',
         responsabilidadesTributarias: ['O-13', 'O-15'],
+        responsabilidadesTributariasReferencias: [
+          { declarationValue: 'O-13', dianCode: 'O-13' },
+        ],
         zonaHorariaFiscal: 'America/Bogota',
         motivo: 'Configurar zona horaria fiscal',
       }),
@@ -197,11 +202,39 @@ describe('electronic invoice issuer profile configuration PostgreSQL RLS', () =>
       responsabilidadesTributarias: ['O-13', 'O-15'],
       zonaHorariaFiscal: 'America/Bogota',
     });
+    const updatedReferences =
+      updated.responsabilidadesTributariasReferencias as unknown as {
+        declarationValue: string;
+        selectionSource: string;
+        candidate: {
+          code: string;
+          catalogVersion: string | null;
+          validFrom: string | null;
+          sourceWorkbookPath: string;
+        };
+      }[];
+    expect(updatedReferences).toHaveLength(1);
+    expect(updatedReferences[0]).toMatchObject({
+      declarationValue: 'O-13',
+      selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION',
+      candidate: {
+        code: 'O-13',
+        catalogVersion: null,
+        validFrom: null,
+        sourceWorkbookPath:
+          'Anexo técnico/Tablas referenciadas/13.2.6.1 Responsabilidades fiscales.xlsx',
+      },
+    });
 
     const visibleA = await runAsTenant(tenantA, adminA, UserRole.ADMIN, () =>
       tenantPrisma.execute((tx) =>
         tx.perfilEmisorElectronico.findMany({
-          select: { id: true, tenantId: true, ambiente: true },
+          select: {
+            id: true,
+            tenantId: true,
+            ambiente: true,
+            responsabilidadesTributariasReferencias: true,
+          },
           orderBy: { ambiente: 'asc' },
         }),
       ),
@@ -209,7 +242,12 @@ describe('electronic invoice issuer profile configuration PostgreSQL RLS', () =>
     const visibleB = await runAsTenant(tenantB, adminB, UserRole.ADMIN, () =>
       tenantPrisma.execute((tx) =>
         tx.perfilEmisorElectronico.findMany({
-          select: { id: true, tenantId: true, ambiente: true },
+          select: {
+            id: true,
+            tenantId: true,
+            ambiente: true,
+            responsabilidadesTributariasReferencias: true,
+          },
         }),
       ),
     );
@@ -218,7 +256,12 @@ describe('electronic invoice issuer profile configuration PostgreSQL RLS', () =>
       tenantA,
     ]);
     expect(visibleB).toEqual([
-      { id: profileBProduction, tenantId: tenantB, ambiente: 'PRODUCCION' },
+      {
+        id: profileBProduction,
+        tenantId: tenantB,
+        ambiente: 'PRODUCCION',
+        responsabilidadesTributariasReferencias: [],
+      },
     ]);
 
     const deniedCrossTenantUpdate = await runAsTenant(
@@ -246,10 +289,27 @@ describe('electronic invoice issuer profile configuration PostgreSQL RLS', () =>
         tenantId: true,
         ambiente: true,
         responsabilidadesTributarias: true,
+        responsabilidadesTributariasReferencias: true,
         zonaHorariaFiscal: true,
       },
     });
-    expect(profiles).toEqual(
+    expect(
+      profiles.map(
+        ({
+          id,
+          tenantId,
+          ambiente,
+          responsabilidadesTributarias,
+          zonaHorariaFiscal,
+        }) => ({
+          id,
+          tenantId,
+          ambiente,
+          responsabilidadesTributarias,
+          zonaHorariaFiscal,
+        }),
+      ),
+    ).toEqual(
       [
         {
           id: profileAProduction,
@@ -278,6 +338,20 @@ describe('electronic invoice issuer profile configuration PostgreSQL RLS', () =>
         ),
       ),
     );
+    const alphaProduction = profiles.find(
+      ({ id }) => id === profileAProduction,
+    );
+    const alphaHabilitation = profiles.find(
+      ({ id }) => id === profileAHabilitation,
+    );
+    const betaProduction = profiles.find(({ id }) => id === profileBProduction);
+    expect(
+      alphaProduction?.responsabilidadesTributariasReferencias,
+    ).toHaveLength(1);
+    expect(alphaHabilitation?.responsabilidadesTributariasReferencias).toEqual(
+      [],
+    );
+    expect(betaProduction?.responsabilidadesTributariasReferencias).toEqual([]);
 
     const auditEvents = await prisma.auditLog.findMany({
       where: {
@@ -303,7 +377,10 @@ describe('electronic invoice issuer profile configuration PostgreSQL RLS', () =>
       entityId: profileAProduction,
       metadata: {
         ambiente: 'PRODUCCION',
-        fields: ['zonaHorariaFiscal'],
+        fields: [
+          'zonaHorariaFiscal',
+          'responsabilidadesTributariasReferencias',
+        ],
         reason: 'Configurar zona horaria fiscal',
       },
     });
