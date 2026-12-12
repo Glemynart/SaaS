@@ -72,6 +72,16 @@ export interface Invoice {
   terceroId: string | null;
   terceroRazonSocialSnapshot: string | null;
   terceroNumeroDocumentoSnapshot: string | null;
+  terceroDireccionFiscalSnapshot: string | null;
+  terceroMunicipioFiscalIdSnapshot: string | null;
+  terceroMunicipioFiscalCodigoDaneSnapshot: string | null;
+  terceroMunicipioFiscalNombreSnapshot: string | null;
+  terceroDepartamentoFiscalCodigoDaneSnapshot: string | null;
+  terceroDepartamentoFiscalSnapshot: string | null;
+  terceroCatalogoMunicipioFiscalIdSnapshot: string | null;
+  terceroCatalogoMunicipioFiscalVersionSnapshot: string | null;
+  terceroUbicacionFiscalOrigenSnapshot: string | null;
+  terceroUbicacionFiscalCapturadaEnSnapshot: string | null;
   comprobanteContable?: LedgerVoucher | null;
   items?: InvoiceItem[];
   _count?: { items: number };

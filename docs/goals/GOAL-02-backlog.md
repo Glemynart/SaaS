@@ -3962,3 +3962,64 @@ Los perfiles históricos permanecen nulos, sin backfill. Si falta una zona váli
 La tabla DIAN 13.3.6 conserva los códigos fuente verificados como candidatos, pero su vigencia individual sigue pendiente. La fila correspondiente del control de cambios debe incluir versión, fecha o descripción que cubra la tabla, o DIAN debe publicar una aclaración, errata o confirmación oficial equivalente. La fecha de descarga y la fecha general de adopción del Anexo 1.9 no sustituyen esa evidencia. Este estándar se aplica por tabla: una vigencia resuelta para otra tabla no se transfiere a unidades de medida.
 
 La configuración temporal tiene implementación local en `codex/h2-dian-payment-means-20261211`; PostgreSQL/RLS, Browser E2E, CI e integración siguen pendientes hasta que el candidato pueda publicarse dentro del límite de USD 5. MATIAS continúa en NO-GO y no se habilita emisión DIAN.
+
+### H2 — Ubicación fiscal explícita de emisor y adquirente — 2026-12-11
+
+La preparación fiscal del emisor consume `ElectronicInvoiceIssuerLocation`, que
+se conserva separada de la dirección general del tenant. Para el adquirente,
+la dirección de contacto y el municipio comercial del tercero no son ubicación
+fiscal ni se sustituyen por ella. La ubicación fiscal del tercero se declara
+explícitamente y, al emitir una factura interna nueva, se congela junto con su
+procedencia DANE en el snapshot de `Invoice`. Las facturas anteriores conservan
+sus columnas nulas; no se ejecuta backfill. La operación permanece dentro del
+flujo existente de emisión interna y no crea efectos contables adicionales.
+
+El catálogo local de captura es `DANE_DIVIPOLA_MGN_2025` (versión `2025`): se
+preservan como texto los códigos de cinco dígitos municipales y dos dígitos
+departamentales, incluidos los ceros iniciales, y se valida que el prefijo
+municipal corresponda al departamento. La API vuelve a contrastar el registro
+seleccionado con DIVIPOLA MGN 2025; una referencia inexistente o divergente se
+rechaza y la modificación se audita sin incluir la dirección.
+
+La tabla DIAN 13.4.3 `Municipios-CityName` no acredita por sí sola una
+equivalencia DIAN vigente para cada código DANE. La Caja DIAN FE 1.9 v2026-2
+identifica la tabla en control de cambios, pero la entrada disponible no
+establece intervalo de vigencia para sus filas. Por ello el borrador conserva
+el candidato de municipio con estado pendiente, muestra la fuente DANE y no
+equipara los números de DIVIPOLA con `CityName`. Si falta fecha fiscal de
+evaluación, informa `EVALUATION_DATE_UNAVAILABLE`. La dirección fiscal
+declarada, la referencia DANE, el candidato DIAN y el maestro actual se
+presentan como fuentes diferenciadas; una ubicación capturada no significa
+validación DIAN ni autoriza emisión.
+
+La evidencia técnica de las tablas oficiales es la descrita en el Anexo FEV
+1.9 §13.2.9 y en las tablas 13.4.1 (país), 13.4.2 (departamentos) y 13.4.3
+(municipios/`CityName`). El catálogo DIAN conserva versión y vigencia sin
+resolver mientras la fuente no las sustente por tabla. No se inventa una
+equivalencia ISO para el código departamental numérico DANE ni se utiliza
+MATIAS como autoridad normativa.
+
+PR #439 quedó integrado por squash en `main` como
+`2cf333ccd584d1c8803736ba76629675505b628b`. El reporte de cierre registra CI
+PR `48875189710`, Browser E2E PR `48875189872`, CI post-merge `48876564774`,
+Browser E2E post-merge `48876564743`, PostgreSQL/RLS `19/19` y Vercel
+post-merge `Success`. Esta entrada actualiza el estado operativo del backlog;
+las notas previas permanecen como registro histórico. La nueva ubicación
+fiscal se trabaja como incremento local separado en
+`codex/h2-issuer-location-20261211`, con base en ese `main`. El formulario y la
+API de terceros guardan una declaración fiscal separada de la dirección de
+contacto, contrastan el municipio contra DIVIPOLA MGN 2025 y conservan su
+procedencia. Las nuevas facturas internas congelan esa declaración como
+snapshot aditivo, sin backfill ni efectos contables. El borrador V3 muestra por
+separado la ubicación fiscal configurada del emisor, el snapshot del adquirente
+y el maestro actual mutable; las coincidencias DIAN cuya vigencia no está
+acreditada permanecen pendientes y la emisión no queda autorizada.
+
+La validación local focalizada pasó: API 5 suites/94 pruebas y Web 2 suites/26
+pruebas, typecheck API/Web, lint focalizado, build de `@saas/types`, validación
+Prisma y formato. Se añadieron casos de aislamiento fiscal a las suites
+PostgreSQL/RLS existentes, pero no se ejecutaron localmente sobre la base
+persistentemente protegida; quedan para CI, junto con Browser E2E. El
+incremento no se ha publicado ni fusionado. No se habilitan MATIAS,
+transmisión DIAN, reserva de consecutivos, backfills ni actualización de
+Dusema Dev.

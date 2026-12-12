@@ -34,7 +34,7 @@ describe('ElectronicInvoicePreparationController HTTP', () => {
         );
       }
       return Promise.resolve({
-        contractVersion: 'electronic-invoice-preparation-draft/v2',
+        contractVersion: 'electronic-invoice-preparation-draft/v3',
         context: { billingInvoiceId: invoiceId, environment },
         finalIssuanceAuthorization: 'NOT_AUTHORIZED',
       });
@@ -95,7 +95,7 @@ describe('ElectronicInvoicePreparationController HTTP', () => {
       'HABILITACION',
     );
     expect(response.body).toMatchObject({
-      contractVersion: 'electronic-invoice-preparation-draft/v2',
+      contractVersion: 'electronic-invoice-preparation-draft/v3',
       finalIssuanceAuthorization: 'NOT_AUTHORIZED',
     });
   });

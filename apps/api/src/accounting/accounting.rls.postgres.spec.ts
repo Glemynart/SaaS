@@ -18,6 +18,8 @@ describe('accounting PostgreSQL RLS', () => {
   const accountBId = randomUUID();
   const thirdPartyAId = randomUUID();
   const thirdPartyBId = randomUUID();
+  let fiscalMunicipalityId: string;
+  let createdFiscalMunicipality = false;
   const periodAId = randomUUID();
   const periodBId = randomUUID();
   const costCenterAId = randomUUID();
@@ -62,6 +64,25 @@ describe('accounting PostgreSQL RLS', () => {
     await prisma.$executeRawUnsafe(
       `GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "periodos_contables" TO "${role}"`,
     );
+
+    const medellin = await prisma.municipioDane.findUnique({
+      where: { codigo: '05001' },
+      select: { id: true },
+    });
+    if (medellin) {
+      fiscalMunicipalityId = medellin.id;
+    } else {
+      fiscalMunicipalityId = randomUUID();
+      createdFiscalMunicipality = true;
+      await prisma.municipioDane.create({
+        data: {
+          id: fiscalMunicipalityId,
+          codigo: '05001',
+          nombre: 'Medellín',
+          departamento: 'Antioquia',
+        },
+      });
+    }
 
     await prisma.tenant.createMany({
       data: [
@@ -168,6 +189,11 @@ describe('accounting PostgreSQL RLS', () => {
     await prisma.tercero.deleteMany({
       where: { tenantId: { in: [tenantA, tenantB] } },
     });
+    if (createdFiscalMunicipality) {
+      await prisma.municipioDane.delete({
+        where: { id: fiscalMunicipalityId },
+      });
+    }
     await prisma.centroCosto.deleteMany({
       where: { tenantId: { in: [tenantA, tenantB] } },
     });
@@ -233,7 +259,13 @@ describe('accounting PostgreSQL RLS', () => {
         client.tercero.findMany({
           where: { id: { in: [thirdPartyAId, thirdPartyBId] } },
           orderBy: { id: 'asc' },
-          select: { id: true, tenantId: true },
+          select: {
+            id: true,
+            tenantId: true,
+            direccionFiscal: true,
+            municipioFiscalCodigoDane: true,
+            departamentoFiscalCodigoDane: true,
+          },
         }),
         client.centroCosto.findMany({
           where: { id: { in: [costCenterAId, costCenterBId] } },
@@ -299,8 +331,24 @@ describe('accounting PostgreSQL RLS', () => {
     expect(
       rowsWithoutContext.map((rows) => rows.map((row) => row.tenantId)),
     ).toEqual([[], [], [], [], [], [], [null], []]);
-    expect(rowsA[3]).toMatchObject([{ id: thirdPartyAId, tenantId: tenantA }]);
-    expect(rowsB[3]).toMatchObject([{ id: thirdPartyBId, tenantId: tenantB }]);
+    expect(rowsA[3]).toEqual([
+      {
+        id: thirdPartyAId,
+        tenantId: tenantA,
+        direccionFiscal: `Dirección fiscal ${tenantA}`,
+        municipioFiscalCodigoDane: '05001',
+        departamentoFiscalCodigoDane: '05',
+      },
+    ]);
+    expect(rowsB[3]).toEqual([
+      {
+        id: thirdPartyBId,
+        tenantId: tenantB,
+        direccionFiscal: `Dirección fiscal ${tenantB}`,
+        municipioFiscalCodigoDane: '05001',
+        departamentoFiscalCodigoDane: '05',
+      },
+    ]);
     expect(rowsA[4]).toMatchObject([{ id: costCenterAId, tenantId: tenantA }]);
     expect(rowsB[4]).toMatchObject([{ id: costCenterBId, tenantId: tenantB }]);
     expect(rowsA[5]).toMatchObject([{ id: systemMapAId, tenantId: tenantA }]);
@@ -645,8 +693,40 @@ describe('accounting PostgreSQL RLS', () => {
           client.movimientoContable.deleteMany({ where: { id: movementBId } }),
         ),
     );
+    const ownFiscalUpdate = await tenantContext.run(
+      {
+        tenantId: tenantA,
+        userId: 'rls-accounting-test-user',
+        rol: 'ADMIN',
+        email: 'rls-accounting-test@example.com',
+      },
+      () =>
+        tenantPrisma.execute((client) =>
+          client.tercero.updateMany({
+            where: { id: thirdPartyAId },
+            data: { direccionFiscal: 'Dirección fiscal actualizada en A' },
+          }),
+        ),
+    );
+    const crossTenantFiscalUpdate = await tenantContext.run(
+      {
+        tenantId: tenantA,
+        userId: 'rls-accounting-test-user',
+        rol: 'ADMIN',
+        email: 'rls-accounting-test@example.com',
+      },
+      () =>
+        tenantPrisma.execute((client) =>
+          client.tercero.updateMany({
+            where: { id: thirdPartyBId },
+            data: { direccionFiscal: 'Intento de cambio fiscal cruzado' },
+          }),
+        ),
+    );
     expect(update.count).toBe(0);
     expect(deletion.count).toBe(0);
+    expect(ownFiscalUpdate.count).toBe(1);
+    expect(crossTenantFiscalUpdate.count).toBe(0);
     await expect(
       prisma.movimientoContable.findUnique({ where: { id: movementBId } }),
     ).resolves.toMatchObject({ tenantId: tenantB });
@@ -931,6 +1011,15 @@ describe('accounting PostgreSQL RLS', () => {
       tipoPersona: 'NATURAL' as const,
       primerNombre: 'Tercero',
       primerApellido: 'RLS',
+      direccionFiscal: `Dirección fiscal ${tenantId}`,
+      municipioFiscalId: fiscalMunicipalityId,
+      municipioFiscalCodigoDane: '05001',
+      municipioFiscalNombre: 'Medellín',
+      departamentoFiscalCodigoDane: '05',
+      departamentoFiscal: 'Antioquia',
+      catalogoMunicipioFiscalId: 'DANE_DIVIPOLA_MGN_2025',
+      catalogoMunicipioFiscalVersion: '2025',
+      ubicacionFiscalCapturadaEn: new Date('2026-12-01T12:00:00.000Z'),
       updatedAt: new Date(),
     };
   }

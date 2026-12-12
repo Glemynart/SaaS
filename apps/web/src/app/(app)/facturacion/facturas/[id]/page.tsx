@@ -326,6 +326,51 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
           </p>
         </div>
       </div>
+      {inv.status === 'ISSUED' && (
+        <section className="mb-6 rounded-lg border bg-surface/50 p-5">
+          <h2 className="text-sm font-semibold">Ubicación fiscal congelada del adquirente</h2>
+          {inv.terceroUbicacionFiscalOrigenSnapshot === 'THIRD_PARTY_DECLARED_FISCAL_LOCATION' &&
+          inv.terceroUbicacionFiscalCapturadaEnSnapshot ? (
+            <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-xs text-muted-foreground">Dirección declarada</dt>
+                <dd>{inv.terceroDireccionFiscalSnapshot ?? 'No capturada'}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">Municipio DANE</dt>
+                <dd>
+                  {inv.terceroMunicipioFiscalNombreSnapshot
+                    ? `${inv.terceroMunicipioFiscalNombreSnapshot} (${inv.terceroMunicipioFiscalCodigoDaneSnapshot ?? 'sin código'}) · ${inv.terceroDepartamentoFiscalSnapshot ?? 'sin departamento'} (${inv.terceroDepartamentoFiscalCodigoDaneSnapshot ?? 'sin código'})`
+                    : 'No capturado'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">Referencia de origen</dt>
+                <dd>
+                  {inv.terceroCatalogoMunicipioFiscalIdSnapshot
+                    ? `${inv.terceroCatalogoMunicipioFiscalIdSnapshot} ${inv.terceroCatalogoMunicipioFiscalVersionSnapshot ?? ''}`
+                    : 'Sin referencia DANE congelada'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-muted-foreground">Capturada el</dt>
+                <dd>
+                  {new Date(inv.terceroUbicacionFiscalCapturadaEnSnapshot).toLocaleString('es-CO')}
+                </dd>
+              </div>
+            </dl>
+          ) : (
+            <p className="mt-2 text-sm text-muted-foreground">
+              Esta factura no congeló una ubicación fiscal del tercero. No se completa con datos
+              actuales del maestro.
+            </p>
+          )}
+          <p className="mt-3 text-xs text-muted-foreground">
+            La referencia DANE conserva el dato declarado al emitir; no equivale a validación o
+            aceptación por la DIAN.
+          </p>
+        </section>
+      )}
       {inv.status === 'DRAFT' && me?.user.rol === 'ADMIN' && me.user.tenantId && me.user.id && (
         <PreIssuePaymentTermsCapture
           key={inv.id + ':' + me.user.tenantId + ':' + me.user.id}

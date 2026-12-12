@@ -7,6 +7,7 @@ import {
   IsEmail,
   IsArray,
   Validate,
+  MaxLength,
 } from 'class-validator';
 import { TipoDocIdentidad, TipoPersona } from '@prisma/client';
 import { PepTutorDocumentNumberConstraint } from '../../../common/validators/pep-tutor-document-number';
@@ -72,6 +73,10 @@ export class CreateTerceroDto {
   @IsString() @IsOptional() telefono?: string;
   @IsString() @IsOptional() direccion?: string;
   @IsString() @IsOptional() municipioId?: string;
+
+  // Declaración fiscal independiente de los datos de contacto/comerciales.
+  @IsString() @MaxLength(500) @IsOptional() direccionFiscal?: string | null;
+  @IsString() @IsOptional() municipioFiscalId?: string | null;
 
   @IsBoolean() @IsOptional() activo?: boolean;
 }

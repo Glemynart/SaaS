@@ -2,7 +2,7 @@ import { InvoiceStatus } from '@prisma/client';
 import type { ElectronicInvoicePreflightResult } from '../electronic-invoice-preflight.service';
 import { validateElectronicInvoiceSnapshotV2 } from './electronic-invoice-snapshot-v2';
 import {
-  buildElectronicInvoicePreparationDraftV2,
+  buildElectronicInvoicePreparationDraftV3,
   type BuildElectronicInvoicePreparationDraftInput,
 } from './electronic-invoice-preparation-draft';
 import { resolveFiscalUnitCandidate } from './fiscal-unit-candidates';
@@ -51,6 +51,16 @@ function input(
       thirdPartyPersonTypeSnapshot: 'JURIDICA',
       thirdPartyDocumentNumberSnapshot: '900000001',
       thirdPartyVerificationDigitSnapshot: '1',
+      thirdPartyFiscalAddressSnapshot: null,
+      thirdPartyFiscalMunicipalityIdSnapshot: null,
+      thirdPartyFiscalMunicipalityDaneCodeSnapshot: null,
+      thirdPartyFiscalMunicipalityNameSnapshot: null,
+      thirdPartyFiscalDepartmentDaneCodeSnapshot: null,
+      thirdPartyFiscalDepartmentNameSnapshot: null,
+      thirdPartyFiscalMunicipalityCatalogIdSnapshot: null,
+      thirdPartyFiscalMunicipalityCatalogVersionSnapshot: null,
+      thirdPartyFiscalLocationSourceSnapshot: null,
+      thirdPartyFiscalLocationCapturedAtSnapshot: null,
       lines: [
         {
           id: 'line-a',
@@ -83,6 +93,8 @@ function input(
         code: '11001',
         name: 'Bogotá, D.C.',
         department: 'Bogotá, D.C.',
+        catalogId: 'DANE_DIVIPOLA_MGN_2025',
+        catalogVersion: '2025',
       },
     },
     issuerProfile: {
@@ -109,6 +121,13 @@ function input(
       personType: 'JURIDICA',
       address: 'Carrera 2',
       municipality: null,
+      fiscalLocation: {
+        address: null,
+        municipality: null,
+        catalogId: null,
+        catalogVersion: null,
+        capturedAt: null,
+      },
     },
     paymentDeclaration: null,
     sourceIntegrityIssues: [],
@@ -118,10 +137,10 @@ function input(
 
 describe('electronic invoice preparation draft v2', () => {
   it('preserves frozen Billing facts and exact decimal values without authorizing issuance', () => {
-    const draft = buildElectronicInvoicePreparationDraftV2(input());
+    const draft = buildElectronicInvoicePreparationDraftV3(input());
 
     expect(draft).toMatchObject({
-      contractVersion: 'electronic-invoice-preparation-draft/v2',
+      contractVersion: 'electronic-invoice-preparation-draft/v3',
       status: 'INCOMPLETE',
       source: {
         authority: 'BILLING_FROZEN_SOURCE',
@@ -172,7 +191,7 @@ describe('electronic invoice preparation draft v2', () => {
   });
 
   it('does not infer fiscal payment terms from due dates or receipts', () => {
-    const draft = buildElectronicInvoicePreparationDraftV2(input());
+    const draft = buildElectronicInvoicePreparationDraftV3(input());
 
     expect(draft.payment).toMatchObject({
       status: 'UNDECLARED',
@@ -206,8 +225,33 @@ describe('electronic invoice preparation draft v2', () => {
     });
   });
 
+  it('keeps issuer municipality pending when the catalog evaluation date is unavailable', () => {
+    const draft = buildElectronicInvoicePreparationDraftV3(
+      input({
+        issuerProfile: {
+          id: 'profile-a',
+          environment: 'PRODUCCION',
+          declaredTaxResponsibilities: ['O-13'],
+          activeNumberingRangeCount: 1,
+          fiscalTimeZone: null,
+        },
+      }),
+    );
+
+    expect(draft.issuer.municipalityReference).toMatchObject({
+      status: 'PENDING',
+      catalogId: 'DIAN_FE_MUNICIPALITY',
+      reason: 'EVALUATION_DATE_UNAVAILABLE',
+    });
+    expect(draft.dates.preparationDate).toBeNull();
+    expect(draft.pendingRequirements).toContainEqual(
+      expect.objectContaining({ code: 'ISSUER_MUNICIPALITY_REFERENCE' }),
+    );
+    expect(draft.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
+  });
+
   it('resolves evidenced identity mappings while keeping unrelated fiscal data pending', () => {
-    const draft = buildElectronicInvoicePreparationDraftV2(input());
+    const draft = buildElectronicInvoicePreparationDraftV3(input());
 
     expect(draft.references.documentType.status).toBe('RESOLVED');
     expect(draft.references.currency.status).toBe('RESOLVED');
@@ -281,7 +325,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('uses the explicit issuer-environment zone for catalog dates across the UTC adoption boundary', () => {
     const preparedAt = new Date('2024-05-01T02:30:00.000Z');
-    const bogotaDraft = buildElectronicInvoicePreparationDraftV2(
+    const bogotaDraft = buildElectronicInvoicePreparationDraftV3(
       input({ preparedAt }),
     );
 
@@ -303,7 +347,7 @@ describe('electronic invoice preparation draft v2', () => {
       reason: 'OUTSIDE_CATALOG_VALIDITY',
     });
 
-    const utcDraft = buildElectronicInvoicePreparationDraftV2(
+    const utcDraft = buildElectronicInvoicePreparationDraftV3(
       input({
         preparedAt,
         issuerProfile: {
@@ -324,7 +368,7 @@ describe('electronic invoice preparation draft v2', () => {
     (_label, fiscalTimeZone, timeZoneStatus) => {
       const base = input();
       const profile = base.issuerProfile!;
-      const draft = buildElectronicInvoicePreparationDraftV2({
+      const draft = buildElectronicInvoicePreparationDraftV3({
         ...base,
         issuerProfile: { ...profile, fiscalTimeZone },
       });
@@ -364,8 +408,8 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('includes the time zone configuration and catalog evaluation date in the preparation hash', () => {
     const base = input();
-    const bogota = buildElectronicInvoicePreparationDraftV2(base);
-    const utc = buildElectronicInvoicePreparationDraftV2(
+    const bogota = buildElectronicInvoicePreparationDraftV3(base);
+    const utc = buildElectronicInvoicePreparationDraftV3(
       input({
         issuerProfile: {
           ...base.issuerProfile!,
@@ -381,7 +425,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('restores identity and payment-form blockers before the catalog adoption date', () => {
     const base = input();
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         preparedAt: new Date('2024-04-30T12:00:00.000Z'),
         paymentDeclaration: {
@@ -431,7 +475,7 @@ describe('electronic invoice preparation draft v2', () => {
     if (resolved.status !== 'UNIQUE') throw new Error('Expected unique HUR');
 
     const capturedAt = new Date('2026-12-03T09:15:00.000Z');
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         invoice: {
           ...input().invoice,
@@ -476,7 +520,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('does not infer a fiscal unit from mutable product text or accept an altered frozen source row', () => {
     const base = input();
-    const withoutFiscalSelection = buildElectronicInvoicePreparationDraftV2(
+    const withoutFiscalSelection = buildElectronicInvoicePreparationDraftV3(
       input({
         invoice: {
           ...base.invoice,
@@ -516,7 +560,7 @@ describe('electronic invoice preparation draft v2', () => {
       ...selection.candidate,
       controlChangeEvidence: 'tampered evidence',
     };
-    const alteredDraft = buildElectronicInvoicePreparationDraftV2(
+    const alteredDraft = buildElectronicInvoicePreparationDraftV3(
       input({
         invoice: {
           ...base.invoice,
@@ -551,7 +595,7 @@ describe('electronic invoice preparation draft v2', () => {
     'resolves the supported frozen %s identity type using DIAN evidence',
     (internalType, candidateCode, label) => {
       const base = input();
-      const draft = buildElectronicInvoicePreparationDraftV2(
+      const draft = buildElectronicInvoicePreparationDraftV3(
         input({
           invoice: {
             ...base.invoice,
@@ -594,7 +638,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('keeps the internal PEP-tutor type unresolved without a DIAN crosswalk', () => {
     const base = input();
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         invoice: {
           ...base.invoice,
@@ -615,7 +659,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('keeps unknown internal identity types pending rather than guessing a DIAN code', () => {
     const base = input();
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         invoice: {
           ...base.invoice,
@@ -635,7 +679,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('keeps the frozen buyer identity authoritative when the current master differs', () => {
     const base = input();
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         thirdPartyMaster: {
           ...base.thirdPartyMaster!,
@@ -680,7 +724,7 @@ describe('electronic invoice preparation draft v2', () => {
     'resolves the frozen %s party type using the versioned DIAN organization table',
     (personType, code) => {
       const base = input();
-      const draft = buildElectronicInvoicePreparationDraftV2(
+      const draft = buildElectronicInvoicePreparationDraftV3(
         input({
           invoice: {
             ...base.invoice,
@@ -711,7 +755,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('does not infer a buyer person type for historical invoices without the snapshot', () => {
     const base = input();
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         invoice: { ...base.invoice, thirdPartyPersonTypeSnapshot: null },
       }),
@@ -731,7 +775,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('distinguishes absent source values from unknown codes in available tables', () => {
     const base = input();
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         invoice: {
           ...base.invoice,
@@ -756,7 +800,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('resolves the declared DIAN payment form while preserving separate terms and unresolved means', () => {
     const declaredAt = new Date('2026-12-03T14:00:00.000Z');
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         paymentDeclaration: {
           id: 'declaration-1',
@@ -849,7 +893,7 @@ describe('electronic invoice preparation draft v2', () => {
 
   it('keeps electronic transfers unresolved when the commercial category is ambiguous', () => {
     const declaredAt = new Date('2026-12-03T14:30:00.000Z');
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         paymentDeclaration: {
           id: 'cash-declaration-1',
@@ -932,7 +976,7 @@ describe('electronic invoice preparation draft v2', () => {
   });
 
   it('resolves a literal cash declaration with exact source and effective-date evidence', () => {
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         paymentDeclaration: {
           id: 'cash-declaration-2',
@@ -1003,7 +1047,7 @@ describe('electronic invoice preparation draft v2', () => {
   ] as const)(
     'resolves %s to DIAN code %s from the official table',
     (paymentMeans, code, label, sourceCell) => {
-      const draft = buildElectronicInvoicePreparationDraftV2(
+      const draft = buildElectronicInvoicePreparationDraftV3(
         input({
           paymentDeclaration: {
             id: `declaration-${paymentMeans.toLowerCase()}`,
@@ -1041,7 +1085,7 @@ describe('electronic invoice preparation draft v2', () => {
   );
 
   it('does not apply a payment-means mapping before the Annex adoption date', () => {
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         preparedAt: new Date('2024-04-30T23:59:59.000Z'),
         paymentDeclaration: {
@@ -1078,7 +1122,7 @@ describe('electronic invoice preparation draft v2', () => {
   });
 
   it('preserves the DIAN ZZZ source row without mapping the internal OTHER category', () => {
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         paymentDeclaration: {
           id: 'other-payment-declaration',
@@ -1119,7 +1163,7 @@ describe('electronic invoice preparation draft v2', () => {
   });
 
   it('keeps OTHER pending without treating the ZZZ footnote as an approved mapping', () => {
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         paymentDeclaration: {
           id: 'other-means-declaration',
@@ -1165,7 +1209,7 @@ describe('electronic invoice preparation draft v2', () => {
   });
 
   it('marks incomplete issuer, absent profile, integrity issues and invalid decimals', () => {
-    const draft = buildElectronicInvoicePreparationDraftV2(
+    const draft = buildElectronicInvoicePreparationDraftV3(
       input({
         issuerProfile: null,
         tenant: {
@@ -1209,15 +1253,15 @@ describe('electronic invoice preparation draft v2', () => {
   });
 
   it('is deterministic for identical source and preparation date, but changes across dates', () => {
-    const first = buildElectronicInvoicePreparationDraftV2(input());
-    const second = buildElectronicInvoicePreparationDraftV2(
+    const first = buildElectronicInvoicePreparationDraftV3(input());
+    const second = buildElectronicInvoicePreparationDraftV3(
       input({ preparedAt: new Date('2026-12-03T18:00:00.000Z') }),
     );
 
     expect(first.context.sourceHash).toMatch(/^[a-f0-9]{64}$/);
     expect(second.context.sourceHash).toBe(first.context.sourceHash);
 
-    const nextDay = buildElectronicInvoicePreparationDraftV2(
+    const nextDay = buildElectronicInvoicePreparationDraftV3(
       input({ preparedAt: new Date('2026-12-04T05:00:00.000Z') }),
     );
     expect(nextDay.context.sourceHash).not.toBe(first.context.sourceHash);

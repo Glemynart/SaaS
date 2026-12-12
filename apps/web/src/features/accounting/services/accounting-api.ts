@@ -114,6 +114,15 @@ export interface Tercero {
   telefono: string | null;
   direccion: string | null;
   municipioId: string | null;
+  direccionFiscal: string | null;
+  municipioFiscalId: string | null;
+  municipioFiscalCodigoDane: string | null;
+  municipioFiscalNombre: string | null;
+  departamentoFiscalCodigoDane: string | null;
+  departamentoFiscal: string | null;
+  catalogoMunicipioFiscalId: string | null;
+  catalogoMunicipioFiscalVersion: string | null;
+  ubicacionFiscalCapturadaEn: string | null;
   activo: boolean;
   deletedAt: string | null;
   createdAt: string;
@@ -150,6 +159,8 @@ export interface TerceroPayload {
   telefono?: string;
   direccion?: string;
   municipioId?: string;
+  direccionFiscal?: string;
+  municipioFiscalId?: string;
   activo?: boolean;
 }
 

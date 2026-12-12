@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRef, useState, type FormEvent } from 'react';
-import type { ElectronicInvoicePreparationDraftV2, FiscalDecimalV2 } from '@saas/types';
+import type { ElectronicInvoicePreparationDraftV3, FiscalDecimalV2 } from '@saas/types';
 import { Button } from '@/components/ui/button';
 import {
   FISCAL_PAYMENT_MEANS_DECLARATION_VALUES,
@@ -28,6 +28,10 @@ const requirementLabels: Record<string, string> = {
   ISSUER_IDENTIFICATION_TYPE_MAPPING:
     'Verificar la referencia del tipo de identificación del emisor.',
   ISSUER_MUNICIPALITY_REFERENCE: 'Verificar la referencia oficial del municipio del emisor.',
+  BUYER_FISCAL_LOCATION_REQUIRED:
+    'La factura no conserva una ubicación fiscal declarada del adquirente; los datos actuales no se usan como sustituto histórico.',
+  BUYER_MUNICIPALITY_REFERENCE:
+    'La referencia municipal DANE está conservada, pero su equivalencia y vigencia DIAN siguen pendientes.',
   ISSUER_TAX_RESPONSIBILITY_MAPPING: 'Verificar las responsabilidades tributarias declaradas.',
   BUYER_IDENTIFICATION_TYPE_MAPPING: 'Verificar la identificación congelada del adquirente.',
   BUYER_PERSON_TYPE_MAPPING:
@@ -64,6 +68,10 @@ const sourceIntegrityLabels: Record<string, string> = {
     'No se encontró el maestro de tercero dentro de la empresa activa.',
   BUYER_MASTER_DIFFERS_FROM_FROZEN_SNAPSHOT:
     'El maestro actual difiere del dato congelado en la factura.',
+  BUYER_FISCAL_LOCATION_DIFFERS_FROM_FROZEN_SNAPSHOT:
+    'La ubicación fiscal actual del tercero difiere de la que quedó congelada en la factura.',
+  BUYER_FISCAL_LOCATION_SNAPSHOT_INVALID:
+    'La ubicación fiscal congelada no tiene una procedencia o fecha de captura consistente.',
   BILLING_STATUS_CHANGED_DURING_PREPARATION:
     'El estado de la factura cambió durante la preparación; vuelva a consultar.',
 };
@@ -77,6 +85,12 @@ const sourceIntegrityPathLabels: Record<string, string> = {
   'buyer.currentMasterSuggestions.thirdParty.documentNumber': 'Número de documento del tercero',
   'buyer.currentMasterSuggestions.thirdParty.verificationDigit':
     'Dígito de verificación del tercero',
+  'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.address':
+    'Dirección fiscal declarada actual',
+  'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.municipalityCode':
+    'Código DANE del municipio fiscal actual',
+  'buyer.currentMasterSuggestions.thirdParty.fiscalLocation.departmentCode':
+    'Código DANE del departamento fiscal actual',
 };
 
 const eligibilityBlockerLabels: Record<string, string> = {
@@ -120,11 +134,17 @@ function formatFiscalDecimal(value: FiscalDecimalV2 | null): string {
 }
 
 function resolutionLabel(
-  resolution: ElectronicInvoicePreparationDraftV2['references']['currency'],
+  resolution: ElectronicInvoicePreparationDraftV3['references']['currency'],
 ): string {
   if (resolution.status === 'PENDING') {
     if (resolution.reason === 'EVALUATION_DATE_UNAVAILABLE') {
       return 'Pendiente: configure una zona horaria fiscal válida para evaluar la vigencia.';
+    }
+    if (resolution.candidate) {
+      return `Candidato fuente sin mapping aprobado: ${resolution.candidate.label} (${resolution.candidate.code}), ${resolution.candidate.sourceWorkbookPath} · ${resolution.candidate.worksheet}!${resolution.candidate.sourceCell}; versión y vigencia no acreditadas.`;
+    }
+    if (resolution.candidates?.length) {
+      return `Hay ${resolution.candidates.length} candidatos ambiguos en ${resolution.source}; no se seleccionó ninguno.`;
     }
     return `Pendiente de verificación (${resolution.reason}; fuente ${resolution.source}).`;
   }
@@ -337,7 +357,7 @@ function PreparationDraftDetails({
   onRecordPaymentTerms,
   onClearPaymentTermsNotice,
 }: {
-  draft: ElectronicInvoicePreparationDraftV2;
+  draft: ElectronicInvoicePreparationDraftV3;
   onRecordPaymentTerms: (input: RecordFiscalPaymentTermsInput) => Promise<unknown>;
   onClearPaymentTermsNotice: () => void;
 }) {
@@ -444,7 +464,9 @@ function PreparationDraftDetails({
         aria-label="Identidad del emisor y del adquirente"
       >
         <article className="rounded-lg border bg-surface/50 p-5">
-          <h2 className="text-base font-semibold">Emisor · datos actuales de la empresa</h2>
+          <h2 className="text-base font-semibold">
+            Emisor · identidad y ubicación fiscal configurada
+          </h2>
           <dl className="mt-3 space-y-2 text-sm">
             <div>
               <dt className="text-xs text-muted-foreground">Razón social</dt>
@@ -457,12 +479,24 @@ function PreparationDraftDetails({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-muted-foreground">Dirección</dt>
+              <dt className="text-xs text-muted-foreground">Dirección fiscal configurada</dt>
               <dd>{draft.issuer.address || 'No informada'}</dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Municipio</dt>
               <dd>{draft.issuer.municipality?.name ?? 'No disponible'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Procedencia de la ubicación</dt>
+              <dd>
+                {draft.issuer.locationSource === 'TENANT_ELECTRONIC_INVOICE_ISSUER_LOCATION'
+                  ? `Configuración fiscal del emisor · ${draft.issuer.municipalityCatalog?.id} ${draft.issuer.municipalityCatalog?.version}`
+                  : 'No configurada'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Referencia DIAN de municipio</dt>
+              <dd>{resolutionLabel(draft.issuer.municipalityReference)}</dd>
             </div>
             <div>
               <dt className="text-xs text-muted-foreground">Tipo de identificación</dt>
@@ -542,6 +576,82 @@ function PreparationDraftDetails({
             Tipo de persona en el maestro actual (referencia mutable):{' '}
             {draft.buyer.currentMasterSuggestions.thirdParty?.personType ?? 'no disponible'}. Esta
             referencia no reemplaza el tipo congelado en la factura.
+          </p>
+        </article>
+      </section>
+
+      <section className="grid gap-6 lg:grid-cols-2" aria-label="Ubicación fiscal del adquirente">
+        <article className="rounded-lg border bg-surface/50 p-5">
+          <h2 className="text-base font-semibold">Adquirente · ubicación fiscal congelada</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {draft.buyer.fiscalLocationSnapshot.source === 'BILLING_FROZEN_SNAPSHOT'
+              ? 'Fuente: snapshot inmutable de Billing al emitir la factura interna.'
+              : draft.buyer.fiscalLocationSnapshot.source === 'INCONSISTENT_SNAPSHOT'
+                ? 'El snapshot tiene datos incompletos o procedencia inconsistente; requiere revisión.'
+                : 'Esta factura histórica no congeló ubicación fiscal. El maestro actual no la completa retroactivamente.'}
+          </p>
+          <dl className="mt-3 space-y-2 text-sm">
+            <div>
+              <dt className="text-xs text-muted-foreground">Dirección fiscal declarada</dt>
+              <dd>{draft.buyer.fiscalLocationSnapshot.address ?? 'No capturada en la factura'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Municipio y departamento DANE</dt>
+              <dd>
+                {draft.buyer.fiscalLocationSnapshot.municipality
+                  ? `${draft.buyer.fiscalLocationSnapshot.municipality.name} (${draft.buyer.fiscalLocationSnapshot.municipality.daneCode}) · ${draft.buyer.fiscalLocationSnapshot.municipality.departmentName} (${draft.buyer.fiscalLocationSnapshot.municipality.departmentDaneCode})`
+                  : 'No capturados en la factura'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Catálogo DANE y captura</dt>
+              <dd>
+                {draft.buyer.fiscalLocationSnapshot.catalogId
+                  ? `${draft.buyer.fiscalLocationSnapshot.catalogId} ${draft.buyer.fiscalLocationSnapshot.catalogVersion ?? ''} · ${draft.buyer.fiscalLocationSnapshot.capturedAt ? new Date(draft.buyer.fiscalLocationSnapshot.capturedAt).toLocaleString('es-CO') : 'fecha no disponible'}`
+                  : 'Sin referencia de catálogo congelada'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Referencia técnica DIAN</dt>
+              <dd>{resolutionLabel(draft.buyer.fiscalLocationReference)}</dd>
+            </div>
+          </dl>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Los datos DANE indican la procedencia del municipio capturado; no certifican dirección,
+            domicilio fiscal ni validación por la DIAN.
+          </p>
+        </article>
+        <article className="rounded-lg border bg-surface/50 p-5">
+          <h2 className="text-base font-semibold">Tercero · declaración fiscal actual</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Referencia mutable del maestro, separada de la factura y nunca usada como sustituto del
+            snapshot histórico.
+          </p>
+          <dl className="mt-3 space-y-2 text-sm">
+            <div>
+              <dt className="text-xs text-muted-foreground">Dirección fiscal declarada actual</dt>
+              <dd>
+                {draft.buyer.currentMasterSuggestions.thirdParty?.fiscalLocation.address ??
+                  'No declarada en el maestro'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">Municipio fiscal DANE actual</dt>
+              <dd>
+                {draft.buyer.currentMasterSuggestions.thirdParty?.fiscalLocation.municipality
+                  ? `${draft.buyer.currentMasterSuggestions.thirdParty.fiscalLocation.municipality.name} (${draft.buyer.currentMasterSuggestions.thirdParty.fiscalLocation.municipality.daneCode}) · ${draft.buyer.currentMasterSuggestions.thirdParty.fiscalLocation.municipality.departmentName} (${draft.buyer.currentMasterSuggestions.thirdParty.fiscalLocation.municipality.departmentDaneCode})`
+                  : 'No declarado en el maestro'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">
+                Referencia DIAN aplicable al snapshot
+              </dt>
+              <dd>{resolutionLabel(draft.buyer.fiscalLocationReference)}</dd>
+            </div>
+          </dl>
+          <p className="mt-3 text-xs text-muted-foreground">
+            La ubicación actual es una sugerencia administrativa y no una validación DIAN.
           </p>
         </article>
       </section>
@@ -723,8 +833,8 @@ function PaymentTermsDeclarationForm({
   onClearNotice,
 }: {
   invoiceId: string;
-  invoiceStatus: ElectronicInvoicePreparationDraftV2['source']['commercialStatus'];
-  payment: ElectronicInvoicePreparationDraftV2['payment'];
+  invoiceStatus: ElectronicInvoicePreparationDraftV3['source']['commercialStatus'];
+  payment: ElectronicInvoicePreparationDraftV3['payment'];
   onRecord: (input: RecordFiscalPaymentTermsInput) => Promise<unknown>;
   onClearNotice: () => void;
 }) {

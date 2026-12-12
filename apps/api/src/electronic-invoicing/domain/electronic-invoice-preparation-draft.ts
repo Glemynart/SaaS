@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { InvoiceStatus } from '@prisma/client';
 import type {
-  ElectronicInvoicePreparationDraftV2,
+  ElectronicInvoicePreparationDraftV3,
   FiscalPaymentCaptureStageV1,
   FiscalPaymentDeclarationSourceV1,
   FiscalCatalogCandidateV2,
@@ -30,8 +30,9 @@ import {
   DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2,
   DIAN_FE_TOOLBOX_TABLES_V1_9_2026_2,
 } from './dian-fe-toolbox-v1_9-2026_2';
+import { DIVIPOLA_MGN_2025_MUNICIPALITIES } from '../../dane/divipola-mgn-2025';
 
-export type { ElectronicInvoicePreparationDraftV2 } from '@saas/types';
+export type { ElectronicInvoicePreparationDraftV3 } from '@saas/types';
 export type PreparationPendingCode = PreparationPendingCodeV2;
 export type PreparationPendingRequirement = PreparationPendingRequirementV2;
 export type PreparationSourceIntegrityCode = PreparationSourceIntegrityCodeV2;
@@ -81,6 +82,16 @@ export interface PreparationInvoiceSource {
   readonly thirdPartyPersonTypeSnapshot: string | null;
   readonly thirdPartyDocumentNumberSnapshot: string | null;
   readonly thirdPartyVerificationDigitSnapshot: string | null;
+  readonly thirdPartyFiscalAddressSnapshot: string | null;
+  readonly thirdPartyFiscalMunicipalityIdSnapshot: string | null;
+  readonly thirdPartyFiscalMunicipalityDaneCodeSnapshot: string | null;
+  readonly thirdPartyFiscalMunicipalityNameSnapshot: string | null;
+  readonly thirdPartyFiscalDepartmentDaneCodeSnapshot: string | null;
+  readonly thirdPartyFiscalDepartmentNameSnapshot: string | null;
+  readonly thirdPartyFiscalMunicipalityCatalogIdSnapshot: string | null;
+  readonly thirdPartyFiscalMunicipalityCatalogVersionSnapshot: string | null;
+  readonly thirdPartyFiscalLocationSourceSnapshot: string | null;
+  readonly thirdPartyFiscalLocationCapturedAtSnapshot: string | null;
   readonly lines: readonly PreparationInvoiceLineSource[];
 }
 
@@ -97,6 +108,8 @@ export interface PreparationTenantSource {
     readonly code: string;
     readonly name: string;
     readonly department: string;
+    readonly catalogId: string;
+    readonly catalogVersion: string;
   } | null;
 }
 
@@ -131,6 +144,19 @@ export interface PreparationThirdPartyMasterSource {
     readonly name: string;
     readonly department: string;
   } | null;
+  readonly fiscalLocation: {
+    readonly address: string | null;
+    readonly municipality: {
+      readonly id: string;
+      readonly daneCode: string;
+      readonly name: string;
+      readonly departmentDaneCode: string;
+      readonly departmentName: string;
+    } | null;
+    readonly catalogId: string | null;
+    readonly catalogVersion: string | null;
+    readonly capturedAt: string | null;
+  };
 }
 
 export interface PreparationPaymentDeclarationSource {
@@ -163,6 +189,110 @@ export interface BuildElectronicInvoicePreparationDraftInput {
   readonly sourceIntegrityIssues: readonly PreparationSourceIntegrityIssue[];
 }
 
+export function inspectFrozenBuyerFiscalLocation(
+  invoice: Pick<
+    PreparationInvoiceSource,
+    | 'thirdPartyFiscalAddressSnapshot'
+    | 'thirdPartyFiscalMunicipalityIdSnapshot'
+    | 'thirdPartyFiscalMunicipalityDaneCodeSnapshot'
+    | 'thirdPartyFiscalMunicipalityNameSnapshot'
+    | 'thirdPartyFiscalDepartmentDaneCodeSnapshot'
+    | 'thirdPartyFiscalDepartmentNameSnapshot'
+    | 'thirdPartyFiscalMunicipalityCatalogIdSnapshot'
+    | 'thirdPartyFiscalMunicipalityCatalogVersionSnapshot'
+    | 'thirdPartyFiscalLocationSourceSnapshot'
+    | 'thirdPartyFiscalLocationCapturedAtSnapshot'
+  >,
+): 'CAPTURED' | 'NOT_CAPTURED_HISTORICALLY' | 'INCONSISTENT' {
+  const address = invoice.thirdPartyFiscalAddressSnapshot;
+  const municipalityFields = [
+    invoice.thirdPartyFiscalMunicipalityIdSnapshot,
+    invoice.thirdPartyFiscalMunicipalityDaneCodeSnapshot,
+    invoice.thirdPartyFiscalMunicipalityNameSnapshot,
+    invoice.thirdPartyFiscalDepartmentDaneCodeSnapshot,
+    invoice.thirdPartyFiscalDepartmentNameSnapshot,
+    invoice.thirdPartyFiscalMunicipalityCatalogIdSnapshot,
+    invoice.thirdPartyFiscalMunicipalityCatalogVersionSnapshot,
+  ];
+  const municipalityPresent = municipalityFields.some(
+    (value) => value !== null,
+  );
+  const hasAnyData = address !== null || municipalityPresent;
+  const allMunicipalityFieldsPresent = municipalityFields.every(
+    (value) => typeof value === 'string' && value.trim().length > 0,
+  );
+  const municipalityCode =
+    invoice.thirdPartyFiscalMunicipalityDaneCodeSnapshot ?? '';
+  const departmentCode =
+    invoice.thirdPartyFiscalDepartmentDaneCodeSnapshot ?? '';
+  const validMunicipality =
+    allMunicipalityFieldsPresent &&
+    /^\d{5}$/.test(municipalityCode) &&
+    /^\d{2}$/.test(departmentCode) &&
+    municipalityCode.startsWith(departmentCode) &&
+    invoice.thirdPartyFiscalMunicipalityCatalogIdSnapshot ===
+      'DANE_DIVIPOLA_MGN_2025' &&
+    invoice.thirdPartyFiscalMunicipalityCatalogVersionSnapshot === '2025' &&
+    isDaneMunicipalitySnapshot(
+      invoice.thirdPartyFiscalMunicipalityDaneCodeSnapshot,
+      invoice.thirdPartyFiscalMunicipalityNameSnapshot,
+      invoice.thirdPartyFiscalDepartmentDaneCodeSnapshot,
+      invoice.thirdPartyFiscalDepartmentNameSnapshot,
+    );
+  const validAddress = typeof address === 'string' && address.trim().length > 0;
+  const capturedAt = invoice.thirdPartyFiscalLocationCapturedAtSnapshot;
+  const validCaptureTime =
+    typeof capturedAt === 'string' &&
+    !Number.isNaN(Date.parse(capturedAt)) &&
+    new Date(capturedAt).toISOString() === capturedAt;
+
+  if (
+    invoice.thirdPartyFiscalLocationSourceSnapshot ===
+      'THIRD_PARTY_DECLARED_FISCAL_LOCATION' &&
+    validCaptureTime &&
+    (validAddress || validMunicipality) &&
+    (!municipalityPresent || validMunicipality)
+  ) {
+    return 'CAPTURED';
+  }
+
+  if (
+    invoice.thirdPartyFiscalLocationSourceSnapshot === null &&
+    capturedAt === null &&
+    address === null &&
+    municipalityFields.every((value) => value === null)
+  ) {
+    return 'NOT_CAPTURED_HISTORICALLY';
+  }
+
+  // Any partial, malformed or provenance-free values must remain visible as
+  // inconsistent evidence rather than being treated as a historical absence.
+  return hasAnyData ||
+    capturedAt !== null ||
+    invoice.thirdPartyFiscalLocationSourceSnapshot !== null
+    ? 'INCONSISTENT'
+    : 'NOT_CAPTURED_HISTORICALLY';
+}
+
+function isDaneMunicipalitySnapshot(
+  code: string | null,
+  name: string | null,
+  departmentCode: string | null,
+  departmentName: string | null,
+): boolean {
+  if (!code || !name || !departmentCode || !departmentName) return false;
+  const matches = DIVIPOLA_MGN_2025_MUNICIPALITIES.filter(
+    (municipality) => municipality.codigo === code,
+  );
+  return (
+    matches.length === 1 &&
+    normalizeCatalogLabel(matches[0].nombre) === normalizeCatalogLabel(name) &&
+    matches[0].departamentoCodigo === departmentCode &&
+    normalizeCatalogLabel(matches[0].departamento) ===
+      normalizeCatalogLabel(departmentName)
+  );
+}
+
 const INTERNAL_TO_DIAN_IDENTIFICATION_CODE: Readonly<Record<string, string>> = {
   CC: '13',
   CE: '22',
@@ -179,9 +309,9 @@ const INTERNAL_TO_DIAN_PERSON_TYPE_CANDIDATE: Readonly<Record<string, string>> =
     NATURAL: '2',
   };
 
-export function buildElectronicInvoicePreparationDraftV2(
+export function buildElectronicInvoicePreparationDraftV3(
   input: BuildElectronicInvoicePreparationDraftInput,
-): ElectronicInvoicePreparationDraftV2 {
+): ElectronicInvoicePreparationDraftV3 {
   const preparedAt = input.preparedAt.toISOString();
   const timeZone = input.issuerProfile?.fiscalTimeZone ?? null;
   const timeZoneStatus: FiscalTimeZoneStatus =
@@ -234,13 +364,38 @@ export function buildElectronicInvoicePreparationDraftV2(
     input.invoice.thirdPartyPersonTypeSnapshot,
     preparationDate,
   );
-  const issuerMunicipality = input.tenant.municipality
-    ? resolveFiscalCatalogReference(
-        'DIAN_FE_MUNICIPALITY',
-        input.tenant.municipality.code,
-        preparationDate,
-      )
-    : pendingResolution('DIAN_FE_MUNICIPALITY', preparationDate);
+  const issuerMunicipality = resolveDianMunicipalityReference(
+    input.tenant.municipality?.name ?? null,
+    input.tenant.municipality?.code.slice(0, 2) ?? null,
+    input.tenant.municipality?.department ?? null,
+    preparationDate,
+  );
+  const buyerFiscalMunicipality =
+    input.invoice.thirdPartyFiscalMunicipalityIdSnapshot &&
+    input.invoice.thirdPartyFiscalMunicipalityDaneCodeSnapshot &&
+    input.invoice.thirdPartyFiscalMunicipalityNameSnapshot &&
+    input.invoice.thirdPartyFiscalDepartmentDaneCodeSnapshot &&
+    input.invoice.thirdPartyFiscalDepartmentNameSnapshot
+      ? {
+          id: input.invoice.thirdPartyFiscalMunicipalityIdSnapshot,
+          daneCode: input.invoice.thirdPartyFiscalMunicipalityDaneCodeSnapshot,
+          name: input.invoice.thirdPartyFiscalMunicipalityNameSnapshot,
+          departmentDaneCode:
+            input.invoice.thirdPartyFiscalDepartmentDaneCodeSnapshot,
+          departmentName: input.invoice.thirdPartyFiscalDepartmentNameSnapshot,
+        }
+      : null;
+  const buyerFiscalLocationState = inspectFrozenBuyerFiscalLocation(
+    input.invoice,
+  );
+  const buyerFiscalLocationSnapshotValid =
+    buyerFiscalLocationState === 'CAPTURED';
+  const buyerFiscalLocationReference = resolveDianMunicipalityReference(
+    buyerFiscalMunicipality?.name ?? null,
+    buyerFiscalMunicipality?.departmentDaneCode ?? null,
+    buyerFiscalMunicipality?.departmentName ?? null,
+    preparationDate,
+  );
 
   const declaredTaxResponsibilities = (
     input.issuerProfile?.declaredTaxResponsibilities ?? []
@@ -327,15 +482,43 @@ export function buildElectronicInvoicePreparationDraftV2(
       'DIAN_FE_IDENTIFICATION_TYPE',
     );
   }
-  addPending(
-    'ISSUER_MUNICIPALITY_REFERENCE',
-    'issuer.municipality',
-    'DANE_MUNICIPALITY_CATALOG',
-    input.tenant.municipality
-      ? 'The stored municipality catalog has no verified versioned fiscal mapping.'
-      : 'No issuer municipality is configured in the current tenant master.',
-    'DIAN_FE_MUNICIPALITY',
-  );
+  if (issuerMunicipality.status === 'PENDING') {
+    addPending(
+      'ISSUER_MUNICIPALITY_REFERENCE',
+      'issuer.municipalityReference',
+      'DANE_DIVIPOLA_MGN_2025',
+      input.tenant.municipality
+        ? 'The configured issuer location is sourced from DANE DIVIPOLA MGN 2025. A DIAN CityName candidate is not a resolved DANE-to-DIAN mapping, and its table validity is unverified.'
+        : 'No configured issuer fiscal location is available for review.',
+      'DIAN_FE_MUNICIPALITY',
+    );
+  }
+  if (input.invoice.thirdPartyFiscalLocationSourceSnapshot === null) {
+    addPending(
+      'BUYER_FISCAL_LOCATION_REQUIRED',
+      'buyer.fiscalLocationSnapshot',
+      'BILLING_FROZEN_SNAPSHOT',
+      'This invoice has no frozen fiscal-location declaration; the current third-party master is shown only as a separate suggestion.',
+    );
+  } else if (!buyerFiscalLocationSnapshotValid) {
+    addPending(
+      'BUYER_FISCAL_LOCATION_REQUIRED',
+      'buyer.fiscalLocationSnapshot',
+      'BILLING_FROZEN_SNAPSHOT',
+      'The frozen fiscal-location declaration is incomplete or has no capture timestamp and requires review.',
+    );
+  } else if (
+    !buyerFiscalMunicipality ||
+    buyerFiscalLocationReference.status === 'PENDING'
+  ) {
+    addPending(
+      'BUYER_MUNICIPALITY_REFERENCE',
+      'buyer.fiscalLocationReference',
+      'DANE_DIVIPOLA_MGN_2025',
+      'The frozen DANE municipality is preserved, but no effective, versioned DIAN CityName mapping has been established.',
+      'DIAN_FE_MUNICIPALITY',
+    );
+  }
   if (declaredTaxResponsibilities.length === 0) {
     addPending(
       'ISSUER_TAX_RESPONSIBILITY_MAPPING',
@@ -500,7 +683,7 @@ export function buildElectronicInvoicePreparationDraftV2(
   }
 
   const sourceHash = hashSource({
-    contractVersion: 'electronic-invoice-preparation-draft/v2',
+    contractVersion: 'electronic-invoice-preparation-draft/v3',
     tenantId: input.tenantId,
     environment: input.environment,
     preparedAsOfDate: catalogEvaluationDate,
@@ -552,6 +735,7 @@ export function buildElectronicInvoicePreparationDraftV2(
       issuerDocumentType,
       buyerDocumentType,
       issuerMunicipality,
+      buyerFiscalLocationReference,
       declaredTaxResponsibilities,
     },
   });
@@ -621,7 +805,7 @@ export function buildElectronicInvoicePreparationDraftV2(
   ];
 
   return {
-    contractVersion: 'electronic-invoice-preparation-draft/v2',
+    contractVersion: 'electronic-invoice-preparation-draft/v3',
     status: 'INCOMPLETE',
     context: {
       tenantId: input.tenantId,
@@ -650,7 +834,17 @@ export function buildElectronicInvoicePreparationDraftV2(
       thirdPartyId: input.invoice.thirdPartyId,
     },
     issuer: {
-      source: 'CURRENT_TENANT_MASTER',
+      source: 'TENANT_TAX_IDENTITY',
+      locationSource: input.tenant.municipality
+        ? 'TENANT_ELECTRONIC_INVOICE_ISSUER_LOCATION'
+        : 'NOT_CONFIGURED',
+      municipalityCatalog: input.tenant.municipality
+        ? {
+            id: input.tenant.municipality.catalogId,
+            version: input.tenant.municipality.catalogVersion,
+          }
+        : null,
+      municipalityReference: issuerMunicipality,
       legalName: input.tenant.legalName,
       taxId: input.tenant.taxId,
       verificationDigit: input.tenant.verificationDigit,
@@ -687,6 +881,21 @@ export function buildElectronicInvoicePreparationDraftV2(
           verificationDigit: input.invoice.thirdPartyVerificationDigitSnapshot,
         },
       },
+      fiscalLocationSnapshot: {
+        source:
+          buyerFiscalLocationState === 'CAPTURED'
+            ? 'BILLING_FROZEN_SNAPSHOT'
+            : buyerFiscalLocationState === 'INCONSISTENT'
+              ? 'INCONSISTENT_SNAPSHOT'
+              : 'NOT_CAPTURED_HISTORICALLY',
+        address: input.invoice.thirdPartyFiscalAddressSnapshot,
+        municipality: buyerFiscalMunicipality,
+        catalogId: input.invoice.thirdPartyFiscalMunicipalityCatalogIdSnapshot,
+        catalogVersion:
+          input.invoice.thirdPartyFiscalMunicipalityCatalogVersionSnapshot,
+        capturedAt: input.invoice.thirdPartyFiscalLocationCapturedAtSnapshot,
+      },
+      fiscalLocationReference: buyerFiscalLocationReference,
       currentMasterSuggestions: {
         customer: input.customerMaster,
         thirdParty: input.thirdPartyMaster,
@@ -898,6 +1107,69 @@ function pendingResolution(
         catalogVersion: descriptor.reference.catalogVersion,
         reason: 'ENTRY_NOT_CURATED',
       };
+}
+
+function resolveDianMunicipalityReference(
+  municipalityName: string | null,
+  departmentDaneCode: string | null,
+  departmentName: string | null,
+  asOfDate: string | null,
+): FiscalCatalogResolution {
+  const catalogId = 'DIAN_FE_MUNICIPALITY';
+  const catalog = FISCAL_CATALOGS_V2.find((entry) => entry.id === catalogId);
+  const source = catalog?.source ?? 'DIAN_FE_TOOLBOX';
+  const catalogVersion = catalog?.version ?? null;
+  const normalizedName = municipalityName
+    ? normalizeCatalogLabel(municipalityName)
+    : null;
+  const labelCandidates = normalizedName
+    ? findFiscalCatalogCandidates(
+        catalogId,
+        (entry) => normalizeCatalogLabel(entry.label) === normalizedName,
+      )
+    : [];
+  const departmentPair =
+    departmentDaneCode && departmentName
+      ? `department ${departmentDaneCode} (${departmentName})`.toLocaleLowerCase(
+          'en-US',
+        )
+      : null;
+  const candidates = departmentPair
+    ? labelCandidates.filter((candidate) =>
+        candidate.note?.toLocaleLowerCase('en-US').includes(departmentPair),
+      )
+    : [];
+
+  let reason:
+    | 'ENTRY_NOT_CURATED'
+    | 'SOURCE_CODE_AMBIGUOUS'
+    | 'CATALOG_VALIDITY_NOT_VERIFIED'
+    | 'EVALUATION_DATE_UNAVAILABLE';
+  if (!asOfDate) {
+    reason = 'EVALUATION_DATE_UNAVAILABLE';
+  } else if (!municipalityName) {
+    reason = 'ENTRY_NOT_CURATED';
+  } else if (labelCandidates.length === 0) {
+    reason = 'ENTRY_NOT_CURATED';
+  } else if (candidates.length !== 1) {
+    reason = 'SOURCE_CODE_AMBIGUOUS';
+  } else {
+    reason = 'CATALOG_VALIDITY_NOT_VERIFIED';
+  }
+
+  return {
+    status: 'PENDING',
+    catalogId,
+    source,
+    catalogVersion,
+    reason,
+    ...(candidates.length === 1 ? { candidate: candidates[0] } : {}),
+    ...(candidates.length > 1 ? { candidates } : {}),
+  };
+}
+
+function normalizeCatalogLabel(value: string): string {
+  return value.normalize('NFKC').trim().toLocaleUpperCase('es-CO');
 }
 
 function resolveFiscalUnitCandidateSnapshot(
