@@ -33,6 +33,7 @@ export function electronicInvoicePreparationDraftFixture(): ElectronicInvoicePre
       billingInvoiceId: 'invoice-synthetic-1',
       environment: 'HABILITACION',
       preparedAt: '2026-12-03T12:00:00.000Z',
+      billingSnapshotHash: 'b'.repeat(64),
       sourceHash: 'a'.repeat(64),
       consistency: 'ADVISORY_READ_ONLY_RECHECK_REQUIRED_BEFORE_ISSUANCE',
     },

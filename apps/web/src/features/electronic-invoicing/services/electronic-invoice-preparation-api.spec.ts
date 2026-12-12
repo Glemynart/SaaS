@@ -4,6 +4,7 @@ import {
   electronicInvoicePreparationApiContract,
   getPreIssueElectronicInvoicePaymentTerms,
   getElectronicInvoicePreparationDraft,
+  persistElectronicInvoicePreparationDraft,
   recordPreIssueElectronicInvoicePaymentTerms,
 } from './electronic-invoice-preparation-api';
 
@@ -49,6 +50,47 @@ describe('electronic invoice preparation API client', () => {
       '/api/electronic-invoicing/invoices/invoice%2Fa/preparation-draft?environment=HABILITACION',
       { method: 'GET', cache: 'no-store', signal: controller.signal },
     );
+  });
+
+  it('persists only a validated incomplete draft receipt for the requested invoice and environment', async () => {
+    const receipt = {
+      contractVersion: 'electronic-invoice-persisted-preparation-draft/v1',
+      id: 'fiscal-draft-1',
+      billingInvoiceId: 'invoice-a',
+      environment: 'HABILITACION',
+      status: 'BORRADOR',
+      preparationStatus: 'INCOMPLETE',
+      billingSnapshotHash: 'b'.repeat(64),
+      preparationHash: 'a'.repeat(64),
+      createdAt: '2026-12-12T15:00:00.000Z',
+      persistence: 'CREATED',
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+      sideEffects: {
+        ledgerEntriesCreated: false,
+        numberingConsumed: false,
+        transmissionsCreated: false,
+        providerCalls: false,
+      },
+    };
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => receipt,
+    } as Response);
+
+    await expect(
+      persistElectronicInvoicePreparationDraft('invoice-a', 'HABILITACION'),
+    ).resolves.toEqual(receipt);
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/electronic-invoicing/invoices/invoice-a/preparation-draft?environment=HABILITACION',
+      { method: 'POST', cache: 'no-store' },
+    );
+
+    const invalid = { ...receipt, environment: 'PRODUCCION' };
+    fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => invalid } as Response);
+    await expect(
+      persistElectronicInvoicePreparationDraft('invoice-a', 'HABILITACION'),
+    ).rejects.toThrow('no confirma un borrador fiscal persistido válido');
   });
 
   it('accepts nullable source decimals without converting them to a fabricated value', () => {

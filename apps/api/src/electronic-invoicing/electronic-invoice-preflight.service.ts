@@ -20,6 +20,13 @@ import type {
 } from '@saas/types';
 export type { ElectronicInvoicePreflightResult } from '@saas/types';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
+import { ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION } from './domain/electronic-invoice-preparation-draft';
+
+type ReusablePreparationDraftIdentity = Readonly<{
+  environment: 'HABILITACION' | 'PRODUCCION';
+  billingSnapshotHash: string;
+  preparationHash: string;
+}>;
 
 const BILLING_INVOICE_ORIGIN = {
   type: 'BILLING_INVOICE',
@@ -40,6 +47,7 @@ export class ElectronicInvoicePreflightService {
 
   async evaluateBillingInvoice(
     billingInvoiceId: string,
+    reusableDraftIdentity?: ReusablePreparationDraftIdentity,
   ): Promise<ElectronicInvoicePreflightResult> {
     return this.tenantPrisma.execute(async (prisma, context) => {
       const tenantId = context.tenantId;
@@ -75,6 +83,7 @@ export class ElectronicInvoicePreflightService {
           terceroNumeroDocumentoSnapshot: true,
           items: {
             select: {
+              id: true,
               subtotal: true,
               porcentajeImpuesto: true,
               valorImpuesto: true,
@@ -119,6 +128,12 @@ export class ElectronicInvoicePreflightService {
             tenantId: true,
             billingInvoiceId: true,
             estado: true,
+            ambientePreparacion: true,
+            versionBorradorPreparacion: true,
+            hashOrigenPreparacion: true,
+            hashContextoPreparacion: true,
+            lineasBorradorEsperadas: true,
+            lineas: { select: { id: true, productoSnapshot: true } },
             transmisiones: {
               orderBy: { createdAt: 'desc' },
               take: 1,
@@ -146,7 +161,9 @@ export class ElectronicInvoicePreflightService {
       const fiscalConflicts = this.findFiscalConflicts(
         tenantId,
         invoice.id,
+        invoice.items.map(({ id }) => id),
         fiscalDocuments,
+        reusableDraftIdentity,
       );
 
       const blocked =
@@ -320,10 +337,20 @@ export class ElectronicInvoicePreflightService {
   private findFiscalConflicts(
     tenantId: string,
     invoiceId: string,
+    expectedLineIds: readonly string[],
     documents: readonly {
       tenantId: string;
       billingInvoiceId: string | null;
       estado: EstadoFacturaElectronica;
+      ambientePreparacion: string | null;
+      versionBorradorPreparacion: string | null;
+      hashOrigenPreparacion: string | null;
+      hashContextoPreparacion: string | null;
+      lineasBorradorEsperadas: number | null;
+      lineas: readonly {
+        id: string;
+        productoSnapshot: Prisma.JsonValue | null;
+      }[];
       transmisiones: readonly {
         intentos: readonly {
           resultado: {
@@ -332,6 +359,7 @@ export class ElectronicInvoicePreflightService {
         }[];
       }[];
     }[],
+    reusableDraftIdentity?: ReusablePreparationDraftIdentity,
   ): FiscalConflictCode[] {
     const conflicts: FiscalConflictCode[] = [];
 
@@ -341,6 +369,34 @@ export class ElectronicInvoicePreflightService {
         document.billingInvoiceId !== invoiceId
       ) {
         conflicts.push('FISCAL_TENANT_ORIGIN_MISMATCH');
+        continue;
+      }
+
+      // A complete v3 draft is independent by environment. Its stable Billing
+      // snapshot must match in either environment; reuse in the same environment
+      // additionally requires the current contextual preparation hash.
+      if (
+        document.versionBorradorPreparacion ===
+          ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION &&
+        reusableDraftIdentity !== undefined &&
+        document.ambientePreparacion !== null &&
+        document.hashOrigenPreparacion ===
+          reusableDraftIdentity.billingSnapshotHash &&
+        /^[a-f0-9]{64}$/.test(reusableDraftIdentity.billingSnapshotHash) &&
+        document.estado === EstadoFacturaElectronica.BORRADOR &&
+        document.transmisiones.length === 0 &&
+        expectedLineIds.length > 0 &&
+        document.lineasBorradorEsperadas === expectedLineIds.length &&
+        isCompletePreparationDraftLineSet(
+          document.lineas,
+          expectedLineIds,
+          reusableDraftIdentity.billingSnapshotHash,
+        ) &&
+        (document.ambientePreparacion !== reusableDraftIdentity.environment ||
+          (document.hashContextoPreparacion ===
+            reusableDraftIdentity.preparationHash &&
+            /^[a-f0-9]{64}$/.test(reusableDraftIdentity.preparationHash)))
+      ) {
         continue;
       }
 
@@ -391,4 +447,34 @@ export class ElectronicInvoicePreflightService {
 
     return [...new Set(conflicts)].sort();
   }
+}
+
+function isCompletePreparationDraftLineSet(
+  lines: readonly { id: string; productoSnapshot: Prisma.JsonValue | null }[],
+  expectedSourceLineIds: readonly string[],
+  sourceHash: string,
+): boolean {
+  if (lines.length !== expectedSourceLineIds.length) return false;
+  const expected = new Set(expectedSourceLineIds);
+  if (expected.size !== expectedSourceLineIds.length) return false;
+  const represented = new Set<string>();
+
+  for (const line of lines) {
+    const snapshot = line.productoSnapshot;
+    if (
+      snapshot === null ||
+      typeof snapshot !== 'object' ||
+      Array.isArray(snapshot) ||
+      snapshot.source !== 'BILLING_FROZEN_LINE' ||
+      snapshot.sourceHash !== sourceHash ||
+      typeof snapshot.sourceBillingLineId !== 'string' ||
+      !expected.has(snapshot.sourceBillingLineId) ||
+      represented.has(snapshot.sourceBillingLineId)
+    ) {
+      return false;
+    }
+    represented.add(snapshot.sourceBillingLineId);
+  }
+
+  return represented.size === expected.size;
 }

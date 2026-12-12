@@ -18,6 +18,7 @@ import {
 import {
   ElectronicInvoicePreparationApiError,
   recordElectronicInvoicePaymentTerms,
+  persistElectronicInvoicePreparationDraft,
   type RecordFiscalPaymentTermsInput,
   type PreparationEnvironment,
 } from '../services/electronic-invoice-preparation-api';
@@ -265,8 +266,8 @@ export function ElectronicInvoicePreparationWorkspace(props: {
           Preparación fiscal
         </h1>
         <p className="text-sm text-muted-foreground">
-          Consulta administrativa de solo lectura. La factura fiscal no se ha expedido y esta
-          pantalla no autoriza su emisión.
+          La consulta no modifica datos. Puede guardar un borrador fiscal incompleto para continuar
+          la preparación; no se asigna numeración ni se autoriza la emisión.
         </p>
       </header>
 
@@ -342,13 +343,98 @@ export function ElectronicInvoicePreparationWorkspace(props: {
       )}
 
       {draft && (
-        <PreparationDraftDetails
-          draft={draft}
-          onRecordPaymentTerms={recordPaymentTerms}
-          onClearPaymentTermsNotice={() => setPaymentTermsNotice(null)}
-        />
+        <>
+          {draft.source.commercialStatus === 'ISSUED' &&
+            environment &&
+            identity?.role === 'ADMIN' && (
+              <PersistPreparationDraftAction
+                key={`${paymentTermsContextKey}:${environment}`}
+                invoiceId={props.invoiceId}
+                environment={environment}
+                onRefresh={() => draftQuery.refetch()}
+              />
+            )}
+          <PreparationDraftDetails
+            draft={draft}
+            onRecordPaymentTerms={recordPaymentTerms}
+            onClearPaymentTermsNotice={() => setPaymentTermsNotice(null)}
+          />
+        </>
       )}
     </main>
+  );
+}
+
+function PersistPreparationDraftAction({
+  invoiceId,
+  environment,
+  onRefresh,
+}: {
+  invoiceId: string;
+  environment: PreparationEnvironment;
+  onRefresh: () => Promise<unknown>;
+}) {
+  const [isSaving, setIsSaving] = useState(false);
+  const [receipt, setReceipt] = useState<Awaited<
+    ReturnType<typeof persistElectronicInvoicePreparationDraft>
+  > | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const inFlight = useRef(false);
+
+  async function saveDraft() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setIsSaving(true);
+    setError(null);
+    setRefreshFailed(false);
+    try {
+      const saved = await persistElectronicInvoicePreparationDraft(invoiceId, environment);
+      setReceipt(saved);
+      try {
+        const refreshed = (await onRefresh()) as { isError?: boolean };
+        setRefreshFailed(refreshed.isError === true);
+      } catch {
+        setRefreshFailed(true);
+      }
+    } catch (saveError) {
+      setError(getUserFacingError(saveError, 'No se pudo guardar el borrador fiscal.'));
+    } finally {
+      inFlight.current = false;
+      setIsSaving(false);
+    }
+  }
+
+  return (
+    <section
+      className="rounded-lg border border-warning/40 bg-warning/8 p-4"
+      aria-label="Borrador persistente"
+    >
+      <p className="text-sm">
+        Guardar crea o recupera un único borrador incompleto para esta empresa, factura y ambiente.
+        No crea un documento listo para emitir.
+      </p>
+      <Button className="mt-3" onClick={() => void saveDraft()} disabled={isSaving}>
+        {isSaving ? 'Guardando borrador…' : 'Guardar borrador incompleto'}
+      </Button>
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      {receipt && (
+        <p role="status" className="mt-2 text-sm">
+          Borrador {receipt.persistence === 'CREATED' ? 'guardado' : 'recuperado'}; sigue INCOMPLETE
+          y NOT_AUTHORIZED. No se reservó numeración ni se creó un asiento contable.
+        </p>
+      )}
+      {refreshFailed && (
+        <p role="status" className="mt-2 text-sm">
+          El borrador fue confirmado por la API, pero no se pudo actualizar la consulta. Puede
+          reintentar la consulta sin volver a crear otro borrador.
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -415,7 +501,8 @@ function PreparationDraftDetails({
             Fecha para vigencia de catálogos:{' '}
             {draft.dates.catalogEvaluationDate ?? 'no evaluada por falta de fecha local válida'}
           </p>
-          <p>SHA-256 de origen {draft.context.sourceHash}</p>
+          <p>SHA-256 snapshot Billing {draft.context.billingSnapshotHash}</p>
+          <p>SHA-256 de preparación {draft.context.sourceHash}</p>
         </div>
       </section>
 

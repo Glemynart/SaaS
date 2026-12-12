@@ -1,6 +1,7 @@
 import { FISCAL_PAYMENT_MEANS_DECLARATION_VALUES } from '@saas/types';
 import type {
   ElectronicInvoicePreparationDraftV3,
+  PersistedElectronicInvoicePreparationDraftV1,
   FiscalDecimalV2,
   FiscalPaymentCaptureStageV1,
   FiscalCatalogCandidateV2,
@@ -234,6 +235,7 @@ function isPreparationDraft(value: unknown): value is ElectronicInvoicePreparati
     !isString(value.context.tenantId) ||
     !isString(value.context.billingInvoiceId) ||
     !isValidDateTime(value.context.preparedAt) ||
+    !/^[a-f0-9]{64}$/.test(String(value.context.billingSnapshotHash)) ||
     !/^[a-f0-9]{64}$/.test(String(value.context.sourceHash)) ||
     value.context.consistency !== 'ADVISORY_READ_ONLY_RECHECK_REQUIRED_BEFORE_ISSUANCE' ||
     value.source.authority !== 'BILLING_FROZEN_SOURCE' ||
@@ -379,6 +381,32 @@ function isPreparationDraft(value: unknown): value is ElectronicInvoicePreparati
     return false;
   }
   return true;
+}
+
+function isPersistedPreparationDraftReceipt(
+  value: unknown,
+): value is PersistedElectronicInvoicePreparationDraftV1 {
+  return (
+    isRecord(value) &&
+    value.contractVersion === 'electronic-invoice-persisted-preparation-draft/v1' &&
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.billingInvoiceId) &&
+    (value.environment === 'HABILITACION' || value.environment === 'PRODUCCION') &&
+    value.status === 'BORRADOR' &&
+    value.preparationStatus === 'INCOMPLETE' &&
+    typeof value.billingSnapshotHash === 'string' &&
+    /^[a-f0-9]{64}$/.test(value.billingSnapshotHash) &&
+    typeof value.preparationHash === 'string' &&
+    /^[a-f0-9]{64}$/.test(value.preparationHash) &&
+    isValidDateTime(value.createdAt) &&
+    (value.persistence === 'CREATED' || value.persistence === 'REUSED') &&
+    value.finalIssuanceAuthorization === 'NOT_AUTHORIZED' &&
+    isRecord(value.sideEffects) &&
+    value.sideEffects.ledgerEntriesCreated === false &&
+    value.sideEffects.numberingConsumed === false &&
+    value.sideEffects.transmissionsCreated === false &&
+    value.sideEffects.providerCalls === false
+  );
 }
 
 function isUnitSnapshots(value: unknown): boolean {
@@ -979,6 +1007,53 @@ export async function getElectronicInvoicePreparationDraft(
   return body;
 }
 
+export async function persistElectronicInvoicePreparationDraft(
+  invoiceId: string,
+  environment: PreparationEnvironment,
+): Promise<PersistedElectronicInvoicePreparationDraftV1> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/electronic-invoicing/invoices/${encodeURIComponent(invoiceId)}/preparation-draft?environment=${environment}`,
+      { method: 'POST', cache: 'no-store' },
+    );
+  } catch {
+    throw new ElectronicInvoicePreparationApiError(
+      null,
+      'No se pudo conectar con la preparación fiscal. Puede volver a intentar; guardar el borrador es idempotente.',
+    );
+  }
+
+  if (!response.ok) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      safeMessageForStatus(response.status),
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'La respuesta del borrador guardado no tiene un formato válido.',
+    );
+  }
+  if (
+    !isPersistedPreparationDraftReceipt(body) ||
+    body.billingInvoiceId !== invoiceId ||
+    body.environment !== environment
+  ) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'La respuesta no confirma un borrador fiscal persistido válido.',
+    );
+  }
+  return body;
+}
+
 export const electronicInvoicePreparationApiContract = {
   isPreparationDraft,
+  isPersistedPreparationDraftReceipt,
 };

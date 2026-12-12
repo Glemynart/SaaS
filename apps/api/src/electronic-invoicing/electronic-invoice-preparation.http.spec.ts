@@ -39,6 +39,24 @@ describe('ElectronicInvoicePreparationController HTTP', () => {
         finalIssuanceAuthorization: 'NOT_AUTHORIZED',
       });
     }),
+    persistDraft: jest.fn((invoiceId: string, environment?: string) => {
+      if (environment !== 'HABILITACION' && environment !== 'PRODUCCION') {
+        return Promise.reject(
+          new BadRequestException('Ambiente inválido para prueba.'),
+        );
+      }
+      return Promise.resolve({
+        contractVersion: 'electronic-invoice-persisted-preparation-draft/v1',
+        id: 'draft-id',
+        billingInvoiceId: invoiceId,
+        environment,
+        status: 'BORRADOR',
+        preparationStatus: 'INCOMPLETE',
+        billingSnapshotHash: 'a'.repeat(64),
+        preparationHash: 'b'.repeat(64),
+        finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+      });
+    }),
   };
   const authenticate = {
     canActivate(context: ExecutionContext) {
@@ -100,6 +118,27 @@ describe('ElectronicInvoicePreparationController HTTP', () => {
     });
   });
 
+  it('persists or recovers a draft only through the explicit ADMIN action', async () => {
+    const response = await request(server)
+      .post(
+        '/electronic-invoicing/invoices/invoice-a/preparation-draft?environment=PRODUCCION',
+      )
+      .expect(201);
+
+    expect(preparation.persistDraft).toHaveBeenCalledWith(
+      'invoice-a',
+      'PRODUCCION',
+    );
+    expect(response.body).toMatchObject({
+      contractVersion: 'electronic-invoice-persisted-preparation-draft/v1',
+      status: 'BORRADOR',
+      preparationStatus: 'INCOMPLETE',
+      billingSnapshotHash: 'a'.repeat(64),
+      preparationHash: 'b'.repeat(64),
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+    });
+  });
+
   it.each([undefined, 'UNKNOWN'])(
     'rejects unsupported environment %s',
     async (environment) => {
@@ -112,6 +151,18 @@ describe('ElectronicInvoicePreparationController HTTP', () => {
         .expect(400);
     },
   );
+
+  it('rejects a persist action for a non-admin user before calling the service', async () => {
+    authenticatedUser = { ...authenticatedUser, rol: UserRole.OPERADOR };
+
+    await request(server)
+      .post(
+        '/electronic-invoicing/invoices/invoice-a/preparation-draft?environment=PRODUCCION',
+      )
+      .expect(403);
+
+    expect(preparation.persistDraft).not.toHaveBeenCalled();
+  });
 
   it('rejects non-admin users before calling the preparation service', async () => {
     authenticatedUser = { ...authenticatedUser, rol: UserRole.OPERADOR };

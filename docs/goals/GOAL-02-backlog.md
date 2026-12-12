@@ -4071,3 +4071,30 @@ deploy` y Jest completo en PostgreSQL 17 descartable; Browser E2E migra su
 PostgreSQL efímero y ejecuta `pnpm test:e2e`. Esos checks, junto con el Preview
 automático de Vercel, quedan pendientes de PR. MATIAS permanece NO-GO; no se
 transmite a DIAN, no se reserva numeración y no se actualiza Dusema Dev.
+
+### H2 — Clasificación fiscal por línea (2026-12-12)
+
+La preparación V3 mantiene `TAX_CLASSIFICATION` pendiente para cada línea de
+Billing. Es correcto no inferirla desde `porcentajeImpuesto`, `impuestos`, un
+valor cero, la descripción ni el producto actual. Las líneas de Billing no
+conservan un snapshot fiscal versionado; el snapshot aprobado en ADR-028 está
+asociado a una línea persistida de factura electrónica, pero el flujo actual de
+preparación no crea ni enlaza esa línea. El preflight también clasifica los
+borradores electrónicos existentes como historial que requiere revisión.
+
+El Anexo FEV 1.9 §13.2.7.2 identifica `TaxScheme/ID` y `TaxScheme/Name` con la
+tabla 13.2.2 “Tributos”; esa referencia no define por sí sola el tratamiento
+fiscal de cada producto ni acredita la vigencia de cada entrada. La regla FAX01
+aplica solo a tributos que deban reportarse a nivel de ítem y excluye casos
+específicos. Se requiere separar el tipo de tributo DIAN del tratamiento
+tributario aprobado y su evidencia.
+
+ADR-029 propone un borrador electrónico enlazado e idempotente por factura y
+ambiente, con snapshot por línea basado en una decisión tributaria aprobada, y
+propone que el preflight distinga un borrador editable sin transmisiones de un
+historial de emisión. **Pendiente de decisión de Producto y Contabilidad:**
+semántica del campo, identidad/unicidad y ciclo de vida del borrador, fecha de
+aplicabilidad, y autoridad/evidencia de aplicación por línea. Hasta resolverlo,
+no se implementa una escritura parcial ni se elimina el bloqueo de
+clasificación. No hay backfill, modificación de Billing/Ledger, numeración,
+XML, MATIAS ni transmisión a DIAN.

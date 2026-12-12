@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { backendFetch, getAuthenticatedUser, jsonError } from '@/lib/server-api';
-import { GET } from './route';
+import { GET, POST } from './route';
 
 jest.mock('@/lib/server-api', () => ({
   backendFetch: jest.fn(),
@@ -123,5 +123,49 @@ describe('electronic invoice preparation draft BFF', () => {
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(requestError).toHaveBeenCalledWith(backendFailure);
     expect(response.cookies.get('synthetic-session-refresh')?.value).toBe('synthetic-cookie');
+  });
+
+  it('persists an explicitly selected draft through the authenticated, private BFF', async () => {
+    authenticateAsAdmin();
+    const receipt = { contractVersion: 'electronic-invoice-persisted-preparation-draft/v1' };
+    callBackend.mockResolvedValue(receipt);
+
+    const response = await POST(
+      makeRequest(
+        'http://localhost/api/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=HABILITACION',
+      ),
+      routeContext('invoice-1'),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await response.json()).toEqual(receipt);
+    expect(response.cookies.get('synthetic-session-refresh')?.value).toBe('synthetic-cookie');
+    expect(callBackend).toHaveBeenCalledWith(
+      '/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=HABILITACION',
+      { method: 'POST' },
+      'synthetic-access-token',
+    );
+  });
+
+  it('does not persist when the session or environment is invalid', async () => {
+    authenticate.mockResolvedValue(null);
+    const denied = await POST(
+      makeRequest(
+        'http://localhost/api/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=HABILITACION',
+      ),
+      routeContext('invoice-1'),
+    );
+    expect(denied.status).toBe(401);
+
+    authenticateAsAdmin();
+    const invalid = await POST(
+      makeRequest(
+        'http://localhost/api/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=UNKNOWN',
+      ),
+      routeContext('invoice-1'),
+    );
+    expect(invalid.status).toBe(400);
+    expect(callBackend).not.toHaveBeenCalled();
   });
 });

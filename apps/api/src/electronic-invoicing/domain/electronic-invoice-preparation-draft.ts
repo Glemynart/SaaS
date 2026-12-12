@@ -40,6 +40,9 @@ export type PreparationPendingRequirement = PreparationPendingRequirementV2;
 export type PreparationSourceIntegrityCode = PreparationSourceIntegrityCodeV2;
 export type PreparationSourceIntegrityIssue = PreparationSourceIntegrityIssueV2;
 
+export const ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION =
+  'electronic-invoice-preparation-draft/v3' as const;
+
 export interface PreparationInvoiceLineSource {
   readonly id: string;
   readonly productServiceId: string | null;
@@ -736,8 +739,13 @@ export function buildElectronicInvoicePreparationDraftV3(
     );
   }
 
+  const billingSnapshotHash = hashSource({
+    contractVersion: ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION,
+    tenantId: input.tenantId,
+    invoice: input.invoice,
+  });
   const sourceHash = hashSource({
-    contractVersion: 'electronic-invoice-preparation-draft/v3',
+    contractVersion: ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION,
     tenantId: input.tenantId,
     environment: input.environment,
     preparedAsOfDate: catalogEvaluationDate,
@@ -866,6 +874,7 @@ export function buildElectronicInvoicePreparationDraftV3(
       billingInvoiceId: input.invoice.id,
       environment: input.environment,
       preparedAt,
+      billingSnapshotHash,
       sourceHash,
       consistency: 'ADVISORY_READ_ONLY_RECHECK_REQUIRED_BEFORE_ISSUANCE',
     },
