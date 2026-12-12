@@ -8,6 +8,7 @@ describe('createIssuerProfileFormSeed', () => {
   const profile = {
     id: 'profile-a',
     responsabilidadesTributarias: ['O-13'],
+    responsabilidadesTributariasReferencias: [],
     zonaHorariaFiscal: null,
   };
 
@@ -71,6 +72,25 @@ describe('createIssuerProfileFormSeed', () => {
 
     expect(changed?.key).not.toBe(loaded?.key);
     expect(shouldApplyIssuerProfileFormSeed(loaded?.key ?? null, changed?.key ?? null)).toBe(true);
+  });
+
+  it('preserves explicit candidate choices without changing the literal declaration', () => {
+    const seed = createIssuerProfileFormSeed({
+      configurationReady: true,
+      identity,
+      environment: 'PRODUCCION',
+      profile: {
+        ...profile,
+        responsabilidadesTributariasReferencias: [
+          { declarationValue: 'O-13', candidate: { code: 'O-13' } },
+        ],
+      },
+    });
+
+    expect(seed).toMatchObject({
+      responsabilidadesTributarias: 'O-13',
+      responsabilidadesTributariasReferencias: [{ declarationValue: 'O-13', dianCode: 'O-13' }],
+    });
   });
 
   it.each([

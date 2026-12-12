@@ -511,6 +511,56 @@ function PreparationDraftDetails({
               </dd>
             </div>
           </dl>
+          {draft.issuer.profile.status === 'DECLARED_NOT_VERIFIED' && (
+            <div
+              className="mt-4 space-y-2 border-t pt-3"
+              aria-label="Responsabilidades tributarias del emisor"
+            >
+              <h3 className="text-sm font-medium">Responsabilidades declaradas</h3>
+              {draft.issuer.profile.declaredTaxResponsibilities.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No hay declaraciones disponibles.</p>
+              ) : (
+                <ul className="space-y-2 text-xs">
+                  {draft.issuer.profile.declaredTaxResponsibilities.map((responsibility, index) => (
+                    <li
+                      key={`${responsibility.sourceValue}-${index}`}
+                      className="rounded-md bg-muted/30 p-2"
+                    >
+                      <p>Declaración literal: {responsibility.sourceValue}</p>
+                      {responsibility.selectedReference ? (
+                        <>
+                          <p className="mt-1 font-medium">
+                            Candidato seleccionado:{' '}
+                            {responsibility.selectedReference.candidate.code} —{' '}
+                            {responsibility.selectedReference.candidate.label}
+                          </p>
+                          <p className="text-muted-foreground">
+                            {responsibility.selectedReference.candidate.sourceReleaseLabel} ·{' '}
+                            {responsibility.selectedReference.candidate.sourceWorkbookPath} ·{' '}
+                            {responsibility.selectedReference.candidate.worksheet}!
+                            {responsibility.selectedReference.candidate.sourceCell}
+                          </p>
+                          <p className="break-all text-muted-foreground">
+                            SHA-256 del workbook:{' '}
+                            {responsibility.selectedReference.candidate.sourceWorkbookSha256}
+                          </p>
+                        </>
+                      ) : (
+                        <p className="mt-1 text-muted-foreground">
+                          Sin candidato DIAN asociado explícitamente.
+                        </p>
+                      )}
+                      <p className="mt-1">{resolutionLabel(responsibility.resolution)}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-xs text-muted-foreground">
+                La declaración del ADMIN no verifica oficialmente el RUT ni determina por sí sola
+                una responsabilidad acreditada.
+              </p>
+            </div>
+          )}
         </article>
         <article className="rounded-lg border bg-surface/50 p-5">
           <h2 className="text-base font-semibold">Adquirente · snapshot comercial</h2>

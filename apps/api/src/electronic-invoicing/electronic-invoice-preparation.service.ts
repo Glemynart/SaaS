@@ -11,6 +11,7 @@ import {
 } from '@prisma/client';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { ElectronicInvoicePreflightService } from './electronic-invoice-preflight.service';
+import { readIssuerTaxResponsibilityReferences } from './domain/tax-responsibility-references';
 import {
   buildElectronicInvoicePreparationDraftV3,
   inspectFrozenBuyerFiscalLocation,
@@ -149,6 +150,7 @@ export class ElectronicInvoicePreparationService {
                 id: true,
                 ambiente: true,
                 responsabilidadesTributarias: true,
+                responsabilidadesTributariasReferencias: true,
                 zonaHorariaFiscal: true,
                 rangos: {
                   where: { estado: EstadoRangoNumeracionElectronica.ACTIVO },
@@ -487,6 +489,10 @@ export class ElectronicInvoicePreparationService {
                 environment,
                 declaredTaxResponsibilities:
                   profile.responsabilidadesTributarias,
+                taxResponsibilityReferences:
+                  readIssuerTaxResponsibilityReferences(
+                    profile.responsabilidadesTributariasReferencias,
+                  ),
                 activeNumberingRangeCount: profile.rangos.length,
                 fiscalTimeZone: profile.zonaHorariaFiscal,
               }

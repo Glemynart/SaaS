@@ -103,7 +103,13 @@ test('administra perfil, rango y seguimiento de transmisiones desde la interfaz'
   await expect(transmissionCard).toContainText('Envío #1: Resultado desconocido');
   await expect(transmissionCard).toContainText('Código técnico: TIMEOUT');
 
-  await page.getByLabel('Responsabilidades tributarias').fill('05, 48');
+  await page.getByLabel('Declaraciones tributarias del RUT').fill('RESPONSABILIDAD-SINTETICA');
+  const responsibilityCandidate = page.getByLabel('Código DIAN para RESPONSABILIDAD-SINTETICA');
+  await expect(responsibilityCandidate).toHaveValue('');
+  await responsibilityCandidate.selectOption('O-13');
+  await expect(
+    page.getByText('Candidato seleccionado; vigencia de la tabla no establecida.'),
+  ).toBeVisible();
   await expect(
     page.getByLabel('Motivo de actualización de ubicación fiscal', { exact: true }),
   ).toHaveCount(1);
@@ -116,6 +122,20 @@ test('administra perfil, rango y seguimiento de transmisiones desde la interfaz'
   await page.getByRole('button', { name: 'Crear perfil' }).click();
   const profileResponse = await profileResponsePromise;
   expect(profileResponse.status()).toBe(200);
+  expect(await profileResponse.json()).toMatchObject({
+    responsabilidadesTributarias: ['RESPONSABILIDAD-SINTETICA'],
+    responsabilidadesTributariasReferencias: [
+      expect.objectContaining({
+        declarationValue: 'RESPONSABILIDAD-SINTETICA',
+        selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION',
+        candidate: expect.objectContaining({
+          code: 'O-13',
+          catalogVersion: null,
+          validFrom: null,
+        }),
+      }),
+    ],
+  });
 
   await page.getByLabel('Número de autorización DIAN').fill(`1876-${suffix}`);
   await page.getByLabel('Fecha de autorización').fill('2026-01-01');
@@ -156,6 +176,10 @@ test('administra perfil, rango y seguimiento de transmisiones desde la interfaz'
   await expect(rangeCard).toContainText('Ninguno / Sin disponibles');
 
   await page.reload();
+  await expect(page.getByLabel('Código DIAN para RESPONSABILIDAD-SINTETICA')).toHaveValue('O-13');
+  await expect(
+    page.getByText('Candidato seleccionado; vigencia de la tabla no establecida.'),
+  ).toBeVisible();
   await expect(
     page.locator('article').filter({ hasText: `Autorización 1876-${suffix}` }),
   ).toContainText('Inactivo');

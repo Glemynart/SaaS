@@ -58,6 +58,9 @@ interface FiscalCatalogCandidateBaseV2 {
   readonly source: 'DIAN_FE_TOOLBOX';
   readonly sourceReleaseLabel: string;
   readonly sourceArchiveSha256: string;
+  readonly archiveSignature?: 'NOT_PUBLISHED_OR_VERIFIED';
+  readonly officialReferenceUrl?: string;
+  readonly directDownloadUrl?: string;
   readonly sourceWorkbookPath: string;
   readonly sourceWorkbookSha256: string;
   readonly worksheet: string;
@@ -107,10 +110,24 @@ export type FiscalCatalogResolutionV2 =
         | 'SOURCE_VALUE_MISSING'
         | 'INTERNAL_MAPPING_NOT_CURATED'
         | 'CATALOG_VALIDITY_NOT_VERIFIED'
-        | 'SOURCE_CODE_AMBIGUOUS';
+        | 'SOURCE_CODE_AMBIGUOUS'
+        | 'SOURCE_CANDIDATE_STALE';
       readonly candidate?: FiscalCatalogCandidateV2;
       readonly candidates?: readonly FiscalCatalogCandidateV2[];
     };
+
+/**
+ * Explicit ADMIN association between a literal issuer RUT declaration and a
+ * source-backed DIAN TaxLevelCode candidate. This records the selection and
+ * provenance; it does not verify the RUT declaration or the candidate's legal
+ * effective date.
+ */
+export interface IssuerTaxResponsibilityReferenceV1 {
+  readonly declarationValue: string;
+  readonly selectionSource: 'ADMIN_EXPLICIT_CANDIDATE_SELECTION';
+  readonly selectedAt: string;
+  readonly candidate: FiscalCatalogCandidateV2;
+}
 
 export type PreparationPendingCodeV2 =
   | 'ISSUER_IDENTITY_FIELDS_REVIEW'
@@ -281,7 +298,9 @@ export interface ElectronicInvoicePreparationDraftV3 {
           readonly declaredTaxResponsibilities: readonly {
             readonly sourceValue: string;
             readonly resolution: FiscalCatalogResolutionV2;
+            readonly selectedReference?: IssuerTaxResponsibilityReferenceV1 | null;
           }[];
+          readonly taxResponsibilityEvidence?: 'ADMIN_DECLARATION_NOT_OFFICIAL_RUT_VERIFICATION';
           readonly activeNumberingRangeCount: number;
         }
       | { readonly status: 'NOT_CONFIGURED' };

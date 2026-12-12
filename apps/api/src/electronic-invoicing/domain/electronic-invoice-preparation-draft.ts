@@ -5,6 +5,7 @@ import type {
   FiscalPaymentCaptureStageV1,
   FiscalPaymentDeclarationSourceV1,
   FiscalCatalogCandidateV2,
+  IssuerTaxResponsibilityReferenceV1,
   FiscalPaymentMeansDeclaration,
   PreparationPendingCodeV2,
   PreparationPendingRequirementV2,
@@ -21,6 +22,7 @@ import {
   type FiscalCatalogResolution,
 } from './fiscal-catalog-registry-v2';
 import { isFiscalUnitCandidateSnapshot } from './fiscal-unit-candidates';
+import { isCurrentTaxResponsibilityCandidateSelection } from './tax-responsibility-references';
 import {
   calendarDateAtTimeZone,
   resolveFiscalTimeZoneStatus,
@@ -117,6 +119,7 @@ export interface PreparationIssuerProfileSource {
   readonly id: string;
   readonly environment: 'HABILITACION' | 'PRODUCCION';
   readonly declaredTaxResponsibilities: readonly string[];
+  readonly taxResponsibilityReferences: readonly IssuerTaxResponsibilityReferenceV1[];
   readonly activeNumberingRangeCount: number;
   readonly fiscalTimeZone: string | null;
 }
@@ -293,6 +296,34 @@ function isDaneMunicipalitySnapshot(
   );
 }
 
+function resolveSelectedIssuerTaxResponsibilityReference(
+  selectedReference: IssuerTaxResponsibilityReferenceV1,
+  asOfDate: string | null,
+): FiscalCatalogResolution {
+  const currentResolution = resolveFiscalCatalogReference(
+    'DIAN_FE_TAX_RESPONSIBILITY',
+    selectedReference.candidate.code,
+    asOfDate,
+  );
+  if (
+    currentResolution.status !== 'RESOLVED' ||
+    isCurrentTaxResponsibilityCandidateSelection(
+      selectedReference.candidate,
+      currentResolution,
+    )
+  ) {
+    return currentResolution;
+  }
+  return {
+    status: 'PENDING',
+    catalogId: 'DIAN_FE_TAX_RESPONSIBILITY',
+    source: 'DIAN_FE_TOOLBOX',
+    catalogVersion: currentResolution.reference.catalogVersion,
+    reason: 'SOURCE_CANDIDATE_STALE',
+    candidate: selectedReference.candidate,
+  };
+}
+
 const INTERNAL_TO_DIAN_IDENTIFICATION_CODE: Readonly<Record<string, string>> = {
   CC: '13',
   CE: '22',
@@ -399,14 +430,28 @@ export function buildElectronicInvoicePreparationDraftV3(
 
   const declaredTaxResponsibilities = (
     input.issuerProfile?.declaredTaxResponsibilities ?? []
-  ).map((sourceValue) => ({
-    sourceValue,
-    resolution: resolveFiscalCatalogReference(
-      'DIAN_FE_TAX_RESPONSIBILITY',
+  ).map((sourceValue) => {
+    const selectedReference =
+      input.issuerProfile?.taxResponsibilityReferences.find(
+        (reference) => reference.declarationValue === sourceValue,
+      ) ?? null;
+    return {
       sourceValue,
-      preparationDate,
-    ),
-  }));
+      selectedReference,
+      resolution: selectedReference
+        ? resolveSelectedIssuerTaxResponsibilityReference(
+            selectedReference,
+            preparationDate,
+          )
+        : {
+            status: 'PENDING' as const,
+            catalogId: 'DIAN_FE_TAX_RESPONSIBILITY' as const,
+            source: 'ISSUER_PROFILE_DECLARATION',
+            catalogVersion: null,
+            reason: 'INTERNAL_MAPPING_NOT_CURATED' as const,
+          },
+    };
+  });
 
   const pendingRequirements: PreparationPendingRequirement[] = [];
   const addPending = (
@@ -528,12 +573,21 @@ export function buildElectronicInvoicePreparationDraftV3(
       'DIAN_FE_TAX_RESPONSIBILITY',
     );
   }
-  for (const [index] of declaredTaxResponsibilities.entries()) {
+  for (const [index, responsibility] of declaredTaxResponsibilities.entries()) {
+    if (responsibility.resolution.status !== 'PENDING') continue;
     addPending(
       'ISSUER_TAX_RESPONSIBILITY_MAPPING',
       'issuer.profile.declaredTaxResponsibilities[' + index + ']',
-      'ISSUER_PROFILE_DECLARATION',
-      'A declared string is not a verified, versioned fiscal catalog mapping.',
+      responsibility.selectedReference
+        ? 'ADMIN_SELECTED_DIAN_CATALOG_CANDIDATE'
+        : 'ISSUER_PROFILE_DECLARATION',
+      !responsibility.selectedReference
+        ? 'No explicit ADMIN association exists for this literal RUT declaration; the system does not infer a DIAN code by text similarity.'
+        : responsibility.resolution.reason === 'CATALOG_VALIDITY_NOT_VERIFIED'
+          ? 'The selected DIAN value is present in the official Toolbox snapshot, but this table has no established effective date or version; the mapping remains pending.'
+          : responsibility.resolution.reason === 'SOURCE_CANDIDATE_STALE'
+            ? 'The selected source snapshot no longer matches the catalog version and evidence applicable to this preparation date; an ADMIN must review and select the current candidate.'
+            : 'The explicitly selected DIAN reference is not resolvable for this preparation date.',
       'DIAN_FE_TAX_RESPONSIBILITY',
     );
   }
@@ -862,6 +916,8 @@ export function buildElectronicInvoicePreparationDraftV3(
             id: input.issuerProfile.id,
             environment: input.issuerProfile.environment,
             declaredTaxResponsibilities,
+            taxResponsibilityEvidence:
+              'ADMIN_DECLARATION_NOT_OFFICIAL_RUT_VERIFICATION' as const,
             activeNumberingRangeCount: activeRangeCount,
           }
         : { status: 'NOT_CONFIGURED' },
