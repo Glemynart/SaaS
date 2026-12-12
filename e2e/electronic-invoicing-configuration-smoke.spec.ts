@@ -103,7 +103,7 @@ test('administra perfil, rango y seguimiento de transmisiones desde la interfaz'
   await expect(transmissionCard).toContainText('Envío #1: Resultado desconocido');
   await expect(transmissionCard).toContainText('Código técnico: TIMEOUT');
 
-  await page.getByLabel('Responsabilidades tributarias').fill('RESPONSABILIDAD-SINTETICA');
+  await page.getByLabel('Declaraciones tributarias del RUT').fill('RESPONSABILIDAD-SINTETICA');
   const responsibilityCandidate = page.getByLabel('Código DIAN para RESPONSABILIDAD-SINTETICA');
   await expect(responsibilityCandidate).toHaveValue('');
   await responsibilityCandidate.selectOption('O-13');
