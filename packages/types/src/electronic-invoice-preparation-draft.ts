@@ -549,6 +549,54 @@ export interface PersistedElectronicInvoicePreparationDraftV1 {
   };
 }
 
+/** Tenant-scoped, snapshot-free lifecycle projection for local preparation drafts. */
+export interface ElectronicInvoicePreparationDraftHistoryV1 {
+  readonly contractVersion: 'electronic-invoice-preparation-draft-history/v1';
+  readonly billingInvoiceId: string;
+  readonly environment: 'HABILITACION' | 'PRODUCCION';
+  readonly currentDraftId: string | null;
+  readonly currentRevision: number;
+  readonly canReplaceCurrent: boolean;
+  readonly replacementBlockers: readonly (
+    | 'NO_CURRENT_DRAFT'
+    | 'NOT_CURRENT_DRAFT'
+    | 'NUMBERING_PRESENT'
+    | 'TRANSMISSION_OR_TRANSITION_HISTORY'
+    | 'NON_DRAFT_STATUS'
+    | 'INCOMPLETE_LIFECYCLE'
+  )[];
+  readonly revisions: readonly {
+    readonly revision: number;
+    readonly draftId: string;
+    readonly previousDraftId: string | null;
+    readonly action: 'BASELINE_IMPORTED' | 'CREATED' | 'REPLACED';
+    readonly actorId: string | null;
+    readonly reason: string | null;
+    readonly createdAt: string;
+    readonly isCurrent: boolean;
+  }[];
+}
+
+/** Receipt for an explicit compare-and-swap draft replacement. */
+export interface ElectronicInvoicePreparationDraftReplacementReceiptV1 {
+  readonly contractVersion: 'electronic-invoice-preparation-draft-replacement/v1';
+  readonly billingInvoiceId: string;
+  readonly environment: 'HABILITACION' | 'PRODUCCION';
+  readonly id: string;
+  readonly replacedDraftId: string;
+  readonly revision: number;
+  readonly status: 'BORRADOR';
+  readonly reason: string;
+  readonly createdAt: string;
+  readonly persistence: 'CREATED' | 'REPLAYED';
+  readonly finalIssuanceAuthorization: 'NOT_AUTHORIZED';
+  readonly sideEffects: {
+    readonly ledgerEntriesCreated: false;
+    readonly numberingConsumed: false;
+    readonly transmissionsCreated: false;
+    readonly providerCalls: false;
+  };
+}
 /** Narrow authorized projection used to display tax-treatment captures on a draft. */
 export interface ElectronicInvoicePreparationLineTaxTreatmentStatusV1 {
   readonly contractVersion: 'electronic-invoice-preparation-line-tax-treatment/v1';

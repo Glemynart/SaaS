@@ -1,6 +1,8 @@
 import { FISCAL_PAYMENT_MEANS_DECLARATION_VALUES } from '@saas/types';
 import type {
   ElectronicInvoicePreparationDraftV3,
+  ElectronicInvoicePreparationDraftHistoryV1,
+  ElectronicInvoicePreparationDraftReplacementReceiptV1,
   ElectronicInvoicePreparationLineTaxTreatmentStatusV1,
   FiscalTaxTreatmentApplicationReceiptV1,
   PersistedElectronicInvoicePreparationDraftV1,
@@ -518,6 +520,69 @@ function isPersistedPreparationDraftReceipt(
     /^[a-f0-9]{64}$/.test(value.preparationHash) &&
     isValidDateTime(value.createdAt) &&
     (value.persistence === 'CREATED' || value.persistence === 'REUSED') &&
+    value.finalIssuanceAuthorization === 'NOT_AUTHORIZED' &&
+    isRecord(value.sideEffects) &&
+    value.sideEffects.ledgerEntriesCreated === false &&
+    value.sideEffects.numberingConsumed === false &&
+    value.sideEffects.transmissionsCreated === false &&
+    value.sideEffects.providerCalls === false
+  );
+}
+
+function isPreparationDraftHistory(
+  value: unknown,
+): value is ElectronicInvoicePreparationDraftHistoryV1 {
+  const actions = ['BASELINE_IMPORTED', 'CREATED', 'REPLACED'];
+  const blockers = [
+    'NO_CURRENT_DRAFT',
+    'NOT_CURRENT_DRAFT',
+    'NUMBERING_PRESENT',
+    'TRANSMISSION_OR_TRANSITION_HISTORY',
+    'NON_DRAFT_STATUS',
+    'INCOMPLETE_LIFECYCLE',
+  ];
+  return (
+    isRecord(value) &&
+    value.contractVersion === 'electronic-invoice-preparation-draft-history/v1' &&
+    isNonEmptyString(value.billingInvoiceId) &&
+    isOneOf(value.environment, ['HABILITACION', 'PRODUCCION'] as const) &&
+    (value.currentDraftId === null || isNonEmptyString(value.currentDraftId)) &&
+    isNonNegativeInteger(value.currentRevision) &&
+    typeof value.canReplaceCurrent === 'boolean' &&
+    Array.isArray(value.replacementBlockers) &&
+    value.replacementBlockers.every((blocker) => blockers.includes(String(blocker))) &&
+    Array.isArray(value.revisions) &&
+    value.revisions.every(
+      (revision) =>
+        isRecord(revision) &&
+        isNonNegativeInteger(revision.revision) &&
+        isNonEmptyString(revision.draftId) &&
+        (revision.previousDraftId === null || isNonEmptyString(revision.previousDraftId)) &&
+        actions.includes(String(revision.action)) &&
+        (revision.actorId === null || isNonEmptyString(revision.actorId)) &&
+        (revision.reason === null || isString(revision.reason)) &&
+        isValidDateTime(revision.createdAt) &&
+        typeof revision.isCurrent === 'boolean',
+    )
+  );
+}
+
+function isDraftReplacementReceipt(
+  value: unknown,
+): value is ElectronicInvoicePreparationDraftReplacementReceiptV1 {
+  return (
+    isRecord(value) &&
+    value.contractVersion === 'electronic-invoice-preparation-draft-replacement/v1' &&
+    isNonEmptyString(value.billingInvoiceId) &&
+    isOneOf(value.environment, ['HABILITACION', 'PRODUCCION'] as const) &&
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.replacedDraftId) &&
+    Number.isInteger(value.revision) &&
+    Number(value.revision) > 1 &&
+    value.status === 'BORRADOR' &&
+    isString(value.reason) &&
+    isValidDateTime(value.createdAt) &&
+    isOneOf(value.persistence, ['CREATED', 'REPLAYED'] as const) &&
     value.finalIssuanceAuthorization === 'NOT_AUTHORIZED' &&
     isRecord(value.sideEffects) &&
     value.sideEffects.ledgerEntriesCreated === false &&
@@ -1166,6 +1231,107 @@ export async function persistElectronicInvoicePreparationDraft(
     throw new ElectronicInvoicePreparationApiError(
       response.status,
       'La respuesta no confirma un borrador fiscal persistido válido.',
+    );
+  }
+  return body;
+}
+
+export async function getElectronicInvoicePreparationDraftHistory(
+  invoiceId: string,
+  environment: PreparationEnvironment,
+  signal?: AbortSignal,
+): Promise<ElectronicInvoicePreparationDraftHistoryV1> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/electronic-invoicing/invoices/${encodeURIComponent(invoiceId)}/preparation-draft/history?environment=${environment}`,
+      { method: 'GET', cache: 'no-store', signal },
+    );
+  } catch {
+    throw new ElectronicInvoicePreparationApiError(
+      null,
+      'No se pudo consultar el historial del borrador.',
+    );
+  }
+  if (!response.ok) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      safeMessageForStatus(response.status),
+    );
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'El historial del borrador no tiene un formato válido.',
+    );
+  }
+  if (
+    !isPreparationDraftHistory(body) ||
+    body.billingInvoiceId !== invoiceId ||
+    body.environment !== environment
+  ) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'El historial recibido no corresponde a la factura y ambiente consultados.',
+    );
+  }
+  return body;
+}
+
+export async function replaceElectronicInvoicePreparationDraft(
+  invoiceId: string,
+  environment: PreparationEnvironment,
+  input: {
+    readonly expectedCurrentDraftId: string;
+    readonly reason: string;
+    readonly idempotencyKey: string;
+  },
+): Promise<ElectronicInvoicePreparationDraftReplacementReceiptV1> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/electronic-invoicing/invoices/${encodeURIComponent(invoiceId)}/preparation-draft/replace?environment=${environment}`,
+      {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      },
+    );
+  } catch {
+    throw new ElectronicInvoicePreparationApiError(
+      null,
+      'No se pudo confirmar la sustitución. Consulte el historial antes de volver a intentar.',
+    );
+  }
+  if (!response.ok) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      safeMessageForStatus(response.status),
+    );
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'La confirmación de sustitución no tiene un formato válido.',
+    );
+  }
+  if (
+    !isDraftReplacementReceipt(body) ||
+    body.billingInvoiceId !== invoiceId ||
+    body.environment !== environment ||
+    body.replacedDraftId !== input.expectedCurrentDraftId ||
+    body.reason !== input.reason.trim()
+  ) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'La respuesta no confirma la sustitución solicitada. Consulte el historial antes de reintentar.',
     );
   }
   return body;

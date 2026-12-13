@@ -412,6 +412,8 @@ model Tenant {
   invoices           Invoice[]
   facturasElectronicas FacturaElectronica[]
   electronicInvoicePaymentDeclarations ElectronicInvoicePaymentDeclaration[]
+  electronicInvoicePreparationCurrents ElectronicInvoicePreparationCurrent[]
+  electronicInvoicePreparationRevisions ElectronicInvoicePreparationRevision[]
   contratos          Contrato[]
   perfilesContractuales PerfilContractual[]
   configuracionesDocumentalesPerfil ConfiguracionDocumentalPerfil[]
@@ -2250,6 +2252,8 @@ model Invoice {
   receiptApplications InvoiceReceiptAllocation[]
   electronicPaymentDeclarations ElectronicInvoicePaymentDeclaration[]
   electronicInvoices  FacturaElectronica[]
+  preparationDraftCurrents ElectronicInvoicePreparationCurrent[]
+  preparationDraftRevisions ElectronicInvoicePreparationRevision[]
 
   @@unique([id, tenantId], map: "invoices_id_tenant_key")
   @@index([tenantId])
@@ -2368,6 +2372,8 @@ model FacturaElectronica {
   lineas        LineaFacturaElectronica[]
   transmisiones FacturaElectronicaTransmision[]
   transiciones  TransicionFacturaElectronica[]
+  activePreparationPointers ElectronicInvoicePreparationCurrent[] @relation("ElectronicInvoicePreparationCurrentDraft")
+  preparationRevisionEvents ElectronicInvoicePreparationRevision[] @relation("ElectronicInvoicePreparationRevisionDraft")
 
   // Arithmetic, numbering, tenant and post-numbering immutability checks live
   // in the SQL migration because Prisma does not model CHECK/trigger clauses.
@@ -2376,6 +2382,55 @@ model FacturaElectronica {
   @@index([tenantId, billingInvoiceId], map: "facturas_electronicas_tenant_billing_invoice_idx")
   @@index([tenantId, estado, createdAt], map: "facturas_electronicas_tenant_status_created_idx")
   @@map("facturas_electronicas")
+}
+
+// Immutable preparation history and mutable pointer to the one active local draft.
+// Draft aggregates themselves remain immutable in facturas_electronicas.
+model ElectronicInvoicePreparationCurrent {
+  tenantId         String
+  billingInvoiceId String
+  environment      AmbienteEmisorElectronico
+  currentDraftId   String
+  revision         Int      @default(1)
+  version          Int      @default(1)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  tenant         Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  billingInvoice Invoice            @relation(fields: [billingInvoiceId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict, map: "electronic_invoice_preparation_currents_invoice_tenant_fkey")
+  currentDraft   FacturaElectronica @relation("ElectronicInvoicePreparationCurrentDraft", fields: [currentDraftId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict, map: "electronic_invoice_preparation_currents_draft_tenant_fkey")
+
+  @@id([tenantId, billingInvoiceId, environment], map: "electronic_invoice_preparation_currents_pkey")
+  @@unique([tenantId, currentDraftId], map: "electronic_invoice_preparation_currents_draft_key")
+  @@index([tenantId, billingInvoiceId], map: "electronic_invoice_preparation_currents_invoice_idx")
+  @@map("electronic_invoice_preparation_currents")
+}
+
+model ElectronicInvoicePreparationRevision {
+  id               String   @id @default(uuid())
+  tenantId         String
+  billingInvoiceId String
+  environment      AmbienteEmisorElectronico
+  revision         Int
+  draftId          String
+  previousDraftId  String?
+  action           String   @db.VarChar(32)
+  actorId          String?
+  reason           String?  @db.VarChar(500)
+  idempotencyKey   String?  @db.Uuid
+  requestHash      String?  @db.Char(64)
+  auditEventId     String?  @unique(map: "electronic_invoice_preparation_revisions_audit_event_key")
+  createdAt        DateTime @default(now())
+
+  tenant         Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  billingInvoice Invoice            @relation(fields: [billingInvoiceId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict, map: "electronic_invoice_preparation_revisions_invoice_tenant_fkey")
+  draft          FacturaElectronica @relation("ElectronicInvoicePreparationRevisionDraft", fields: [draftId, tenantId], references: [id, tenantId], onDelete: Restrict, onUpdate: Restrict, map: "electronic_invoice_preparation_revisions_draft_tenant_fkey")
+
+  @@unique([tenantId, billingInvoiceId, environment, revision], map: "electronic_invoice_preparation_revisions_revision_key")
+  @@unique([tenantId, draftId], map: "electronic_invoice_preparation_revisions_draft_key")
+  @@unique([tenantId, idempotencyKey], map: "electronic_invoice_preparation_revisions_idempotency_key")
+  @@index([tenantId, billingInvoiceId, environment, createdAt], map: "electronic_invoice_preparation_revisions_history_idx")
+  @@map("electronic_invoice_preparation_revisions")
 }
 
 model ElectronicInvoiceIssuerLocation {

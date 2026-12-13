@@ -240,6 +240,22 @@ async function readIssuerConfiguration(page: Page) {
   }>;
 }
 
+async function configureFiscalTimeZone(page: Page) {
+  await page.goto('/facturacion/electronica');
+  await page.getByRole('tab', { name: 'Habilitación' }).click();
+  await page.getByLabel('Zona horaria fiscal (IANA)').fill('America/Bogota');
+  await page.getByLabel('Motivo del cambio').fill('Configuración sintética requerida para E2E');
+  const saveProfilePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/electronic-invoicing/profiles' &&
+      response.request().method() === 'PUT',
+  );
+  await page.getByRole('button', { name: /Crear perfil|Guardar cambios/ }).click();
+  const saveProfileResponse = await saveProfilePromise;
+  expect(saveProfileResponse.status()).toBe(200);
+  await expect(page.getByText('Perfil guardado y auditado.')).toBeVisible();
+}
+
 async function readIssuerLocation(page: Page) {
   return page.evaluate(async () => {
     const response = await fetch('/api/electronic-invoicing/issuer-location');
@@ -258,7 +274,7 @@ async function readIssuerLocation(page: Page) {
   }>;
 }
 
-test('admin reviews a read-only fiscal preparation without changing Billing or creating fiscal effects', async ({
+test('admin views and replaces a safe fiscal preparation without changing Billing or creating fiscal effects', async ({
   page,
   browser,
 }) => {
@@ -357,8 +373,6 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       capturePaymentTermsBeforeIssue: true,
     });
     await accountingFixtureA.updateThirdPartyPersonType('NATURAL');
-    const before = await readBillingAndFiscalState(page, invoiceA.id);
-    expect(before.invoice.terceroTipoPersonaSnapshot).toBe('JURIDICA');
 
     pageB = await browser.newPage();
     const registrationB = await registerAndSignIn(pageB, suffixB);
@@ -373,17 +387,6 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
     const tenantBIssuerLocation = await readIssuerLocation(pageB);
     expect(tenantBIssuerLocation.ubicacionFiscal).toBeNull();
     const invoiceB = await createAndIssueInvoice(pageB, suffixB);
-
-    const fiscalMutations: string[] = [];
-    page.on('request', (request) => {
-      const pathname = new URL(request.url()).pathname;
-      if (
-        pathname.startsWith('/api/electronic-invoicing/') &&
-        ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
-      ) {
-        fiscalMutations.push(`${request.method()} ${pathname}`);
-      }
-    });
 
     await page.goto(`/facturacion/facturas/${invoiceA.id}`);
     await expect(page.getByRole('link', { name: 'Preparación fiscal' })).toBeVisible();
@@ -419,7 +422,18 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       };
       sourceIntegrity: { status: string; issues: Array<{ code: string; path: string }> };
       status: string;
-      eligibility: { pendingOperationalConditions: string[] };
+      eligibility: {
+        commercial: { status: string; blockers: string[] };
+        fiscal: { status: string; conflicts: string[] };
+        pendingOperationalConditions: string[];
+      };
+      dates: {
+        timeZone: string | null;
+        timeZoneStatus: string;
+        preparationDate: string | null;
+        catalogEvaluationDate: string | null;
+      };
+      references: { currency: { status: string; reason?: string } };
       payment: {
         declaration: {
           source: string;
@@ -464,6 +478,20 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
       finalIssuanceAuthorization: 'NOT_AUTHORIZED',
       numbering: { number: null, consecutiveReserved: false },
     });
+    expect(draft.dates).toMatchObject({
+      timeZone: null,
+      timeZoneStatus: 'MISSING',
+      preparationDate: null,
+      catalogEvaluationDate: null,
+    });
+    expect(draft.references.currency).toMatchObject({
+      status: 'PENDING',
+      reason: 'EVALUATION_DATE_UNAVAILABLE',
+    });
+    expect(draft.eligibility).toMatchObject({
+      commercial: { status: 'ELIGIBLE', blockers: [] },
+      fiscal: { status: 'NO_CONFLICTS', conflicts: [] },
+    });
     expect(draft.sourceIntegrity).toMatchObject({
       status: 'REQUIRES_REVIEW',
       issues: expect.arrayContaining([
@@ -496,6 +524,83 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
     await expect(
       page.getByRole('main').getByRole('button', { name: /emitir|transmitir/i }),
     ).toHaveCount(0);
+
+    const blockedPersistence = page.getByRole('button', {
+      name: 'Guardar borrador incompleto',
+    });
+    await expect(blockedPersistence).toBeDisabled();
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Configure una zona horaria fiscal válida' }),
+    ).toBeVisible();
+
+    await configureFiscalTimeZone(page);
+    // Profile configuration is test setup; snapshot the baseline after it so
+    // the final comparison isolates preparation from Billing/Ledger changes.
+    const before = await readBillingAndFiscalState(page, invoiceA.id);
+    expect(before.invoice.terceroTipoPersonaSnapshot).toBe('JURIDICA');
+    const ledgerBefore = await accountingFixtureA.inspectInvoiceCancellation(invoiceA.id);
+    expect(ledgerBefore.invoiceStatus).toBe('ISSUED');
+    expect(ledgerBefore.voucher).not.toBeNull();
+    if (!ledgerBefore.voucher) {
+      throw new Error('La factura sintética debe tener un comprobante Ledger persistido.');
+    }
+    expect(ledgerBefore.voucher.status).toBe('CONTABILIZADO');
+    expect(Number(ledgerBefore.voucher.totalDebito)).toBeGreaterThan(0);
+    expect(Number(ledgerBefore.voucher.totalDebito)).toBe(
+      Number(ledgerBefore.voucher.totalCredito),
+    );
+    // Observe only operations after the setup profile write. The assertion below
+    // still requires exactly the expected payment-declaration and draft writes.
+    const fiscalMutations: string[] = [];
+    page.on('request', (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (
+        pathname.startsWith('/api/electronic-invoicing/') &&
+        ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+      ) {
+        fiscalMutations.push(`${request.method()} ${pathname}`);
+      }
+    });
+    await page.goto(`/facturacion/electronica/preparacion/${encodeURIComponent(invoiceA.id)}`);
+    await expect(page.getByRole('heading', { name: 'Preparación fiscal' })).toBeVisible();
+    const refreshedPreparationResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft` &&
+        response.request().method() === 'GET',
+    );
+    await page
+      .getByRole('region', { name: 'Ambiente de consulta' })
+      .getByRole('combobox')
+      .selectOption('HABILITACION');
+    const refreshedPreparationResponse = await refreshedPreparationResponsePromise;
+    expect(refreshedPreparationResponse.status()).toBe(200);
+    const draftWithFiscalTimeZone = (await refreshedPreparationResponse.json()) as {
+      dates: {
+        timeZone: string | null;
+        timeZoneStatus: string;
+        preparationDate: string | null;
+      };
+      references: { currency: { status: string; reference?: { code: string } } };
+      eligibility: {
+        commercial: { status: string; blockers: string[] };
+        fiscal: { status: string; conflicts: string[] };
+      };
+    };
+    expect(draftWithFiscalTimeZone.dates).toMatchObject({
+      timeZone: 'America/Bogota',
+      timeZoneStatus: 'VALID',
+      preparationDate: expect.any(String),
+    });
+    expect(draftWithFiscalTimeZone.references.currency).toMatchObject({
+      status: 'RESOLVED',
+      reference: { code: 'COP' },
+    });
+    expect(draftWithFiscalTimeZone.eligibility).toMatchObject({
+      commercial: { status: 'ELIGIBLE', blockers: [] },
+      fiscal: { status: 'NO_CONFLICTS', conflicts: [] },
+    });
+    await expect(page.getByRole('button', { name: 'Guardar borrador incompleto' })).toBeEnabled();
 
     await page.getByLabel('Forma acordada al vender').selectOption('CONTADO');
     await page.getByLabel('Medio acordado al vender').selectOption('ELECTRONIC_TRANSFER');
@@ -569,6 +674,91 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
     });
     expect(updatedDraft.payment.means.declaration).not.toHaveProperty('technicalCode');
 
+    const persistDraftResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft` &&
+        response.request().method() === 'POST',
+    );
+    const historyBeforePersist = (await page.evaluate(async (invoiceId) => {
+      const response = await fetch(
+        `/api/electronic-invoicing/invoices/${encodeURIComponent(invoiceId)}/preparation-draft/history?environment=HABILITACION`,
+      );
+      if (!response.ok) {
+        throw new Error(`La lectura inicial del historial respondió HTTP ${response.status}.`);
+      }
+      return response.json();
+    }, invoiceA.id)) as {
+      currentDraftId: string | null;
+      currentRevision: number;
+      revisions: unknown[];
+    };
+    expect(historyBeforePersist.currentDraftId).toBeNull();
+    expect(historyBeforePersist.currentRevision).toBe(0);
+    expect(historyBeforePersist.revisions).toHaveLength(0);
+
+    await page.getByRole('button', { name: 'Guardar borrador incompleto' }).click();
+    const persistDraftResponse = await persistDraftResponsePromise;
+    expect(
+      persistDraftResponse.status(),
+      `persist draft returned HTTP ${persistDraftResponse.status()}`,
+    ).toBe(200);
+    const persistDraftReceipt = (await persistDraftResponse.json()) as {
+      contractVersion: string;
+      billingInvoiceId: string;
+      environment: string;
+      persistence: string;
+      finalIssuanceAuthorization: string;
+    };
+    expect(persistDraftReceipt).toMatchObject({
+      contractVersion: 'electronic-invoice-persisted-preparation-draft/v1',
+      billingInvoiceId: invoiceA.id,
+      environment: 'HABILITACION',
+      persistence: 'CREATED',
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+    });
+    await expect(
+      page.getByRole('heading', { name: 'Historial de borradores fiscales' }),
+    ).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Revisión actual: 1' })).toBeVisible();
+    await expect(page.getByText(/Revisión 1 · CREATED · actual/)).toBeVisible();
+
+    await page
+      .getByLabel('Motivo para sustituir el borrador actual')
+      .fill('Actualizar la preparación con el contexto fiscal vigente');
+    const replacementResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft/replace` &&
+        response.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Crear nueva revisión' }).click();
+    const replacementResponse = await replacementResponsePromise;
+    expect(replacementResponse.status()).toBe(200);
+    const replacement = (await replacementResponse.json()) as {
+      id: string;
+      replacedDraftId: string;
+      revision: number;
+      status: string;
+      finalIssuanceAuthorization: string;
+      sideEffects: Record<string, false>;
+    };
+    expect(replacement).toMatchObject({
+      revision: 2,
+      status: 'BORRADOR',
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+      sideEffects: {
+        ledgerEntriesCreated: false,
+        numberingConsumed: false,
+        transmissionsCreated: false,
+        providerCalls: false,
+      },
+    });
+    expect(replacement.id).not.toBe(replacement.replacedDraftId);
+    await expect(page.getByRole('status').filter({ hasText: 'Revisión actual: 2' })).toBeVisible();
+    await expect(page.getByText(/Revisión 1 · CREATED · histórica/)).toBeVisible();
+    await expect(page.getByText(/Revisión 2 · REPLACED · actual/)).toBeVisible();
+
     const crossTenantResponse = await page.evaluate(async (invoiceId) => {
       const response = await fetch(
         `/api/electronic-invoicing/invoices/${encodeURIComponent(invoiceId)}/preparation-draft?environment=HABILITACION`,
@@ -604,8 +794,12 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
 
     const after = await readBillingAndFiscalState(page, invoiceA.id);
     expect(after).toEqual(before);
+    const ledgerAfter = await accountingFixtureA.inspectInvoiceCancellation(invoiceA.id);
+    expect(ledgerAfter).toEqual(ledgerBefore);
     expect(fiscalMutations).toEqual([
       `POST /api/electronic-invoicing/invoices/${invoiceA.id}/payment-declaration`,
+      `POST /api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft`,
+      `POST /api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft/replace`,
     ]);
   } finally {
     if (pageB) await pageB.close();

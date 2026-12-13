@@ -105,6 +105,9 @@ function fixture(context = tenantContext) {
     findMany: jest.fn().mockResolvedValue([]),
     update: jest.fn(),
   };
+  const electronicInvoicePreparationCurrent = {
+    findMany: jest.fn().mockResolvedValue([]),
+  };
   const prisma = {
     tenant,
     invoice,
@@ -112,6 +115,7 @@ function fixture(context = tenantContext) {
     facturaElectronica,
     customerReceipt,
     rangoNumeracionElectronica,
+    electronicInvoicePreparationCurrent,
   };
   const execute = jest.fn(
     (work: (client: never, context: typeof tenantContext) => unknown) =>
@@ -129,6 +133,7 @@ function fixture(context = tenantContext) {
     facturaElectronica,
     customerReceipt,
     rangoNumeracionElectronica,
+    electronicInvoicePreparationCurrent,
   };
 }
 
@@ -166,6 +171,12 @@ describe('ElectronicInvoicePreflightService', () => {
     expect(result.commercial).toEqual({ status: 'ELIGIBLE', blockers: [] });
     expect(result.accounting).toEqual({ status: 'COHERENT', blockers: [] });
     expect(result.fiscal).toEqual({ status: 'NO_CONFLICTS', conflicts: [] });
+    expect(f.electronicInvoicePreparationCurrent.findMany).toHaveBeenCalledWith(
+      {
+        where: { tenantId: 'tenant-a', billingInvoiceId: 'invoice-a' },
+        select: { environment: true, currentDraftId: true },
+      },
+    );
     expect(result.finalIssuanceAuthorization).toBe('NOT_AUTHORIZED');
     expect(result.pendingFiscalConditions).toContain(
       'DIAN_TAX_RULES_NOT_APPROVED',
@@ -212,6 +223,7 @@ describe('ElectronicInvoicePreflightService', () => {
       const f = fixture();
       f.facturaElectronica.findMany.mockResolvedValue([
         {
+          id: 'draft-a',
           tenantId: 'tenant-a',
           billingInvoiceId: 'invoice-a',
           estado: EstadoFacturaElectronica.BORRADOR,
@@ -224,7 +236,6 @@ describe('ElectronicInvoicePreflightService', () => {
           transmisiones: [],
         } as never,
       ]);
-
       const result = await f.service.evaluateBillingInvoice('invoice-a', {
         environment: 'PRODUCCION',
         billingSnapshotHash: 'a'.repeat(64),
@@ -270,17 +281,28 @@ describe('ElectronicInvoicePreflightService', () => {
       const f = fixture();
       f.facturaElectronica.findMany.mockResolvedValue([
         {
+          id: 'draft-a',
           tenantId: 'tenant-a',
           billingInvoiceId: 'invoice-a',
           estado: EstadoFacturaElectronica.BORRADOR,
+          prefijo: null,
+          numero: null,
+          fechaEmision: null,
+          rangoNumeracionId: null,
+          cufe: null,
           ambientePreparacion: storedEnvironment,
           versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
           hashOrigenPreparacion: 'a'.repeat(64),
           hashContextoPreparacion: 'b'.repeat(64),
           lineasBorradorEsperadas: 1,
           lineas: [makePreparationDraftLine()],
+          preparationRevisionEvents: [],
+          transiciones: [],
           transmisiones: [],
         } as never,
+      ]);
+      f.electronicInvoicePreparationCurrent.findMany.mockResolvedValue([
+        { environment: storedEnvironment, currentDraftId: 'draft-a' },
       ]);
 
       const result = await f.service.evaluateBillingInvoice('invoice-a', {

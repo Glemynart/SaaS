@@ -26,6 +26,7 @@ type ReusablePreparationDraftIdentity = Readonly<{
   environment: 'HABILITACION' | 'PRODUCCION';
   billingSnapshotHash: string;
   preparationHash: string;
+  replaceCurrentDraftId?: string;
 }>;
 
 const BILLING_INVOICE_ORIGIN = {
@@ -101,55 +102,71 @@ export class ElectronicInvoicePreflightService {
         throw new NotFoundException('Factura origen no encontrada.');
       }
 
-      const [ledgerVouchers, fiscalDocuments] = await Promise.all([
-        prisma.comprobanteContable.findMany({
-          where: {
-            tenantId,
-            origenTipo: BILLING_INVOICE_ORIGIN.type,
-            origenId: invoice.id,
-            origenEvento: BILLING_INVOICE_ORIGIN.event,
-          },
-          select: {
-            id: true,
-            tenantId: true,
-            origenTipo: true,
-            origenId: true,
-            origenEvento: true,
-            estado: true,
-            totalDebito: true,
-            totalCredito: true,
-            reversos: { select: { id: true } },
-          },
-          take: 2,
-        }),
-        prisma.facturaElectronica.findMany({
-          where: { tenantId, billingInvoiceId: invoice.id },
-          select: {
-            tenantId: true,
-            billingInvoiceId: true,
-            estado: true,
-            ambientePreparacion: true,
-            versionBorradorPreparacion: true,
-            hashOrigenPreparacion: true,
-            hashContextoPreparacion: true,
-            lineasBorradorEsperadas: true,
-            lineas: { select: { id: true, productoSnapshot: true } },
-            transmisiones: {
-              orderBy: { createdAt: 'desc' },
-              take: 1,
-              select: {
-                intentos: {
-                  orderBy: { numeroIntento: 'desc' },
-                  take: 1,
-                  select: {
-                    resultado: { select: { estado: true } },
+      const [ledgerVouchers, fiscalDocuments, preparationCurrents] =
+        await Promise.all([
+          prisma.comprobanteContable.findMany({
+            where: {
+              tenantId,
+              origenTipo: BILLING_INVOICE_ORIGIN.type,
+              origenId: invoice.id,
+              origenEvento: BILLING_INVOICE_ORIGIN.event,
+            },
+            select: {
+              id: true,
+              tenantId: true,
+              origenTipo: true,
+              origenId: true,
+              origenEvento: true,
+              estado: true,
+              totalDebito: true,
+              totalCredito: true,
+              reversos: { select: { id: true } },
+            },
+            take: 2,
+          }),
+          prisma.facturaElectronica.findMany({
+            where: { tenantId, billingInvoiceId: invoice.id },
+            select: {
+              id: true,
+              tenantId: true,
+              billingInvoiceId: true,
+              estado: true,
+              prefijo: true,
+              numero: true,
+              fechaEmision: true,
+              rangoNumeracionId: true,
+              cufe: true,
+              ambientePreparacion: true,
+              versionBorradorPreparacion: true,
+              hashOrigenPreparacion: true,
+              hashContextoPreparacion: true,
+              lineasBorradorEsperadas: true,
+              lineas: { select: { id: true, productoSnapshot: true } },
+              preparationRevisionEvents: {
+                select: { revision: true },
+                take: 1,
+              },
+              transiciones: { select: { id: true }, take: 1 },
+              transmisiones: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: {
+                  intentos: {
+                    orderBy: { numeroIntento: 'desc' },
+                    take: 1,
+                    select: {
+                      resultado: { select: { estado: true } },
+                    },
                   },
                 },
               },
             },
-          },
-        }),
-      ]);
+          }),
+          prisma.electronicInvoicePreparationCurrent.findMany({
+            where: { tenantId, billingInvoiceId: invoice.id },
+            select: { environment: true, currentDraftId: true },
+          }),
+        ]);
 
       const commercialBlockers = this.checkCommercialEligibility(invoice);
       const accountingBlockers = this.checkAccountingEligibility(
@@ -163,6 +180,12 @@ export class ElectronicInvoicePreflightService {
         invoice.id,
         invoice.items.map(({ id }) => id),
         fiscalDocuments,
+        new Map(
+          preparationCurrents.map((row) => [
+            row.environment,
+            row.currentDraftId,
+          ]),
+        ),
         reusableDraftIdentity,
       );
 
@@ -339,9 +362,15 @@ export class ElectronicInvoicePreflightService {
     invoiceId: string,
     expectedLineIds: readonly string[],
     documents: readonly {
+      id: string;
       tenantId: string;
       billingInvoiceId: string | null;
       estado: EstadoFacturaElectronica;
+      prefijo: string | null;
+      numero: number | null;
+      fechaEmision: Date | null;
+      rangoNumeracionId: string | null;
+      cufe: string | null;
       ambientePreparacion: string | null;
       versionBorradorPreparacion: string | null;
       hashOrigenPreparacion: string | null;
@@ -351,6 +380,8 @@ export class ElectronicInvoicePreflightService {
         id: string;
         productoSnapshot: Prisma.JsonValue | null;
       }[];
+      preparationRevisionEvents: readonly { revision: number }[];
+      transiciones: readonly { id: string }[];
       transmisiones: readonly {
         intentos: readonly {
           resultado: {
@@ -359,6 +390,7 @@ export class ElectronicInvoicePreflightService {
         }[];
       }[];
     }[],
+    currentDraftByEnvironment: ReadonlyMap<string, string>,
     reusableDraftIdentity?: ReusablePreparationDraftIdentity,
   ): FiscalConflictCode[] {
     const conflicts: FiscalConflictCode[] = [];
@@ -372,10 +404,42 @@ export class ElectronicInvoicePreflightService {
         continue;
       }
 
+      const isSafeUnnumberedDraft =
+        document.versionBorradorPreparacion ===
+          ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION &&
+        document.estado === EstadoFacturaElectronica.BORRADOR &&
+        document.prefijo === null &&
+        document.numero === null &&
+        document.fechaEmision === null &&
+        document.rangoNumeracionId === null &&
+        document.cufe === null &&
+        document.transmisiones.length === 0 &&
+        document.transiciones.length === 0 &&
+        expectedLineIds.length > 0 &&
+        document.lineasBorradorEsperadas === expectedLineIds.length &&
+        document.hashOrigenPreparacion !== null &&
+        /^[a-f0-9]{64}$/.test(document.hashOrigenPreparacion) &&
+        isCompletePreparationDraftLineSet(
+          document.lineas,
+          expectedLineIds,
+          document.hashOrigenPreparacion,
+        );
+      const currentDraftId = document.ambientePreparacion
+        ? currentDraftByEnvironment.get(document.ambientePreparacion)
+        : undefined;
+      const isCurrentDraft = currentDraftId === document.id;
+      const isSafeSupersededDraft =
+        isSafeUnnumberedDraft &&
+        document.preparationRevisionEvents.length > 0 &&
+        currentDraftId !== undefined &&
+        currentDraftId !== document.id;
+      if (isSafeSupersededDraft) continue;
       // A complete v3 draft is independent by environment. Its stable Billing
       // snapshot must match in either environment; reuse in the same environment
       // additionally requires the current contextual preparation hash.
       if (
+        isCurrentDraft &&
+        isSafeUnnumberedDraft &&
         document.versionBorradorPreparacion ===
           ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION &&
         reusableDraftIdentity !== undefined &&
@@ -392,7 +456,8 @@ export class ElectronicInvoicePreflightService {
           expectedLineIds,
           reusableDraftIdentity.billingSnapshotHash,
         ) &&
-        (document.ambientePreparacion !== reusableDraftIdentity.environment ||
+        (reusableDraftIdentity.replaceCurrentDraftId === document.id ||
+          document.ambientePreparacion !== reusableDraftIdentity.environment ||
           (document.hashContextoPreparacion ===
             reusableDraftIdentity.preparationHash &&
             /^[a-f0-9]{64}$/.test(reusableDraftIdentity.preparationHash)))

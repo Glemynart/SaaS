@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRef, useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { ElectronicInvoicePreparationDraftV3, FiscalDecimalV2 } from '@saas/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -22,6 +22,8 @@ import {
   ElectronicInvoicePreparationApiError,
   recordElectronicInvoicePaymentTerms,
   persistElectronicInvoicePreparationDraft,
+  getElectronicInvoicePreparationDraftHistory,
+  replaceElectronicInvoicePreparationDraft,
   applyDraftLineTaxTreatment,
   getDraftTaxTreatmentStatus,
   type RecordFiscalPaymentTermsInput,
@@ -357,22 +359,16 @@ export function ElectronicInvoicePreparationWorkspace(props: {
                 key={`${paymentTermsContextKey}:${environment}`}
                 invoiceId={props.invoiceId}
                 environment={environment}
-                onRefresh={async () => {
-                  const refreshed = await draftQuery.refetch();
-                  if (identity) {
-                    await queryClient.invalidateQueries({
-                      queryKey: [
-                        'electronic-invoicing',
-                        'draft-tax-treatment-status',
-                        identity.tenantId,
-                        identity.userId,
-                        props.invoiceId,
-                        environment,
-                      ],
-                    });
-                  }
-                  return refreshed;
-                }}
+                draft={draft}
+                onRefresh={() =>
+                  refreshElectronicInvoicePreparationAfterPersist({
+                    refetchDraft: () => draftQuery.refetch(),
+                    queryClient,
+                    identity,
+                    invoiceId: props.invoiceId,
+                    environment,
+                  })
+                }
               />
             )}
           <PreparationDraftDetails
@@ -380,6 +376,40 @@ export function ElectronicInvoicePreparationWorkspace(props: {
             onRecordPaymentTerms={recordPaymentTerms}
             onClearPaymentTermsNotice={() => setPaymentTermsNotice(null)}
           />
+          {environment && identity && (
+            <PreparationDraftHistoryPanel
+              key={`${identity.tenantId}:${identity.userId}:${props.invoiceId}:${environment}`}
+              invoiceId={props.invoiceId}
+              environment={environment}
+              tenantId={identity.tenantId}
+              userId={identity.userId}
+              onChanged={async () => {
+                await Promise.all([
+                  draftQuery.refetch(),
+                  queryClient.invalidateQueries({
+                    queryKey: [
+                      'electronic-invoicing',
+                      'preparation-draft-history',
+                      identity.tenantId,
+                      identity.userId,
+                      props.invoiceId,
+                      environment,
+                    ],
+                  }),
+                  queryClient.invalidateQueries({
+                    queryKey: [
+                      'electronic-invoicing',
+                      'draft-tax-treatment-status',
+                      identity.tenantId,
+                      identity.userId,
+                      props.invoiceId,
+                      environment,
+                    ],
+                  }),
+                ]);
+              }}
+            />
+          )}
           {environment && identity && (
             <DraftTaxTreatmentPanel
               key={`${identity.tenantId}:${identity.userId}:${props.invoiceId}:${environment}`}
@@ -392,6 +422,171 @@ export function ElectronicInvoicePreparationWorkspace(props: {
         </>
       )}
     </main>
+  );
+}
+
+function PreparationDraftHistoryPanel({
+  invoiceId,
+  environment,
+  tenantId,
+  userId,
+  onChanged,
+}: {
+  invoiceId: string;
+  environment: PreparationEnvironment;
+  tenantId: string;
+  userId: string;
+  onChanged: () => Promise<void>;
+}) {
+  const [reason, setReason] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const historyKey = [
+    'electronic-invoicing',
+    'preparation-draft-history',
+    tenantId,
+    userId,
+    invoiceId,
+    environment,
+  ] as const;
+  const history = useQuery({
+    queryKey: historyKey,
+    queryFn: ({ signal }) =>
+      getElectronicInvoicePreparationDraftHistory(invoiceId, environment, signal),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+  const replace = useMutation({
+    mutationFn: async () => {
+      const current = history.data;
+      const currentDraftId = current?.currentDraftId;
+      if (!current || !currentDraftId || !current.canReplaceCurrent) {
+        throw new Error('El borrador actual no se puede sustituir. Actualice el historial.');
+      }
+      const idempotencyKey = globalThis.crypto.randomUUID();
+      return replaceElectronicInvoicePreparationDraft(invoiceId, environment, {
+        expectedCurrentDraftId: currentDraftId,
+        reason: reason.trim(),
+        idempotencyKey,
+      });
+    },
+    onSuccess: async (receipt) => {
+      setError(null);
+      setNotice(
+        `Borrador sustituido por la revisión ${receipt.revision}. La factura comercial y sus importes no cambiaron; no se asignó numeración ni se transmitió.`,
+      );
+      await Promise.all([history.refetch(), onChanged()]);
+    },
+    onError: (cause) => {
+      setNotice(null);
+      setError(
+        getUserFacingError(
+          cause,
+          'No se pudo sustituir el borrador. Actualice el historial antes de volver a intentarlo.',
+        ),
+      );
+      void queryClient.invalidateQueries({ queryKey: historyKey });
+    },
+  });
+
+  return (
+    <section className="space-y-3 rounded-lg border p-5" aria-labelledby="draft-history-title">
+      <div>
+        <h2 id="draft-history-title" className="font-semibold">
+          Historial de borradores fiscales
+        </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Las revisiones anteriores se conservan inmutables. La sustitución sólo cambia el puntero
+          actual y vuelve a preparar desde la factura comercial congelada.
+        </p>
+      </div>
+      {history.isLoading && <p role="status">Consultando historial…</p>}
+      {history.isError && (
+        <div role="alert" className="space-y-2">
+          <p>{getUserFacingError(history.error, 'No se pudo consultar el historial.')}</p>
+          <Button
+            variant="outline"
+            onClick={() => void history.refetch()}
+            disabled={history.isFetching}
+          >
+            {history.isFetching ? 'Actualizando…' : 'Actualizar historial'}
+          </Button>
+        </div>
+      )}
+      {history.data && (
+        <>
+          <p role="status" className="text-sm">
+            Revisión actual: {history.data.currentRevision || 'ninguna'} ·{' '}
+            {history.data.currentDraftId ?? 'sin borrador persistido'}
+          </p>
+          {history.data.revisions.length > 0 ? (
+            <ol className="space-y-2">
+              {history.data.revisions.map((revision) => (
+                <li key={revision.revision} className="rounded-md border p-3 text-sm">
+                  <p>
+                    Revisión {revision.revision} · {revision.action}
+                    {revision.isCurrent ? ' · actual' : ' · histórica'}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {new Date(revision.createdAt).toLocaleString()} · actor{' '}
+                    {revision.actorId ?? 'no identificado'}
+                  </p>
+                  {revision.reason && <p>Motivo: {revision.reason}</p>}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="text-sm text-muted-foreground">Todavía no hay revisiones persistidas.</p>
+          )}
+          {history.data.currentDraftId && (
+            <div className="space-y-2 rounded-md bg-muted/30 p-3">
+              <label htmlFor="draft-replacement-reason" className="block text-sm font-medium">
+                Motivo para sustituir el borrador actual
+              </label>
+              <textarea
+                id="draft-replacement-reason"
+                className="min-h-20 w-full rounded-md border bg-background p-2 text-sm"
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                maxLength={500}
+                disabled={replace.isPending || !history.data.canReplaceCurrent}
+              />
+              <p className="text-xs text-muted-foreground">Entre 10 y 500 caracteres.</p>
+              {!history.data.canReplaceCurrent && (
+                <p role="status" className="text-sm">
+                  No se puede sustituir: {history.data.replacementBlockers.join(', ')}.
+                </p>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                disabled={
+                  !history.data.canReplaceCurrent ||
+                  reason.trim().length < 10 ||
+                  replace.isPending ||
+                  history.isFetching
+                }
+                onClick={() => {
+                  setNotice(null);
+                  setError(null);
+                  replace.mutate();
+                }}
+              >
+                {replace.isPending ? 'Sustituyendo…' : 'Crear nueva revisión'}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -661,10 +856,12 @@ function DraftTaxTreatmentLine({
 function PersistPreparationDraftAction({
   invoiceId,
   environment,
+  draft,
   onRefresh,
 }: {
   invoiceId: string;
   environment: PreparationEnvironment;
+  draft: ElectronicInvoicePreparationDraftV3;
   onRefresh: () => Promise<unknown>;
 }) {
   const [isSaving, setIsSaving] = useState(false);
@@ -674,6 +871,11 @@ function PersistPreparationDraftAction({
   const [error, setError] = useState<string | null>(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const inFlight = useRef(false);
+  const persistenceBlockReason = getPersistDraftBlockReason(draft);
+  const needsFiscalTimeZone =
+    (draft.totals.currency.status !== 'RESOLVED' ||
+      draft.totals.currency.reference.code !== 'COP') &&
+    (draft.dates.timeZoneStatus !== 'VALID' || draft.dates.preparationDate === null);
 
   async function saveDraft() {
     if (inFlight.current) return;
@@ -707,9 +909,23 @@ function PersistPreparationDraftAction({
         Guardar crea o recupera un único borrador incompleto para esta empresa, factura y ambiente.
         No crea un documento listo para emitir.
       </p>
-      <Button className="mt-3" onClick={() => void saveDraft()} disabled={isSaving}>
+      <Button
+        className="mt-3"
+        onClick={() => void saveDraft()}
+        disabled={isSaving || persistenceBlockReason !== null}
+      >
         {isSaving ? 'Guardando borrador…' : 'Guardar borrador incompleto'}
       </Button>
+      {persistenceBlockReason && (
+        <p role="status" className="mt-2 text-sm text-muted-foreground">
+          {persistenceBlockReason}{' '}
+          {needsFiscalTimeZone && (
+            <Link className="underline" href="/facturacion/electronica">
+              Revisar configuración fiscal
+            </Link>
+          )}
+        </p>
+      )}
       {error && (
         <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
@@ -729,6 +945,69 @@ function PersistPreparationDraftAction({
       )}
     </section>
   );
+}
+
+export async function refreshElectronicInvoicePreparationAfterPersist({
+  refetchDraft,
+  queryClient,
+  identity,
+  invoiceId,
+  environment,
+}: {
+  refetchDraft: () => Promise<unknown>;
+  queryClient: Pick<QueryClient, 'invalidateQueries'>;
+  identity: Pick<PreparationDraftIdentity, 'tenantId' | 'userId'> | null;
+  invoiceId: string;
+  environment: PreparationEnvironment;
+}) {
+  const refreshed = await refetchDraft();
+  if (!identity) return refreshed;
+
+  await Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: [
+        'electronic-invoicing',
+        'preparation-draft-history',
+        identity.tenantId,
+        identity.userId,
+        invoiceId,
+        environment,
+      ],
+    }),
+    queryClient.invalidateQueries({
+      queryKey: [
+        'electronic-invoicing',
+        'draft-tax-treatment-status',
+        identity.tenantId,
+        identity.userId,
+        invoiceId,
+        environment,
+      ],
+    }),
+  ]);
+  return refreshed;
+}
+
+function getPersistDraftBlockReason(draft: ElectronicInvoicePreparationDraftV3): string | null {
+  if (
+    draft.source.commercialStatus !== 'ISSUED' ||
+    draft.eligibility.commercial.status !== 'ELIGIBLE'
+  ) {
+    return 'La factura interna requiere revisión comercial antes de guardar el borrador.';
+  }
+  if (draft.eligibility.fiscal.status !== 'NO_CONFLICTS') {
+    return 'Hay conflictos fiscales que deben revisarse antes de guardar el borrador.';
+  }
+  if (
+    draft.totals.currency.status !== 'RESOLVED' ||
+    draft.totals.currency.reference.code !== 'COP'
+  ) {
+    if (draft.dates.timeZoneStatus !== 'VALID' || draft.dates.preparationDate === null) {
+      return 'Configure una zona horaria fiscal válida para evaluar la fecha local y resolver la moneda COP antes de guardar.';
+    }
+    return 'La referencia de moneda COP no está resuelta para la fecha de preparación.';
+  }
+  return null;
 }
 
 function PreparationDraftDetails({
