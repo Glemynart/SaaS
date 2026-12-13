@@ -1250,8 +1250,18 @@ export class ElectronicInvoicePreparationService {
           : null;
 
       return {
-        tenantId,
-        productServiceId: line.productServiceId,
+        ...(line.productServiceId
+          ? {
+              productService: {
+                connect: {
+                  id_tenantId: {
+                    id: line.productServiceId,
+                    tenantId,
+                  },
+                },
+              },
+            }
+          : {}),
         descripcion: line.description,
         unidad: resolvedUnit,
         cantidad: fiscalDecimalToPrisma(quantity),
@@ -1288,34 +1298,40 @@ export class ElectronicInvoicePreparationService {
       );
     }
 
-    return prisma.facturaElectronica.create({
-      data: {
-        tenantId,
-        billingInvoiceId: invoiceId,
-        ambientePreparacion: environment,
-        versionBorradorPreparacion:
-          ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION,
-        hashOrigenPreparacion: draft.context.billingSnapshotHash,
-        hashContextoPreparacion: draft.context.sourceHash,
-        lineasBorradorEsperadas: lineData.length,
-        estado: 'BORRADOR',
-        moneda: draft.totals.currency.reference.code,
-        emisorSnapshot: toJsonInput(draft.issuer),
-        adquirenteSnapshot: toJsonInput({
-          authority: 'BILLING_FROZEN_SNAPSHOTS',
-          commercialSnapshot: draft.buyer.commercialSnapshot,
-          fiscalLocationSnapshot: draft.buyer.fiscalLocationSnapshot,
-        }),
-        fechaEmision: null,
-        prefijo: null,
-        numero: null,
-        rangoNumeracionId: null,
-        cufe: null,
-        subtotal,
-        impuestos: taxes,
-        total,
-        lineas: { create: lineData },
+    // Use checked relation inputs for the aggregate. Prisma's unchecked create
+    // shape is incompatible with nested line creation here; tenant IDs are
+    // therefore enforced through compound relation connections instead of
+    // mixing scalar foreign keys with nested writes.
+    const data: Prisma.FacturaElectronicaCreateInput = {
+      tenant: { connect: { id: tenantId } },
+      billingInvoice: {
+        connect: { id_tenantId: { id: invoiceId, tenantId } },
       },
+      ambientePreparacion: environment,
+      versionBorradorPreparacion: ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION,
+      hashOrigenPreparacion: draft.context.billingSnapshotHash,
+      hashContextoPreparacion: draft.context.sourceHash,
+      lineasBorradorEsperadas: lineData.length,
+      estado: 'BORRADOR',
+      moneda: draft.totals.currency.reference.code,
+      emisorSnapshot: toJsonInput(draft.issuer),
+      adquirenteSnapshot: toJsonInput({
+        authority: 'BILLING_FROZEN_SNAPSHOTS',
+        commercialSnapshot: draft.buyer.commercialSnapshot,
+        fiscalLocationSnapshot: draft.buyer.fiscalLocationSnapshot,
+      }),
+      fechaEmision: null,
+      prefijo: null,
+      numero: null,
+      cufe: null,
+      subtotal,
+      impuestos: taxes,
+      total,
+      lineas: { create: lineData },
+    };
+
+    return prisma.facturaElectronica.create({
+      data,
       select: {
         id: true,
         estado: true,

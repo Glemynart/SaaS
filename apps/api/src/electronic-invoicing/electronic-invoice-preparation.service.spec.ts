@@ -369,8 +369,10 @@ describe('ElectronicInvoicePreparationService', () => {
     expect(createData).not.toBeNull();
     if (!createData) throw new Error('Draft create data was not captured.');
     expect(createData).toMatchObject({
-      tenantId: 'tenant-a',
-      billingInvoiceId: 'invoice-a',
+      tenant: { connect: { id: 'tenant-a' } },
+      billingInvoice: {
+        connect: { id_tenantId: { id: 'invoice-a', tenantId: 'tenant-a' } },
+      },
       ambientePreparacion: 'PRODUCCION',
       versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
       estado: 'BORRADOR',
@@ -378,12 +380,14 @@ describe('ElectronicInvoicePreparationService', () => {
       fechaEmision: null,
       prefijo: null,
       numero: null,
-      rangoNumeracionId: null,
       cufe: null,
       subtotal: new Prisma.Decimal('100.00'),
       impuestos: new Prisma.Decimal('19.00'),
       total: new Prisma.Decimal('119.00'),
     });
+    expect(createData).not.toHaveProperty('tenantId');
+    expect(createData).not.toHaveProperty('billingInvoiceId');
+    expect(createData).not.toHaveProperty('rangoNumeracionId');
     expect(createData.hashOrigenPreparacion).toMatch(/^[a-f0-9]{64}$/);
     expect(createData.hashContextoPreparacion).toMatch(/^[a-f0-9]{64}$/);
     expect(createData.hashOrigenPreparacion).not.toBe(
@@ -406,8 +410,11 @@ describe('ElectronicInvoicePreparationService', () => {
     };
     expect(lines.create).toHaveLength(1);
     expect(lines.create[0]).toMatchObject({
-      tenantId: 'tenant-a',
-      productServiceId: 'product-a',
+      productService: {
+        connect: {
+          id_tenantId: { id: 'product-a', tenantId: 'tenant-a' },
+        },
+      },
       unidad: null,
       cantidad: new Prisma.Decimal('1.250'),
       valorUnitario: new Prisma.Decimal('80.00'),
@@ -416,6 +423,8 @@ describe('ElectronicInvoicePreparationService', () => {
       impuestos: new Prisma.Decimal('19.00'),
       total: new Prisma.Decimal('119.00'),
     });
+    expect(lines.create[0]).not.toHaveProperty('tenantId');
+    expect(lines.create[0]).not.toHaveProperty('productServiceId');
     expect(lines.create[0].productoSnapshot).toMatchObject({
       source: 'BILLING_FROZEN_LINE',
       sourceBillingLineId: 'line-a',
