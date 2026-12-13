@@ -373,8 +373,6 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
       capturePaymentTermsBeforeIssue: true,
     });
     await accountingFixtureA.updateThirdPartyPersonType('NATURAL');
-    const before = await readBillingAndFiscalState(page, invoiceA.id);
-    expect(before.invoice.terceroTipoPersonaSnapshot).toBe('JURIDICA');
 
     pageB = await browser.newPage();
     const registrationB = await registerAndSignIn(pageB, suffixB);
@@ -547,6 +545,10 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
     ).toBeVisible();
 
     await configureFiscalTimeZone(page);
+    // Profile configuration is test setup; snapshot the baseline after it so
+    // the final comparison isolates preparation from Billing/Ledger changes.
+    const before = await readBillingAndFiscalState(page, invoiceA.id);
+    expect(before.invoice.terceroTipoPersonaSnapshot).toBe('JURIDICA');
     await page.goto(`/facturacion/electronica/preparacion/${encodeURIComponent(invoiceA.id)}`);
     await expect(page.getByRole('heading', { name: 'Preparación fiscal' })).toBeVisible();
     const refreshedPreparationResponsePromise = page.waitForResponse(
