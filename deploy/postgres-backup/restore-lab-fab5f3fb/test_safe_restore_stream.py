@@ -841,6 +841,155 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             with self.subTest(socket=bad_socket), self.assertRaises(restore.RestoreError):
                 restore.verify_docker_socket_stat(bad_socket, 998)
 
+    def test_project_owner_contract_pins_verified_name_uid_gid_and_home(self):
+        self.assertEqual(restore.PROJECT_OWNER_NAME, "ubuntu")
+        self.assertEqual(restore.PROJECT_OWNER_UID, 1001)
+        self.assertEqual(restore.PROJECT_OWNER_GID, 1001)
+        self.assertEqual(restore.PROJECT_OWNER_HOME, "/home/ubuntu")
+        expectations = restore.checked_directory_expectations()
+        self.assertEqual(expectations["/home/ubuntu"], (1001, 1001, None, 0o0022))
+        self.assertEqual(expectations[str(restore.PROJECT)], (1001, 1001, 0o0750, 0))
+
+    def test_directory_diagnostic_identifies_component_and_expected_observed_metadata(self):
+        observed = types.SimpleNamespace(
+            st_mode=stat.S_IFDIR | 0o0750,
+            st_uid=1000,
+            st_gid=1000,
+        )
+        with mock.patch.object(restore.os, "fstat", return_value=observed):
+            with self.assertRaisesRegex(
+                restore.RestoreError,
+                r"/home/ubuntu: owner mismatch; expected ubuntu uid:gid=1001:1001, "
+                r"observed uid:gid=1000:1000",
+            ):
+                restore.verify_directory_fd(
+                    12,
+                    (restore.PROJECT_OWNER_UID, restore.PROJECT_OWNER_GID, None, 0o0022),
+                    "/home/ubuntu",
+                )
+
+    def test_volume_preflight_is_read_only_and_returns_fixed_target(self):
+        mountpoints = {"synthetic/_data": "/synthetic-volume/_data"}
+        summary = None
+        with (
+            mock.patch.object(restore, "safe_project", return_value=[]),
+            mock.patch.object(restore, "close_guard_fds"),
+            mock.patch.object(restore, "verify_restore_lock_available"),
+            mock.patch.object(restore, "refuse_existing_markers"),
+            mock.patch.object(restore, "verify_protected_directory_if_present"),
+            mock.patch.object(restore, "verify_volume_set", return_value=mountpoints) as verify_set,
+            mock.patch.object(restore, "pin_volume_roots", return_value=({"synthetic/_data": 71}, [71])),
+            mock.patch.object(restore, "volume_stream_byte_limit", return_value=123456),
+            mock.patch.object(restore, "verify_pinned_volume_roots") as verify_pinned,
+            mock.patch.object(restore.os.path, "lexists", return_value=False),
+            mock.patch.object(restore, "write_new") as write_new,
+            mock.patch.object(restore, "atomic_json") as atomic_json,
+        ):
+            summary = restore.preflight("volumes")
+
+        self.assertEqual(summary["state"], "READY_FOR_RESTORE")
+        self.assertEqual(summary["kind"], "volumes")
+        self.assertEqual(summary["target_sha"], restore.TARGET_SHA)
+        self.assertEqual(summary["volume_count"], len(restore.VOLUMES))
+        self.assertEqual(summary["maximum_stream_bytes"], 123456)
+        self.assertEqual(verify_set.call_count, 2)
+        verify_pinned.assert_called_once_with(mountpoints, {"synthetic/_data": 71}, True)
+        write_new.assert_not_called()
+        atomic_json.assert_not_called()
+
+    def test_preflight_stops_on_existing_marker_before_volume_inspection(self):
+        with (
+            mock.patch.object(restore, "safe_project", return_value=[]),
+            mock.patch.object(restore, "close_guard_fds"),
+            mock.patch.object(restore, "verify_restore_lock_available"),
+            mock.patch.object(
+                restore,
+                "refuse_existing_markers",
+                side_effect=restore.RestoreError("marker exists; partial restores cannot be retried or resumed"),
+            ),
+            mock.patch.object(restore, "verify_volume_set") as verify_set,
+            mock.patch.object(restore, "write_new") as write_new,
+            mock.patch.object(restore, "atomic_json") as atomic_json,
+        ):
+            with self.assertRaisesRegex(restore.RestoreError, "marker exists"):
+                restore.preflight("volumes")
+        verify_set.assert_not_called()
+        write_new.assert_not_called()
+        atomic_json.assert_not_called()
+
+    def test_config_preflight_checks_destinations_without_creating_them(self):
+        with (
+            mock.patch.object(restore, "safe_project", return_value=[]),
+            mock.patch.object(restore, "close_guard_fds"),
+            mock.patch.object(restore, "verify_restore_lock_available"),
+            mock.patch.object(restore, "refuse_existing_markers"),
+            mock.patch.object(restore, "verify_protected_directory_if_present"),
+            mock.patch.object(restore, "verify_volume_set", return_value={"volume": "/volume"}) as verify_set,
+            mock.patch.object(restore.os.path, "lexists", return_value=False),
+            mock.patch.object(restore, "write_new") as write_new,
+            mock.patch.object(restore, "atomic_json") as atomic_json,
+        ):
+            summary = restore.preflight("config")
+
+        self.assertEqual(summary["state"], "READY_FOR_RESTORE")
+        self.assertEqual(summary["kind"], "config")
+        self.assertEqual(summary["target_sha"], restore.TARGET_SHA)
+        self.assertEqual(summary["config_member_count"], len(restore.CONFIG_FILES))
+        self.assertEqual(summary["maximum_stream_bytes"], restore.config_stream_byte_limit())
+        verify_set.assert_called_once_with(False)
+        write_new.assert_not_called()
+        atomic_json.assert_not_called()
+
+    def test_lock_preflight_never_creates_or_truncates_lock_file(self):
+        with mock.patch.object(restore.os, "open", side_effect=FileNotFoundError()) as open_path:
+            restore.verify_restore_lock_available()
+        self.assertEqual(open_path.call_count, 1)
+        flags = open_path.call_args.args[1]
+        self.assertFalse(flags & os.O_CREAT)
+        self.assertFalse(flags & os.O_TRUNC)
+        self.assertFalse(flags & os.O_WRONLY)
+        self.assertFalse(flags & os.O_RDWR)
+
+    def test_lock_preflight_refuses_active_restore_using_shared_read_only_probe(self):
+        flock_calls = []
+
+        def flock(_fd, operation):
+            flock_calls.append(operation)
+            if operation == (1 | 4):
+                raise BlockingIOError()
+
+        fake_fcntl = types.SimpleNamespace(LOCK_SH=1, LOCK_NB=4, LOCK_UN=8, flock=flock)
+        with (
+            mock.patch.object(restore.os, "open", return_value=73) as open_path,
+            mock.patch.object(restore.os, "close") as close_fd,
+            mock.patch.object(restore, "verify_regular_fd"),
+            mock.patch.object(restore, "fcntl", fake_fcntl),
+        ):
+            with self.assertRaisesRegex(restore.RestoreError, "another restore operation is active"):
+                restore.verify_restore_lock_available()
+
+        self.assertFalse(open_path.call_args.args[1] & os.O_WRONLY)
+        self.assertFalse(open_path.call_args.args[1] & os.O_RDWR)
+        self.assertEqual(flock_calls, [1 | 4, 8])
+        close_fd.assert_called_once_with(73)
+
+    def test_preflight_launchers_are_fixed_no_argument_commands(self):
+        directory = Path(__file__).resolve().parent
+        cases = {
+            "dusema-restore-fab5f3fb-volumes-preflight.sh": "volumes",
+            "dusema-restore-fab5f3fb-config-preflight.sh": "config",
+        }
+        for filename, kind in cases.items():
+            with self.subTest(filename=filename):
+                text = (directory / filename).read_text(encoding="utf-8")
+                self.assertIn('if [ "$#" -ne 0 ]; then', text)
+                self.assertIn(
+                    f"exec /usr/bin/env -i /usr/bin/python3 -I -S "
+                    f"/var/lib/dusema-restore-fab5f3fb/safe_restore_stream.py {kind} preflight",
+                    text,
+                )
+                self.assertNotIn("$@", text)
+
     @unittest.skipUnless(os.name == "posix", "the fixed restore launcher targets POSIX")
     def test_real_isolated_python_startup_allows_only_locale_coercion(self):
         helper_path = str(Path(restore.__file__).resolve())

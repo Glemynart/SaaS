@@ -10,7 +10,10 @@ Install the helper atomically under root-only ancestors after digest
 verification; argv[0] is not proof of the executing script inode. The Docker
 socket is still reached by pathname, and consumer checks are race detectors,
 not a lock against privileged Docker API clients. Restoration needs an
-administrator-enforced exclusive Docker maintenance window.
+administrator-enforced exclusive Docker maintenance window. The preflight
+action performs the same identity, dependency, marker, destination, consumer,
+emptiness, and capacity checks without reading stdin or creating files; the
+stream action repeats them immediately before it accepts archive bytes.
 """
 import argparse
 import datetime
@@ -35,6 +38,12 @@ DOCKER_SOCKET_PATH = Path("/var/run/docker.sock")
 DOCKER_HOST = "unix://" + str(DOCKER_SOCKET_PATH)
 TARGET_SHA = "fab5f3fb97ce7f5ace03c2e53ea46b62f3d5e542"
 SOURCE_SHA = "44a38999e665bb7212f9e67f51305367a6877579"
+# Read-only VPS identity inspection on 2026-12-13 verified ubuntu as 1001:1001
+# with home /home/ubuntu. This is a fixed host contract, not a runtime guess.
+PROJECT_OWNER_NAME = "ubuntu"
+PROJECT_OWNER_UID = 1001
+PROJECT_OWNER_GID = 1001
+PROJECT_OWNER_HOME = "/home/ubuntu"
 VOLUME_ROOT = "/var/lib/docker/volumes"
 LOCK_PATH = BASE / ".restore-stream.lock"
 EVIDENCE = BASE / "evidence"
@@ -332,8 +341,8 @@ def checked_directory_expectations():
         "/": (0, 0, 0o0755, 0),
         "/home": (0, 0, 0o0755, 0),
         # The ubuntu home may be owner-writable, but group/other must not be.
-        "/home/ubuntu": (1000, 1000, None, 0o0022),
-        str(PROJECT): (1000, 1000, 0o0750, 0),
+        PROJECT_OWNER_HOME: (PROJECT_OWNER_UID, PROJECT_OWNER_GID, None, 0o0022),
+        str(PROJECT): (PROJECT_OWNER_UID, PROJECT_OWNER_GID, 0o0750, 0),
         "/var": (0, 0, 0o0755, 0),
         "/var/lib": (0, 0, 0o0755, 0),
         "/var/lib/docker": (0, 0, None, 0o0022),
@@ -346,18 +355,30 @@ def checked_directory_expectations():
     }
 
 
-def verify_directory_fd(fd, expected):
+def verify_directory_fd(fd, expected, path="<fixed path>"):
     st = os.fstat(fd)
     expected_uid, expected_gid, expected_mode, forbidden_mode = expected
     mode = stat.S_IMODE(st.st_mode)
     if not stat.S_ISDIR(st.st_mode):
-        fail("fixed path component is not a directory")
+        fail(f"fixed path component {path}: expected directory, observed {stat.filemode(st.st_mode)}")
     if (st.st_uid, st.st_gid) != (expected_uid, expected_gid):
-        fail("fixed path component owner changed")
+        expected_identity = (
+            f"{PROJECT_OWNER_NAME} uid:gid={expected_uid}:{expected_gid}"
+            if path in (PROJECT_OWNER_HOME, str(PROJECT)) and
+            (expected_uid, expected_gid) == (PROJECT_OWNER_UID, PROJECT_OWNER_GID)
+            else f"uid:gid={expected_uid}:{expected_gid}"
+        )
+        fail(
+            f"fixed path component {path}: owner mismatch; expected {expected_identity}, "
+            f"observed uid:gid={st.st_uid}:{st.st_gid}"
+        )
     if expected_mode is not None and mode != expected_mode:
-        fail("fixed path component mode changed")
+        fail(f"fixed path component {path}: mode mismatch; expected 0o{expected_mode:04o}, observed 0o{mode:04o}")
     if mode & forbidden_mode:
-        fail("fixed path component is writable by an untrusted group")
+        fail(
+            f"fixed path component {path}: untrusted group/other write bit; "
+            f"forbidden mask 0o{forbidden_mode:04o}, observed 0o{mode:04o}"
+        )
 
 
 def open_checked_directory_chain(path, expectations, held_fds):
@@ -375,7 +396,7 @@ def open_checked_directory_chain(path, expectations, held_fds):
     try:
         fd = os.open("/", flags)
         held_fds.append(fd)
-        verify_directory_fd(fd, expectations["/"])
+        verify_directory_fd(fd, expectations["/"], "/")
         prefix = ""
         for part in parts:
             prefix += "/" + part
@@ -383,7 +404,7 @@ def open_checked_directory_chain(path, expectations, held_fds):
             held_fds.append(child_fd)
             if prefix not in expectations:
                 fail("fixed path component has no owner/mode policy")
-            verify_directory_fd(child_fd, expectations[prefix])
+            verify_directory_fd(child_fd, expectations[prefix], prefix)
             fd = child_fd
         return fd
     except Exception:
@@ -595,6 +616,87 @@ def markers(kind):
 def refuse_existing_markers(kind):
     if any(os.path.lexists(path) for path in markers(kind).values()):
         fail("marker exists; partial restores cannot be retried or resumed")
+
+
+def verify_restore_lock_available():
+    """Probe an existing lock with a read-only descriptor and no file creation."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(LOCK_PATH), flags)
+    except FileNotFoundError:
+        return
+    except OSError:
+        fail("restore lock cannot be inspected safely")
+    try:
+        verify_regular_fd(fd, 0, 0, 0o0600, "restore lock owner or mode changed")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail("another restore operation is active")
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
+
+
+def verify_protected_directory_if_present(path):
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        fail("protected evidence destination cannot be inspected safely")
+    if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode) or (
+        st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+    ) != (0, 0, 0o0700):
+        fail("protected evidence directory owner or mode changed")
+    return True
+
+
+def preflight(kind):
+    """Check a restore operation without consuming stdin or changing the filesystem."""
+    if kind not in ("volumes", "config"):
+        fail("unknown restore kind")
+    guard_fds = safe_project()
+    volume_guard_fds = []
+    try:
+        verify_restore_lock_available()
+        refuse_existing_markers(kind)
+        verify_protected_directory_if_present(EVIDENCE)
+        if kind == "volumes":
+            mountpoints = verify_volume_set(True)
+            roots_fds, volume_guard_fds = pin_volume_roots(mountpoints, require_pristine=True)
+            stream_limit = volume_stream_byte_limit(roots_fds)
+            if verify_volume_set(True) != mountpoints:
+                fail("target volume identity changed during preflight")
+            verify_pinned_volume_roots(mountpoints, roots_fds, True)
+            if os.path.lexists(VOLUME_EVIDENCE):
+                fail("protected volume evidence destination already exists")
+            summary = {
+                "state": "READY_FOR_RESTORE",
+                "kind": kind,
+                "target_sha": TARGET_SHA,
+                "volume_count": len(VOLUMES),
+                "maximum_stream_bytes": stream_limit,
+            }
+        else:
+            verify_volume_set(False)
+            if os.path.lexists(CONFIG_EVIDENCE) or os.path.lexists(CONFIG_PAYLOAD):
+                fail("protected config archive destination already exists")
+            summary = {
+                "state": "READY_FOR_RESTORE",
+                "kind": kind,
+                "target_sha": TARGET_SHA,
+                "config_member_count": len(CONFIG_FILES),
+                "maximum_stream_bytes": config_stream_byte_limit(),
+            }
+        return summary
+    finally:
+        close_guard_fds(volume_guard_fds)
+        close_guard_fds(guard_fds)
 
 
 def ensure_protected_dir(path):
@@ -1645,11 +1747,16 @@ def finalize(kind, confirmed):
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("kind", choices=("volumes", "config"))
-    parser.add_argument("action", choices=("stream", "finalize"))
+    parser.add_argument("action", choices=("preflight", "stream", "finalize"))
     parser.add_argument("--confirm-gpg-ok", action="store_true")
     args = parser.parse_args()
     try:
-        if args.action == "stream":
+        if args.action == "preflight":
+            if args.confirm_gpg_ok:
+                fail("GPG confirmation flag is valid only for finalization")
+            result = preflight(args.kind)
+            print("READY_FOR_RESTORE " + json.dumps(result, sort_keys=True, separators=(",", ":")))
+        elif args.action == "stream":
             if args.confirm_gpg_ok:
                 fail("GPG confirmation flag is valid only for finalization")
             stream_restore(args.kind)
