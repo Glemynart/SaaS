@@ -359,6 +359,7 @@ export function ElectronicInvoicePreparationWorkspace(props: {
                 key={`${paymentTermsContextKey}:${environment}`}
                 invoiceId={props.invoiceId}
                 environment={environment}
+                draft={draft}
                 onRefresh={async () => {
                   const refreshed = await draftQuery.refetch();
                   if (identity) {
@@ -862,10 +863,12 @@ function DraftTaxTreatmentLine({
 function PersistPreparationDraftAction({
   invoiceId,
   environment,
+  draft,
   onRefresh,
 }: {
   invoiceId: string;
   environment: PreparationEnvironment;
+  draft: ElectronicInvoicePreparationDraftV3;
   onRefresh: () => Promise<unknown>;
 }) {
   const [isSaving, setIsSaving] = useState(false);
@@ -875,6 +878,11 @@ function PersistPreparationDraftAction({
   const [error, setError] = useState<string | null>(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const inFlight = useRef(false);
+  const persistenceBlockReason = getPersistDraftBlockReason(draft);
+  const needsFiscalTimeZone =
+    (draft.totals.currency.status !== 'RESOLVED' ||
+      draft.totals.currency.reference.code !== 'COP') &&
+    (draft.dates.timeZoneStatus !== 'VALID' || draft.dates.preparationDate === null);
 
   async function saveDraft() {
     if (inFlight.current) return;
@@ -908,9 +916,23 @@ function PersistPreparationDraftAction({
         Guardar crea o recupera un único borrador incompleto para esta empresa, factura y ambiente.
         No crea un documento listo para emitir.
       </p>
-      <Button className="mt-3" onClick={() => void saveDraft()} disabled={isSaving}>
+      <Button
+        className="mt-3"
+        onClick={() => void saveDraft()}
+        disabled={isSaving || persistenceBlockReason !== null}
+      >
         {isSaving ? 'Guardando borrador…' : 'Guardar borrador incompleto'}
       </Button>
+      {persistenceBlockReason && (
+        <p role="status" className="mt-2 text-sm text-muted-foreground">
+          {persistenceBlockReason}{' '}
+          {needsFiscalTimeZone && (
+            <Link className="underline" href="/facturacion/electronica">
+              Revisar configuración fiscal
+            </Link>
+          )}
+        </p>
+      )}
       {error && (
         <p role="alert" className="mt-2 text-sm text-destructive">
           {error}
@@ -930,6 +952,28 @@ function PersistPreparationDraftAction({
       )}
     </section>
   );
+}
+
+function getPersistDraftBlockReason(draft: ElectronicInvoicePreparationDraftV3): string | null {
+  if (
+    draft.source.commercialStatus !== 'ISSUED' ||
+    draft.eligibility.commercial.status !== 'ELIGIBLE'
+  ) {
+    return 'La factura interna requiere revisión comercial antes de guardar el borrador.';
+  }
+  if (draft.eligibility.fiscal.status !== 'NO_CONFLICTS') {
+    return 'Hay conflictos fiscales que deben revisarse antes de guardar el borrador.';
+  }
+  if (
+    draft.totals.currency.status !== 'RESOLVED' ||
+    draft.totals.currency.reference.code !== 'COP'
+  ) {
+    if (draft.dates.timeZoneStatus !== 'VALID' || draft.dates.preparationDate === null) {
+      return 'Configure una zona horaria fiscal válida para evaluar la fecha local y resolver la moneda COP antes de guardar.';
+    }
+    return 'La referencia de moneda COP no está resuelta para la fecha de preparación.';
+  }
+  return null;
 }
 
 function PreparationDraftDetails({

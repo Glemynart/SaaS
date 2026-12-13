@@ -240,6 +240,22 @@ async function readIssuerConfiguration(page: Page) {
   }>;
 }
 
+async function configureFiscalTimeZone(page: Page) {
+  await page.goto('/facturacion/electronica');
+  await page.getByRole('tab', { name: 'Habilitación' }).click();
+  await page.getByLabel('Zona horaria fiscal (IANA)').fill('America/Bogota');
+  await page.getByLabel('Motivo del cambio').fill('Configuración sintética requerida para E2E');
+  const saveProfilePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/electronic-invoicing/configuration/profiles' &&
+      response.request().method() === 'PUT',
+  );
+  await page.getByRole('button', { name: /Crear perfil|Guardar cambios/ }).click();
+  const saveProfileResponse = await saveProfilePromise;
+  expect(saveProfileResponse.status()).toBe(200);
+  await expect(page.getByText('Perfil guardado y auditado.')).toBeVisible();
+}
+
 async function readIssuerLocation(page: Page) {
   return page.evaluate(async () => {
     const response = await fetch('/api/electronic-invoicing/issuer-location');
@@ -419,7 +435,18 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
       };
       sourceIntegrity: { status: string; issues: Array<{ code: string; path: string }> };
       status: string;
-      eligibility: { pendingOperationalConditions: string[] };
+      eligibility: {
+        commercial: { status: string; blockers: string[] };
+        fiscal: { status: string; conflicts: string[] };
+        pendingOperationalConditions: string[];
+      };
+      dates: {
+        timeZone: string | null;
+        timeZoneStatus: string;
+        preparationDate: string | null;
+        catalogEvaluationDate: string | null;
+      };
+      references: { currency: { status: string; reason?: string } };
       payment: {
         declaration: {
           source: string;
@@ -464,6 +491,20 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
       finalIssuanceAuthorization: 'NOT_AUTHORIZED',
       numbering: { number: null, consecutiveReserved: false },
     });
+    expect(draft.dates).toMatchObject({
+      timeZone: null,
+      timeZoneStatus: 'MISSING',
+      preparationDate: null,
+      catalogEvaluationDate: null,
+    });
+    expect(draft.references.currency).toMatchObject({
+      status: 'PENDING',
+      reason: 'EVALUATION_DATE_UNAVAILABLE',
+    });
+    expect(draft.eligibility).toMatchObject({
+      commercial: { status: 'ELIGIBLE', blockers: [] },
+      fiscal: { status: 'NO_CONFLICTS', conflicts: [] },
+    });
     expect(draft.sourceIntegrity).toMatchObject({
       status: 'REQUIRES_REVIEW',
       issues: expect.arrayContaining([
@@ -496,6 +537,56 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
     await expect(
       page.getByRole('main').getByRole('button', { name: /emitir|transmitir/i }),
     ).toHaveCount(0);
+
+    const blockedPersistence = page.getByRole('button', {
+      name: 'Guardar borrador incompleto',
+    });
+    await expect(blockedPersistence).toBeDisabled();
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Configure una zona horaria fiscal válida' }),
+    ).toBeVisible();
+
+    await configureFiscalTimeZone(page);
+    await page.goto(`/facturacion/electronica/preparacion/${encodeURIComponent(invoiceA.id)}`);
+    await expect(page.getByRole('heading', { name: 'Preparación fiscal' })).toBeVisible();
+    const refreshedPreparationResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft` &&
+        response.request().method() === 'GET',
+    );
+    await page
+      .getByRole('region', { name: 'Ambiente de consulta' })
+      .getByRole('combobox')
+      .selectOption('HABILITACION');
+    const refreshedPreparationResponse = await refreshedPreparationResponsePromise;
+    expect(refreshedPreparationResponse.status()).toBe(200);
+    const draftWithFiscalTimeZone = (await refreshedPreparationResponse.json()) as {
+      dates: {
+        timeZone: string | null;
+        timeZoneStatus: string;
+        preparationDate: string | null;
+      };
+      references: { currency: { status: string; reference?: { code: string } } };
+      eligibility: {
+        commercial: { status: string; blockers: string[] };
+        fiscal: { status: string; conflicts: string[] };
+      };
+    };
+    expect(draftWithFiscalTimeZone.dates).toMatchObject({
+      timeZone: 'America/Bogota',
+      timeZoneStatus: 'VALID',
+      preparationDate: expect.any(String),
+    });
+    expect(draftWithFiscalTimeZone.references.currency).toMatchObject({
+      status: 'RESOLVED',
+      reference: { code: 'COP' },
+    });
+    expect(draftWithFiscalTimeZone.eligibility).toMatchObject({
+      commercial: { status: 'ELIGIBLE', blockers: [] },
+      fiscal: { status: 'NO_CONFLICTS', conflicts: [] },
+    });
+    await expect(page.getByRole('button', { name: 'Guardar borrador incompleto' })).toBeEnabled();
 
     await page.getByLabel('Forma acordada al vender').selectOption('CONTADO');
     await page.getByLabel('Medio acordado al vender').selectOption('ELECTRONIC_TRANSFER');
@@ -596,7 +687,7 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
     const persistDraftResponse = await persistDraftResponsePromise;
     expect(
       persistDraftResponse.status(),
-      `persist draft returned HTTP ${persistDraftResponse.status()} (${persistDraftResponse.headers()['x-dusema-e2e-conflict-code'] ?? 'NO_DIAGNOSTIC_CODE'})`,
+      `persist draft returned HTTP ${persistDraftResponse.status()}`,
     ).toBe(200);
     const persistDraftReceipt = (await persistDraftResponse.json()) as {
       contractVersion: string;

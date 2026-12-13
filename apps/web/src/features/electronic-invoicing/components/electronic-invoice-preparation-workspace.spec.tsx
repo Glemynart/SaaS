@@ -187,7 +187,7 @@ describe('electronic invoice preparation administrative workspace', () => {
     expect(markup).toContain('pertenencia al catálogo y vigencia sin verificar');
   });
 
-  it('offers persistence only for an explicitly selected environment and an issued invoice', () => {
+  it('blocks persistence until its API eligibility preconditions pass without blocking incomplete drafts', () => {
     workspaceState
       .mockReturnValueOnce(['HABILITACION', jest.fn()] as never)
       .mockReturnValueOnce([null, jest.fn()] as never)
@@ -196,8 +196,44 @@ describe('electronic invoice preparation administrative workspace', () => {
       .mockReturnValueOnce([null, jest.fn()] as never)
       .mockReturnValueOnce([false, jest.fn()] as never)
       .mockReturnValue([null, jest.fn()] as never);
+    const base = electronicInvoicePreparationDraftFixture();
+    const resolvedCop = {
+      status: 'RESOLVED',
+      applicability: 'PREPARATION_DATE_ONLY',
+      reference: {
+        source: 'DIAN_FE_ANNEX',
+        catalogId: 'DIAN_FE_CURRENCY',
+        catalogVersion: '1.9',
+        code: 'COP',
+        label: 'Peso colombiano',
+        validFrom: '2024-01-01',
+      },
+    } as const;
+    const persistableIncompleteDraft = {
+      ...base,
+      eligibility: {
+        ...base.eligibility,
+        commercial: { status: 'ELIGIBLE', blockers: [] },
+        fiscal: { status: 'NO_CONFLICTS', conflicts: [] },
+        pendingOperationalConditions: ['MATIAS_CONTRACT_AND_SANDBOX_NOT_VERIFIED'],
+      },
+      totals: { ...base.totals, currency: resolvedCop },
+      references: { ...base.references, currency: resolvedCop },
+      dates: {
+        ...base.dates,
+        timeZone: 'America/Bogota',
+        timeZoneStatus: 'VALID',
+        timeZoneSource: {
+          kind: 'ISSUER_PROFILE_ENVIRONMENT',
+          profileId: 'issuer-profile-synthetic',
+          environment: 'HABILITACION',
+        },
+        preparationDate: '2026-12-03',
+        catalogEvaluationDate: '2026-12-03',
+      },
+    } as typeof base;
     preparationQuery.mockReturnValue({
-      data: electronicInvoicePreparationDraftFixture(),
+      data: persistableIncompleteDraft,
       error: null,
       isError: false,
       isFetching: false,
@@ -208,8 +244,54 @@ describe('electronic invoice preparation administrative workspace', () => {
     const issuedMarkup = renderWorkspace({ user: admin });
     expect(issuedMarkup).toContain('Guardar borrador incompleto');
     expect(issuedMarkup).toContain('no se asigna numeración');
+    expect(issuedMarkup).toContain('Estado de preparación: <strong>INCOMPLETE</strong>');
+    expect(issuedMarkup).not.toMatch(
+      /<button\b(?=[^>]*disabled="")[^>]*>Guardar borrador incompleto<\/button>/i,
+    );
 
-    const base = electronicInvoicePreparationDraftFixture();
+    const missingTimeZone = {
+      ...persistableIncompleteDraft,
+      eligibility: {
+        ...persistableIncompleteDraft.eligibility,
+        fiscal: { status: 'NO_CONFLICTS', conflicts: [] },
+      },
+      totals: { ...persistableIncompleteDraft.totals, currency: base.totals.currency },
+      references: { ...persistableIncompleteDraft.references, currency: base.references.currency },
+      dates: {
+        ...persistableIncompleteDraft.dates,
+        timeZone: null,
+        timeZoneStatus: 'MISSING',
+        timeZoneSource: null,
+        preparationDate: null,
+        catalogEvaluationDate: null,
+      },
+    } as typeof base;
+    workspaceState
+      .mockReset()
+      .mockReturnValueOnce(['HABILITACION', jest.fn()] as never)
+      .mockReturnValueOnce([null, jest.fn()] as never)
+      .mockReturnValueOnce([false, jest.fn()] as never)
+      .mockReturnValueOnce([null, jest.fn()] as never)
+      .mockReturnValueOnce([null, jest.fn()] as never)
+      .mockReturnValueOnce([false, jest.fn()] as never)
+      .mockReturnValue([null, jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: missingTimeZone,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+    const blockedMarkup = renderWorkspace({ user: admin });
+    expect(blockedMarkup).toMatch(
+      /<button\b(?=[^>]*disabled="")[^>]*>Guardar borrador incompleto<\/button>/i,
+    );
+    expect(blockedMarkup).toContain(
+      'Configure una zona horaria fiscal válida para evaluar la fecha local y resolver la moneda COP antes de guardar.',
+    );
+    expect(blockedMarkup).toContain('href="/facturacion/electronica"');
+
     const unissued = {
       ...base,
       source: { ...base.source, commercialStatus: 'DRAFT' as const },

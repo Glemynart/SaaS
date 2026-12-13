@@ -132,7 +132,6 @@ jobs:
           DATABASE_URL: postgresql://saas_ci_runtime:ci-only-e2e-runtime-password@127.0.0.1:5432/saas_e2e
           FINANCIAL_DEMO_SEED_DATABASE_URL: postgresql://saas_ci_runtime:ci-only-e2e-runtime-password@127.0.0.1:5432/saas_e2e
           H2_FIXTURE_DATABASE_URL: postgresql://staging_e2e_fixture:ci-only-e2e-fixture-password@127.0.0.1:5432/saas_e2e
-          E2E_DIAGNOSTICS: 'true'
         run: pnpm test:e2e
 
       - name: Resolve browser evidence policy
