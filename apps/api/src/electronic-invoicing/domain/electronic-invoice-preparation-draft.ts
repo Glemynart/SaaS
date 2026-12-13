@@ -100,6 +100,22 @@ export interface PreparationInvoiceSource {
   readonly lines: readonly PreparationInvoiceLineSource[];
 }
 
+/** Stable hash for the tenant-scoped, frozen commercial Billing source.
+ * Environment, preparation date, issuer configuration, and fiscal catalogs are
+ * intentionally excluded so the same commercial snapshot can be prepared in
+ * separate environments without treating those contexts as source identity.
+ */
+export function computeBillingInvoiceSnapshotHash(
+  tenantId: string,
+  invoice: PreparationInvoiceSource,
+): string {
+  return hashSource({
+    contractVersion: ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION,
+    tenantId,
+    invoice,
+  });
+}
+
 export interface PreparationTenantSource {
   readonly legalName: string;
   readonly displayName: string;
@@ -739,11 +755,10 @@ export function buildElectronicInvoicePreparationDraftV3(
     );
   }
 
-  const billingSnapshotHash = hashSource({
-    contractVersion: ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION,
-    tenantId: input.tenantId,
-    invoice: input.invoice,
-  });
+  const billingSnapshotHash = computeBillingInvoiceSnapshotHash(
+    input.tenantId,
+    input.invoice,
+  );
   const sourceHash = hashSource({
     contractVersion: ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION,
     tenantId: input.tenantId,

@@ -498,3 +498,37 @@ export interface PersistedElectronicInvoicePreparationDraftV1 {
     readonly providerCalls: false;
   };
 }
+
+/** Narrow authorized projection used to display tax-treatment captures on a draft. */
+export interface ElectronicInvoicePreparationLineTaxTreatmentStatusV1 {
+  readonly contractVersion: 'electronic-invoice-preparation-line-tax-treatment/v1';
+  readonly billingInvoiceId: string;
+  readonly environment: 'HABILITACION' | 'PRODUCCION';
+  readonly draftStatus: 'PERSISTED' | 'NOT_PERSISTED' | 'NOT_AVAILABLE';
+  readonly preparationStatus: 'INCOMPLETE';
+  readonly finalIssuanceAuthorization: 'NOT_AUTHORIZED';
+  readonly access: { readonly canConsult: boolean; readonly canApply: boolean };
+  readonly lines: readonly {
+    readonly electronicInvoiceLineId: string;
+    readonly sourceBillingLineId: string | null;
+    readonly productServiceId: string | null;
+    readonly treatment:
+      | { readonly status: 'NOT_CAPTURED' }
+      | {
+          readonly status: 'CAPTURED';
+          readonly decisionId: string;
+          readonly declarationId: string;
+          readonly declarationVersion: number;
+          readonly declarationHash: string;
+          readonly applicableOn: string;
+          readonly snapshotHash: string;
+        };
+  }[];
+}
+
+/** Receipt for the one-time append-only application of an approved treatment. */
+export interface FiscalTaxTreatmentApplicationReceiptV1 {
+  readonly id: string;
+  readonly snapshotHash: string;
+  readonly idempotentReplay: boolean;
+}

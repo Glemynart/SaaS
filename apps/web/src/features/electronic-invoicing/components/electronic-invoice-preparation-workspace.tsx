@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useRef, useState, type FormEvent } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ElectronicInvoicePreparationDraftV3, FiscalDecimalV2 } from '@saas/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -11,6 +12,8 @@ import {
 import type { PrivateIdentityReadState } from '@/features/auth/private-identity-read-state';
 import { getUserFacingError } from '@/lib/error-message';
 import type { AuthUser } from '@/types/auth';
+import { useProductTaxDeclarations } from '@/features/billing/hooks/use-product-tax-declarations';
+import type { ProductTaxDecisionRecord } from '@/features/billing/services/product-tax-declarations-api';
 import {
   useElectronicInvoicePreparationDraft,
   type PreparationDraftIdentity,
@@ -19,6 +22,8 @@ import {
   ElectronicInvoicePreparationApiError,
   recordElectronicInvoicePaymentTerms,
   persistElectronicInvoicePreparationDraft,
+  applyDraftLineTaxTreatment,
+  getDraftTaxTreatmentStatus,
   type RecordFiscalPaymentTermsInput,
   type PreparationEnvironment,
 } from '../services/electronic-invoice-preparation-api';
@@ -185,6 +190,7 @@ export function ElectronicInvoicePreparationWorkspace(props: {
   readonly user?: AuthUser;
   readonly identityState: PrivateIdentityReadState;
 }) {
+  const queryClient = useQueryClient();
   const [environment, setEnvironment] = useState<PreparationEnvironment | ''>('');
   const [paymentTermsNotice, setPaymentTermsNotice] = useState<{
     contextKey: string;
@@ -351,7 +357,22 @@ export function ElectronicInvoicePreparationWorkspace(props: {
                 key={`${paymentTermsContextKey}:${environment}`}
                 invoiceId={props.invoiceId}
                 environment={environment}
-                onRefresh={() => draftQuery.refetch()}
+                onRefresh={async () => {
+                  const refreshed = await draftQuery.refetch();
+                  if (identity) {
+                    await queryClient.invalidateQueries({
+                      queryKey: [
+                        'electronic-invoicing',
+                        'draft-tax-treatment-status',
+                        identity.tenantId,
+                        identity.userId,
+                        props.invoiceId,
+                        environment,
+                      ],
+                    });
+                  }
+                  return refreshed;
+                }}
               />
             )}
           <PreparationDraftDetails
@@ -359,9 +380,281 @@ export function ElectronicInvoicePreparationWorkspace(props: {
             onRecordPaymentTerms={recordPaymentTerms}
             onClearPaymentTermsNotice={() => setPaymentTermsNotice(null)}
           />
+          {environment && identity && (
+            <DraftTaxTreatmentPanel
+              key={`${identity.tenantId}:${identity.userId}:${props.invoiceId}:${environment}`}
+              invoiceId={props.invoiceId}
+              environment={environment}
+              tenantId={identity.tenantId}
+              userId={identity.userId}
+            />
+          )}
         </>
       )}
     </main>
+  );
+}
+
+function latestApprovedDecision(
+  declarations: readonly {
+    id: string;
+    version: number;
+    reviewStatus: string;
+    decisions: readonly ProductTaxDecisionRecord[];
+  }[],
+): Array<{ declarationId: string; version: number; decision: ProductTaxDecisionRecord }> {
+  return declarations.flatMap((declaration) => {
+    const latest = declaration.decisions.reduce<ProductTaxDecisionRecord | undefined>(
+      (current, candidate) =>
+        !current || candidate.sequence > current.sequence ? candidate : current,
+      undefined,
+    );
+    return declaration.reviewStatus === 'APPROVED' &&
+      latest?.action === 'APPROVE' &&
+      latest.applicabilityEvidenceId
+      ? [{ declarationId: declaration.id, version: declaration.version, decision: latest }]
+      : [];
+  });
+}
+
+function DraftTaxTreatmentPanel({
+  invoiceId,
+  environment,
+  tenantId,
+  userId,
+}: {
+  invoiceId: string;
+  environment: PreparationEnvironment;
+  tenantId: string;
+  userId: string;
+}) {
+  const queryClient = useQueryClient();
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const queryKey = [
+    'electronic-invoicing',
+    'draft-tax-treatment-status',
+    tenantId,
+    userId,
+    invoiceId,
+    environment,
+  ] as const;
+  const status = useQuery({
+    queryKey,
+    queryFn: () => getDraftTaxTreatmentStatus(invoiceId, environment),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+  const apply = useMutation({
+    mutationFn: ({
+      lineId,
+      decisionId,
+      evidenceId,
+      applicableOn,
+    }: {
+      lineId: string;
+      decisionId: string;
+      evidenceId: string;
+      applicableOn: string;
+    }) =>
+      applyDraftLineTaxTreatment(lineId, {
+        decisionId,
+        applicabilityEvidenceId: evidenceId,
+        applicableOn,
+      }),
+    onSuccess: async () => {
+      setError(null);
+      setNotice(
+        'Captura registrada con la fecha explícita indicada. No determina por sí sola vigencia DIAN ni autoriza emitir; la preparación sigue INCOMPLETE y NOT_AUTHORIZED.',
+      );
+      await queryClient.invalidateQueries({ queryKey });
+    },
+    onError: (cause) => {
+      setNotice(null);
+      setError(getUserFacingError(cause, 'No se pudo registrar la captura fiscal.'));
+    },
+  });
+
+  return (
+    <section className="space-y-4 rounded-lg border p-5" aria-labelledby="line-tax-treatment-title">
+      <div>
+        <h2 id="line-tax-treatment-title" className="font-semibold">
+          Tratamiento declarado por línea
+        </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Seleccione una decisión aprobada y una fecha explícita. La autoridad tributaria del
+          servidor es independiente del rol ADMIN. Esta captura no cambia importes, Ledger,
+          numeración ni estado de emisión.
+        </p>
+      </div>
+      {status.isLoading && <p role="status">Consultando capturas del borrador…</p>}
+      {status.isError && (
+        <div role="alert" className="space-y-2">
+          <p>{getUserFacingError(status.error, 'No se pudo consultar el estado fiscal.')}</p>
+          <Button
+            variant="outline"
+            onClick={() => void status.refetch()}
+            disabled={status.isFetching}
+          >
+            {status.isFetching ? 'Reintentando…' : 'Reintentar consulta'}
+          </Button>
+        </div>
+      )}
+      {status.data && !status.data.access.canConsult && (
+        <p role="status" className="text-sm">
+          El estado no está disponible: se requiere CONSULT_PROPOSALS. Un rol global no sustituye
+          una capacidad tributaria delegada.
+        </p>
+      )}
+      {status.data?.draftStatus === 'NOT_PERSISTED' && (
+        <p role="status" className="text-sm">
+          Guarde primero el borrador incompleto para consultar o capturar decisiones por línea.
+        </p>
+      )}
+      {status.data?.draftStatus === 'PERSISTED' && (
+        <div className="space-y-4">
+          {status.data.lines.map((line) => (
+            <DraftTaxTreatmentLine
+              key={line.electronicInvoiceLineId}
+              line={line}
+              canConsult={status.data?.access.canConsult === true}
+              canApply={status.data?.access.canApply === true}
+              isSaving={apply.isPending}
+              onApply={(input) => apply.mutate({ lineId: line.electronicInvoiceLineId, ...input })}
+            />
+          ))}
+        </div>
+      )}
+      {notice && (
+        <p role="status" className="text-sm">
+          {notice}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function DraftTaxTreatmentLine({
+  line,
+  canConsult,
+  canApply,
+  isSaving,
+  onApply,
+}: {
+  line: NonNullable<Awaited<ReturnType<typeof getDraftTaxTreatmentStatus>>['lines'][number]>;
+  canConsult: boolean;
+  canApply: boolean;
+  isSaving: boolean;
+  onApply: (input: { decisionId: string; evidenceId: string; applicableOn: string }) => void;
+}) {
+  const [decisionId, setDecisionId] = useState('');
+  const [applicableOn, setApplicableOn] = useState('');
+  const declarations = useProductTaxDeclarations(
+    line.productServiceId ?? '',
+    canConsult && Boolean(line.productServiceId),
+  );
+  const approved = latestApprovedDecision(declarations.data ?? []);
+  const selected = approved.find((entry) => entry.decision.id === decisionId);
+
+  return (
+    <article className="space-y-3 rounded-md border p-4">
+      <h3 className="text-sm font-medium">
+        Línea {line.sourceBillingLineId ?? line.electronicInvoiceLineId}
+      </h3>
+      {line.treatment.status === 'CAPTURED' ? (
+        <p role="status" className="text-sm">
+          Decisión aprobada {line.treatment.declarationVersion} aplicada para la fecha explícita{' '}
+          {line.treatment.applicableOn}. El hash es de integridad del snapshot, no una validación
+          DIAN.
+        </p>
+      ) : (
+        <>
+          {!line.productServiceId && (
+            <p className="text-sm">
+              La línea no tiene producto asociado para consultar decisiones.
+            </p>
+          )}
+          {declarations.isLoading && (
+            <p role="status" className="text-sm">
+              Consultando decisiones aprobadas…
+            </p>
+          )}
+          {declarations.isError && (
+            <p role="alert" className="text-sm">
+              No se pudieron consultar las decisiones tributarias del producto.
+            </p>
+          )}
+          {canConsult && canApply && line.productServiceId && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-sm">
+                <span>Decisión aprobada</span>
+                <select
+                  className="w-full rounded-md border bg-background px-3 py-2"
+                  value={decisionId}
+                  onChange={(event) => setDecisionId(event.target.value)}
+                  disabled={isSaving || declarations.isLoading || declarations.isError}
+                >
+                  <option value="">Seleccione una decisión</option>
+                  {approved.map((entry) => (
+                    <option key={entry.decision.id} value={entry.decision.id}>
+                      Declaración v{entry.version} · decisión {entry.decision.sequence}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1 text-sm">
+                <span>Fecha explícita declarada por el actor</span>
+                <input
+                  type="date"
+                  className="w-full rounded-md border bg-background px-3 py-2"
+                  value={applicableOn}
+                  onChange={(event) => setApplicableOn(event.target.value)}
+                  disabled={isSaving}
+                />
+              </label>
+              <Button
+                type="button"
+                className="sm:col-span-2"
+                disabled={!selected || !applicableOn || isSaving}
+                onClick={() => {
+                  if (selected?.decision.applicabilityEvidenceId && applicableOn) {
+                    onApply({
+                      decisionId: selected.decision.id,
+                      evidenceId: selected.decision.applicabilityEvidenceId,
+                      applicableOn,
+                    });
+                  }
+                }}
+              >
+                {isSaving ? 'Guardando captura…' : 'Registrar captura explícita'}
+              </Button>
+              {approved.length === 0 && !declarations.isLoading && (
+                <p className="sm:col-span-2 text-sm text-muted-foreground">
+                  No hay una decisión aprobada vigente para seleccionar.
+                </p>
+              )}
+            </div>
+          )}
+          {selected && (
+            <p className="text-sm text-muted-foreground">
+              Fundamento de aprobación: {selected.decision.reason}. Se utilizará la evidencia de
+              aplicabilidad ya vinculada; no se expone su referencia privada.
+            </p>
+          )}
+        </>
+      )}
+      {(!canConsult || !canApply) && (
+        <p className="text-sm text-muted-foreground">
+          Se requieren CONSULT_PROPOSALS y APPLY_TREATMENT para esta operación.
+        </p>
+      )}
+    </article>
   );
 }
 

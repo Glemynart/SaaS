@@ -21,6 +21,10 @@ import { ProductTaxReviewService } from './product-tax-review.service';
 import { ProductTaxDeclarationService } from './product-tax-declaration.service';
 import { TaxAuthorityCapabilityService } from './tax-authority-capability.service';
 import { TaxAuthorityDelegationService } from './tax-authority-delegation.service';
+import {
+  computeBillingInvoiceSnapshotHash,
+  type PreparationInvoiceSource,
+} from '../electronic-invoicing/domain/electronic-invoice-preparation-draft';
 import { FiscalTaxTreatmentService } from '../electronic-invoicing/fiscal-tax-treatment.service';
 import { ApplyFiscalTaxTreatmentDto } from '../electronic-invoicing/dto/apply-fiscal-tax-treatment.dto';
 
@@ -92,7 +96,6 @@ let rootGrantA: string;
 let reviewerGrantA: string;
 let applicabilityEvidenceId: string;
 let designationA: string;
-let electronicInvoiceA: string;
 let electronicInvoiceLineA: string;
 
 function tenantData(id: string, nit: string) {
@@ -173,6 +176,141 @@ function inTenant<T>(
     },
     callback,
   );
+}
+
+async function createPersistedPreparationLine(description: string) {
+  const fixtureId = randomUUID().replaceAll('-', '');
+  const billingInvoiceId = `tax-treatment-source-${fixtureId}`;
+  const billingInvoiceNumber = `TT-${fixtureId.slice(0, 20)}`;
+  const issuedAt = new Date('2026-12-05T12:00:00.000Z');
+  const invoice = await admin.invoice.create({
+    data: {
+      id: billingInvoiceId,
+      tenantId: tenantA,
+      customerId: customerA,
+      numero: billingInvoiceNumber,
+      subtotal: new Prisma.Decimal('100.00'),
+      impuestos: new Prisma.Decimal('19.00'),
+      total: new Prisma.Decimal('119.00'),
+      status: InvoiceStatus.ISSUED,
+      fechaEmision: issuedAt,
+    },
+    select: { id: true, tenantId: true, numero: true, fechaEmision: true },
+  });
+  const billingLine = await admin.invoiceItem.create({
+    data: {
+      invoiceId: billingInvoiceId,
+      productServiceId: productA,
+      descripcion: description,
+      cantidad: new Prisma.Decimal('1.000'),
+      valorUnitario: new Prisma.Decimal('100.00'),
+      subtotal: new Prisma.Decimal('100.00'),
+      porcentajeImpuesto: new Prisma.Decimal('19.00'),
+      valorImpuesto: new Prisma.Decimal('19.00'),
+    },
+    select: { id: true },
+  });
+  const billingSource = {
+    id: invoice.id,
+    tenantId: invoice.tenantId,
+    number: invoice.numero,
+    status: InvoiceStatus.ISSUED,
+    commercialIssuedAt: invoice.fechaEmision.toISOString(),
+    commercialDueDate: null,
+    subtotal: '100.00',
+    taxes: '19.00',
+    total: '119.00',
+    customerId: customerA,
+    thirdPartyId: null,
+    customerLegalNameSnapshot: null,
+    customerTaxIdSnapshot: null,
+    thirdPartyLegalNameSnapshot: null,
+    thirdPartyDocumentTypeSnapshot: null,
+    thirdPartyPersonTypeSnapshot: null,
+    thirdPartyDocumentNumberSnapshot: null,
+    thirdPartyVerificationDigitSnapshot: null,
+    thirdPartyFiscalAddressSnapshot: null,
+    thirdPartyFiscalMunicipalityIdSnapshot: null,
+    thirdPartyFiscalMunicipalityDaneCodeSnapshot: null,
+    thirdPartyFiscalMunicipalityNameSnapshot: null,
+    thirdPartyFiscalDepartmentDaneCodeSnapshot: null,
+    thirdPartyFiscalDepartmentNameSnapshot: null,
+    thirdPartyFiscalMunicipalityCatalogIdSnapshot: null,
+    thirdPartyFiscalMunicipalityCatalogVersionSnapshot: null,
+    thirdPartyFiscalLocationSourceSnapshot: null,
+    thirdPartyFiscalLocationCapturedAtSnapshot: null,
+    lines: [
+      {
+        id: billingLine.id,
+        productServiceId: productA,
+        description,
+        commercialUnitSnapshot: null,
+        commercialUnitSource: null,
+        commercialUnitCapturedAt: null,
+        fiscalUnitCandidateSnapshot: null,
+        fiscalUnitSelectionSource: null,
+        fiscalUnitCapturedAt: null,
+        quantity: '1.000',
+        unitPrice: '100.00',
+        subtotal: '100.00',
+        taxRate: '19.00',
+        taxes: '19.00',
+      },
+    ],
+  } satisfies PreparationInvoiceSource;
+  const sourceHash = computeBillingInvoiceSnapshotHash(tenantA, billingSource);
+  const electronicInvoice = await admin.facturaElectronica.create({
+    data: {
+      tenantId: tenantA,
+      billingInvoiceId,
+      ambientePreparacion: 'HABILITACION',
+      versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+      hashOrigenPreparacion: sourceHash,
+      hashContextoPreparacion: 'c'.repeat(64),
+      lineasBorradorEsperadas: 1,
+      estado: 'BORRADOR',
+      moneda: 'COP',
+      subtotal: new Prisma.Decimal('100.00'),
+      impuestos: new Prisma.Decimal('19.00'),
+      total: new Prisma.Decimal('119.00'),
+      lineas: {
+        create: {
+          productServiceId: productA,
+          productoSnapshot: {
+            source: 'BILLING_FROZEN_LINE',
+            sourceBillingLineId: billingLine.id,
+            sourceHash,
+            commercialUnit: {
+              value: null,
+              source: 'NOT_CAPTURED_HISTORICALLY',
+              capturedAt: null,
+            },
+            fiscalUnitResolution: {
+              status: 'RESOLVED',
+              reference: { code: '94' },
+            },
+          },
+          descripcion: description,
+          unidad: '94',
+          cantidad: new Prisma.Decimal('1.000'),
+          valorUnitario: new Prisma.Decimal('100.00'),
+          descuento: new Prisma.Decimal('0.00'),
+          porcentajeImpuesto: new Prisma.Decimal('19.00'),
+          subtotal: new Prisma.Decimal('100.00'),
+          impuestos: new Prisma.Decimal('19.00'),
+          total: new Prisma.Decimal('119.00'),
+        },
+      },
+    },
+    select: { id: true, lineas: { select: { id: true } } },
+  });
+  const line = electronicInvoice.lineas[0];
+  if (!line) throw new Error('Expected the synthetic V3 draft line.');
+  return {
+    electronicInvoiceId: electronicInvoice.id,
+    lineId: line.id,
+    billingInvoiceId,
+  };
 }
 
 const describeWithIsolatedRuntime = hasIsolatedRuntimeConfig
@@ -367,7 +505,6 @@ describeWithIsolatedRuntime(
         data: { tenantId: tenantA, estado: 'BORRADOR' },
         select: { id: true },
       });
-      electronicInvoiceA = electronicInvoice.id;
       const electronicInvoiceLine = await admin.lineaFacturaElectronica.create({
         data: {
           tenantId: tenantA,
@@ -1440,27 +1577,12 @@ describeWithIsolatedRuntime(
             validUntil: '2027-12-31',
           }),
       );
-      const line = await admin.lineaFacturaElectronica.create({
-        data: {
-          tenantId: tenantA,
-          facturaElectronicaId: electronicInvoiceA,
-          productServiceId: productA,
-          productoSnapshot: { name: 'Synthetic concurrent revocation line' },
-          descripcion: 'Synthetic concurrent revocation line',
-          unidad: '94',
-          cantidad: new Prisma.Decimal('1.000'),
-          valorUnitario: new Prisma.Decimal('100.00'),
-          descuento: new Prisma.Decimal('0.00'),
-          porcentajeImpuesto: new Prisma.Decimal('19.00'),
-          subtotal: new Prisma.Decimal('100.00'),
-          impuestos: new Prisma.Decimal('19.00'),
-          total: new Prisma.Decimal('119.00'),
-        },
-        select: { id: true },
-      });
+      const line = await createPersistedPreparationLine(
+        'Synthetic concurrent revocation line',
+      );
       const [snapshotResult, revocationResult] = await Promise.allSettled([
         inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
-          fiscalTreatments.apply(reviewerA, line.id, {
+          fiscalTreatments.apply(reviewerA, line.lineId, {
             decisionId: decision.id,
             applicabilityEvidenceId,
             applicableOn: '2026-12-05',
@@ -1492,7 +1614,7 @@ describeWithIsolatedRuntime(
         { action: ProductTaxDecisionAction.REVOKE, sequence: 2 },
       ]);
       const snapshots = await admin.fiscalTaxTreatmentSnapshot.findMany({
-        where: { tenantId: tenantA, electronicInvoiceLineId: line.id },
+        where: { tenantId: tenantA, electronicInvoiceLineId: line.lineId },
       });
       if (snapshotResult.status === 'fulfilled') {
         expect(snapshotResult.value.idempotentReplay).toBe(false);
@@ -1557,9 +1679,21 @@ describeWithIsolatedRuntime(
         applicabilityEvidenceId,
         applicableOn: '2026-12-05',
       };
+      const preparationLine = await createPersistedPreparationLine(
+        'Synthetic line for explicit tax treatment application',
+      );
+      await expect(
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          fiscalTreatments.apply(
+            reviewerA,
+            electronicInvoiceLineA,
+            snapshotInput,
+          ),
+        ),
+      ).rejects.toThrow('borrador de preparación persistido y etiquetado');
       const before = {
         billingInvoice: await admin.invoice.findUniqueOrThrow({
-          where: { id: invoiceA },
+          where: { id: preparationLine.billingInvoiceId },
           select: {
             status: true,
             subtotal: true,
@@ -1568,7 +1702,7 @@ describeWithIsolatedRuntime(
           },
         }),
         line: await admin.lineaFacturaElectronica.findUniqueOrThrow({
-          where: { id: electronicInvoiceLineA },
+          where: { id: preparationLine.lineId },
           select: {
             subtotal: true,
             impuestos: true,
@@ -1577,7 +1711,7 @@ describeWithIsolatedRuntime(
           },
         }),
         feInvoice: await admin.facturaElectronica.findUniqueOrThrow({
-          where: { id: electronicInvoiceA },
+          where: { id: preparationLine.electronicInvoiceId },
           select: {
             estado: true,
             prefijo: true,
@@ -1599,16 +1733,62 @@ describeWithIsolatedRuntime(
         () =>
           fiscalTreatments.apply(
             reviewerA,
-            electronicInvoiceLineA,
+            preparationLine.lineId,
             snapshotInput,
           ),
       );
       expect(snapshot.idempotentReplay).toBe(false);
+      const treatmentStatus = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () =>
+          fiscalTreatments.readDraftLineStatus(
+            reviewerA,
+            preparationLine.billingInvoiceId,
+            'HABILITACION',
+          ),
+      );
+      expect(treatmentStatus).toMatchObject({
+        draftStatus: 'PERSISTED',
+        access: { canConsult: true, canApply: true },
+        preparationStatus: 'INCOMPLETE',
+        finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+        lines: [
+          {
+            electronicInvoiceLineId: preparationLine.lineId,
+            treatment: {
+              status: 'CAPTURED',
+              decisionId: snapshotInput.decisionId,
+              applicableOn: snapshotInput.applicableOn,
+              snapshotHash: snapshot.snapshotHash,
+            },
+          },
+        ],
+      });
+      expect(JSON.stringify(treatmentStatus)).not.toContain('objectKey');
+      expect(JSON.stringify(treatmentStatus)).not.toContain('sourceReference');
+      const crossTenantStatus = await inTenant(
+        tenantB,
+        adminB,
+        UserRole.ADMIN,
+        () =>
+          fiscalTreatments.readDraftLineStatus(
+            adminB,
+            preparationLine.billingInvoiceId,
+            'HABILITACION',
+          ),
+      );
+      expect(crossTenantStatus).toMatchObject({
+        draftStatus: 'NOT_AVAILABLE',
+        access: { canConsult: false, canApply: false },
+        lines: [],
+      });
       await expect(
         inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
           fiscalTreatments.apply(
             reviewerA,
-            electronicInvoiceLineA,
+            preparationLine.lineId,
             snapshotInput,
           ),
         ),
@@ -1639,7 +1819,7 @@ describeWithIsolatedRuntime(
               tx.$queryRaw<{ id: string; snapshotHash: string }[]>`
             SELECT snapshot.id, snapshot."snapshotHash"
               FROM audit_private.find_fiscal_treatment_snapshot(
-                ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+                ${tenantA}, ${preparationLine.lineId}, ${reviewerGrantA}
               ) AS snapshot
           `,
           ),
@@ -1691,7 +1871,7 @@ describeWithIsolatedRuntime(
         runtime.$queryRaw<{ id: string }[]>`
         SELECT id, "snapshotHash"
           FROM audit_private.find_fiscal_treatment_snapshot(
-            ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+            ${tenantA}, ${preparationLine.lineId}, ${reviewerGrantA}
           )
       `,
       ).resolves.toEqual([]);
@@ -1702,7 +1882,7 @@ describeWithIsolatedRuntime(
               tx.$queryRaw<{ id: string }[]>`
             SELECT id, "snapshotHash"
               FROM audit_private.find_fiscal_treatment_snapshot(
-                ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+                ${tenantA}, ${preparationLine.lineId}, ${reviewerGrantA}
               )
           `,
           ),
@@ -1717,7 +1897,7 @@ describeWithIsolatedRuntime(
             return tx.$queryRaw<{ id: string }[]>`
             SELECT id, "snapshotHash"
               FROM audit_private.find_fiscal_treatment_snapshot(
-                ${tenantA}, ${electronicInvoiceLineA}, ${reviewerGrantA}
+                ${tenantA}, ${preparationLine.lineId}, ${reviewerGrantA}
               )
           `;
           }),
@@ -1725,7 +1905,7 @@ describeWithIsolatedRuntime(
       ).resolves.toEqual([]);
       await expect(
         admin.lineaFacturaElectronica.update({
-          where: { id: electronicInvoiceLineA },
+          where: { id: preparationLine.lineId },
           data: { descripcion: 'Attempt to alter snapshotted line' },
         }),
       ).rejects.toThrow('A line with a fiscal treatment snapshot is immutable');
@@ -1756,7 +1936,7 @@ describeWithIsolatedRuntime(
         inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
           fiscalTreatments.apply(
             reviewerA,
-            electronicInvoiceLineA,
+            preparationLine.lineId,
             snapshotInput,
           ),
         ),
@@ -1781,7 +1961,7 @@ describeWithIsolatedRuntime(
       });
       const after = {
         billingInvoice: await admin.invoice.findUniqueOrThrow({
-          where: { id: invoiceA },
+          where: { id: preparationLine.billingInvoiceId },
           select: {
             status: true,
             subtotal: true,
@@ -1790,7 +1970,7 @@ describeWithIsolatedRuntime(
           },
         }),
         line: await admin.lineaFacturaElectronica.findUniqueOrThrow({
-          where: { id: electronicInvoiceLineA },
+          where: { id: preparationLine.lineId },
           select: {
             subtotal: true,
             impuestos: true,
@@ -1799,7 +1979,7 @@ describeWithIsolatedRuntime(
           },
         }),
         feInvoice: await admin.facturaElectronica.findUniqueOrThrow({
-          where: { id: electronicInvoiceA },
+          where: { id: preparationLine.electronicInvoiceId },
           select: {
             estado: true,
             prefijo: true,
@@ -1815,7 +1995,7 @@ describeWithIsolatedRuntime(
         snapshots: await admin.fiscalTaxTreatmentSnapshot.count({
           where: {
             tenantId: tenantA,
-            electronicInvoiceLineId: electronicInvoiceLineA,
+            electronicInvoiceLineId: preparationLine.lineId,
           },
         }),
       };
@@ -1843,7 +2023,7 @@ describeWithIsolatedRuntime(
         inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
           tenantPrisma.execute((tx) =>
             tx.lineaFacturaElectronica.update({
-              where: { id: electronicInvoiceLineA },
+              where: { id: preparationLine.lineId },
               data: {
                 descripcion: 'Runtime update after authority revocation',
               },
@@ -1888,7 +2068,7 @@ describeWithIsolatedRuntime(
       ).resolves.toBe(2);
     });
 
-    it('serializes concurrent snapshot retries and draft-line updates', async () => {
+    it('serializes concurrent snapshot retries and preserves immutable draft lines', async () => {
       const concurrencyGrant = await inTenant(
         tenantA,
         adminA,
@@ -1926,24 +2106,7 @@ describeWithIsolatedRuntime(
           }),
       );
       const createLine = (descripcion: string) =>
-        admin.lineaFacturaElectronica.create({
-          data: {
-            tenantId: tenantA,
-            facturaElectronicaId: electronicInvoiceA,
-            productServiceId: productA,
-            productoSnapshot: { name: 'Synthetic concurrent snapshot product' },
-            descripcion,
-            unidad: '94',
-            cantidad: new Prisma.Decimal('1.000'),
-            valorUnitario: new Prisma.Decimal('100.00'),
-            descuento: new Prisma.Decimal('0.00'),
-            porcentajeImpuesto: new Prisma.Decimal('19.00'),
-            subtotal: new Prisma.Decimal('100.00'),
-            impuestos: new Prisma.Decimal('19.00'),
-            total: new Prisma.Decimal('119.00'),
-          },
-          select: { id: true },
-        });
+        createPersistedPreparationLine(descripcion);
       const replayLine = await createLine('Concurrent snapshot retry line');
       const replayInput: ApplyFiscalTaxTreatmentDto = {
         decisionId: decision.id,
@@ -1952,10 +2115,10 @@ describeWithIsolatedRuntime(
       };
       const replayResults = await Promise.all([
         inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
-          fiscalTreatments.apply(reviewerA, replayLine.id, replayInput),
+          fiscalTreatments.apply(reviewerA, replayLine.lineId, replayInput),
         ),
         inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
-          fiscalTreatments.apply(reviewerA, replayLine.id, replayInput),
+          fiscalTreatments.apply(reviewerA, replayLine.lineId, replayInput),
         ),
       ]);
       expect(replayResults[0].id).toBe(replayResults[1].id);
@@ -1967,7 +2130,7 @@ describeWithIsolatedRuntime(
         await admin.fiscalTaxTreatmentSnapshot.count({
           where: {
             tenantId: tenantA,
-            electronicInvoiceLineId: replayLine.id,
+            electronicInvoiceLineId: replayLine.lineId,
           },
         }),
       ).toBe(1);
@@ -1981,95 +2144,42 @@ describeWithIsolatedRuntime(
         }),
       ).toBe(1);
 
-      const updateRaceLine = await createLine(
-        'Concurrent snapshot line update',
-      );
-      let signalLineLocked!: () => void;
-      let releaseLineUpdate!: () => void;
-      const lineLocked = new Promise<void>((resolve) => {
-        signalLineLocked = resolve;
-      });
-      const releaseUpdate = new Promise<void>((resolve) => {
-        releaseLineUpdate = resolve;
-      });
-      const updateTransaction = admin.$transaction(async (tx) => {
-        await tx.$queryRaw`
-        SELECT "id" FROM public."lineas_facturas_electronicas"
-         WHERE "id" = ${updateRaceLine.id}
-         FOR UPDATE
-      `;
-        signalLineLocked();
-        await releaseUpdate;
-        return tx.lineaFacturaElectronica.update({
-          where: { id: updateRaceLine.id },
-          data: {
-            cantidad: new Prisma.Decimal('2.000'),
-            subtotal: new Prisma.Decimal('200.00'),
-            impuestos: new Prisma.Decimal('38.00'),
-            total: new Prisma.Decimal('238.00'),
-          },
-        });
-      });
-      await lineLocked;
-      let applySettled = false;
-      const snapshotPromise = inTenant(
-        tenantA,
-        reviewerA,
-        UserRole.OPERADOR,
-        () => fiscalTreatments.apply(reviewerA, updateRaceLine.id, replayInput),
-      ).finally(() => {
-        applySettled = true;
-      });
-      let waitingOnLineLock = false;
-      try {
-        for (let attempt = 0; attempt < 100 && !applySettled; attempt += 1) {
-          const [activity] = await admin.$queryRaw<{ waiting: boolean }[]>`
-          SELECT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_stat_activity
-             WHERE pid <> pg_backend_pid()
-               AND datname = current_database()
-               AND wait_event_type = 'Lock'
-               AND query ILIKE '%FOR UPDATE OF line, invoice%'
-          ) AS waiting
-        `;
-          if (activity?.waiting) {
-            waitingOnLineLock = true;
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-      } finally {
-        releaseLineUpdate();
-      }
+      const updateRaceLine = await createLine('Immutable snapshot line');
       const [lineUpdateResult, snapshotResult] = await Promise.allSettled([
-        updateTransaction,
-        snapshotPromise,
+        admin.lineaFacturaElectronica.update({
+          where: { id: updateRaceLine.lineId },
+          data: { subtotal: new Prisma.Decimal('200.00') },
+        }),
+        inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+          fiscalTreatments.apply(reviewerA, updateRaceLine.lineId, replayInput),
+        ),
       ]);
-      expect(waitingOnLineLock).toBe(true);
-      expect(lineUpdateResult.status).toBe('fulfilled');
-      expect(snapshotResult.status).toBe('fulfilled');
-      if (
-        lineUpdateResult.status === 'fulfilled' &&
-        snapshotResult.status === 'fulfilled'
-      ) {
-        const storedLine =
-          await admin.lineaFacturaElectronica.findUniqueOrThrow({
-            where: { id: updateRaceLine.id },
-            select: { cantidad: true, subtotal: true, impuestos: true },
-          });
-        const storedSnapshot =
-          await admin.fiscalTaxTreatmentSnapshot.findUniqueOrThrow({
-            where: { id: snapshotResult.value.id },
-            select: { subtotalSnapshot: true, taxAmountSnapshot: true },
-          });
-        expect(storedLine.cantidad.toFixed(3)).toBe('2.000');
-        expect(storedSnapshot.subtotalSnapshot.toFixed(2)).toBe(
-          storedLine.subtotal.toFixed(2),
-        );
-        expect(storedSnapshot.taxAmountSnapshot.toFixed(2)).toBe(
-          storedLine.impuestos.toFixed(2),
+      expect(lineUpdateResult.status).toBe('rejected');
+      if (lineUpdateResult.status === 'rejected') {
+        expect(lineUpdateResult.reason).toThrow(
+          'Persisted preparation draft lines are immutable',
         );
       }
+      expect(snapshotResult.status).toBe('fulfilled');
+      if (snapshotResult.status !== 'fulfilled') {
+        throw new Error('The immutable draft line should accept the snapshot.');
+      }
+      const storedLine = await admin.lineaFacturaElectronica.findUniqueOrThrow({
+        where: { id: updateRaceLine.lineId },
+        select: { cantidad: true, subtotal: true, impuestos: true },
+      });
+      const storedSnapshot =
+        await admin.fiscalTaxTreatmentSnapshot.findUniqueOrThrow({
+          where: { id: snapshotResult.value.id },
+          select: { subtotalSnapshot: true, taxAmountSnapshot: true },
+        });
+      expect(storedLine.cantidad.toFixed(3)).toBe('1.000');
+      expect(storedSnapshot.subtotalSnapshot.toFixed(2)).toBe(
+        storedLine.subtotal.toFixed(2),
+      );
+      expect(storedSnapshot.taxAmountSnapshot.toFixed(2)).toBe(
+        storedLine.impuestos.toFixed(2),
+      );
       await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
         delegations.revokeDelegation(adminA, concurrencyGrant.id, {
           idempotencyKey: randomUUID(),

@@ -1,4 +1,12 @@
-import { Body, Controller, Param, Post, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { Authenticated } from '../auth/authorization/authorization-policy';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { CurrentUserPayload } from '../auth/decorators/current-user.decorator';
@@ -10,11 +18,24 @@ import { FiscalTaxTreatmentService } from './fiscal-tax-treatment.service';
 
 @Authenticated()
 @UseGuards(JwtAuthGuard, ActiveTenantGuard, RolesGuard)
-@Controller('electronic-invoicing/lines')
+@Controller('electronic-invoicing')
 export class FiscalTaxTreatmentController {
   constructor(private readonly treatments: FiscalTaxTreatmentService) {}
 
-  @Post(':lineId/tax-treatment-snapshot')
+  @Get('invoices/:invoiceId/preparation-draft/tax-treatment-status')
+  readDraftLineStatus(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('invoiceId') invoiceId: string,
+    @Query('environment') environment: string | undefined,
+  ) {
+    return this.treatments.readDraftLineStatus(
+      user.userId,
+      invoiceId,
+      environment,
+    );
+  }
+
+  @Post('lines/:lineId/tax-treatment-snapshot')
   apply(
     @CurrentUser() user: CurrentUserPayload,
     @Param('lineId') lineId: string,
