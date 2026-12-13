@@ -548,6 +548,7 @@ describeWithIsolatedRuntime(
           can_select_any_snapshot_column: boolean;
           can_select_snapshot_id: boolean;
           can_select_snapshot_hash: boolean;
+          can_select_snapshot_projection: boolean;
           can_insert_snapshots: boolean;
           can_update_snapshots: boolean;
           can_delete_snapshots: boolean;
@@ -576,6 +577,11 @@ describeWithIsolatedRuntime(
              has_any_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS can_select_any_snapshot_column,
              has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'id', 'SELECT') AS can_select_snapshot_id,
              has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'snapshotHash', 'SELECT') AS can_select_snapshot_hash,
+             (has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'decisionId', 'SELECT')
+              OR has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'declarationId', 'SELECT')
+              OR has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'declarationVersion', 'SELECT')
+              OR has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'declarationHash', 'SELECT')
+              OR has_column_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'applicableOn', 'SELECT')) AS can_select_snapshot_projection,
              has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'INSERT') AS can_insert_snapshots,
              has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'UPDATE') AS can_update_snapshots,
              has_table_privilege(current_user, 'public.fiscal_tax_treatment_snapshots', 'DELETE') AS can_delete_snapshots,
@@ -609,6 +615,7 @@ describeWithIsolatedRuntime(
           can_select_any_snapshot_column: false,
           can_select_snapshot_id: false,
           can_select_snapshot_hash: false,
+          can_select_snapshot_projection: false,
           can_insert_snapshots: true,
           can_update_snapshots: false,
           can_delete_snapshots: false,
@@ -677,6 +684,7 @@ describeWithIsolatedRuntime(
           canReadSnapshots: boolean;
           canReadSnapshotId: boolean;
           canReadSnapshotHash: boolean;
+          canReadSnapshotProjection: boolean;
           canReadSnapshotTenantLine: boolean;
           cannotReadSnapshotPayload: boolean;
           canInsertSnapshots: boolean;
@@ -700,6 +708,11 @@ describeWithIsolatedRuntime(
              has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'SELECT') AS "canReadSnapshots",
              has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'id', 'SELECT') AS "canReadSnapshotId",
              has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'snapshotHash', 'SELECT') AS "canReadSnapshotHash",
+             (has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'decisionId', 'SELECT')
+              AND has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'declarationId', 'SELECT')
+              AND has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'declarationVersion', 'SELECT')
+              AND has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'declarationHash', 'SELECT')
+              AND has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'applicableOn', 'SELECT')) AS "canReadSnapshotProjection",
              (has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'tenantId', 'SELECT')
               AND has_column_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'electronicInvoiceLineId', 'SELECT')) AS "canReadSnapshotTenantLine",
              NOT EXISTS (
@@ -707,7 +720,11 @@ describeWithIsolatedRuntime(
                 WHERE attribute.attrelid = 'public.fiscal_tax_treatment_snapshots'::regclass
                   AND attribute.attnum > 0
                   AND NOT attribute.attisdropped
-                  AND attribute.attname NOT IN ('id', 'snapshotHash', 'tenantId', 'electronicInvoiceLineId')
+                  AND attribute.attname NOT IN (
+                    'id', 'snapshotHash', 'tenantId', 'electronicInvoiceLineId',
+                    'decisionId', 'declarationId', 'declarationVersion',
+                    'declarationHash', 'applicableOn'
+                  )
                   AND has_column_privilege(role.rolname, attribute.attrelid, attribute.attnum, 'SELECT')
              ) AS "cannotReadSnapshotPayload",
              has_table_privilege(role.rolname, 'public.fiscal_tax_treatment_snapshots', 'INSERT') AS "canInsertSnapshots",
@@ -734,6 +751,7 @@ describeWithIsolatedRuntime(
           canReadSnapshots: false,
           canReadSnapshotId: true,
           canReadSnapshotHash: true,
+          canReadSnapshotProjection: true,
           canReadSnapshotTenantLine: true,
           cannotReadSnapshotPayload: true,
           canInsertSnapshots: false,
@@ -1908,7 +1926,7 @@ describeWithIsolatedRuntime(
           where: { id: preparationLine.lineId },
           data: { descripcion: 'Attempt to alter snapshotted line' },
         }),
-      ).rejects.toThrow('A line with a fiscal treatment snapshot is immutable');
+      ).rejects.toThrow('Persisted preparation draft lines are immutable');
 
       const revoked = await inTenant(
         tenantA,
@@ -2156,7 +2174,7 @@ describeWithIsolatedRuntime(
       ]);
       expect(lineUpdateResult.status).toBe('rejected');
       if (lineUpdateResult.status === 'rejected') {
-        expect(lineUpdateResult.reason).toThrow(
+        expect(String(lineUpdateResult.reason)).toContain(
           'Persisted preparation draft lines are immutable',
         );
       }
