@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
 import {
   InvoiceStatus,
   Prisma,
@@ -27,6 +28,8 @@ import {
 } from '../electronic-invoicing/domain/electronic-invoice-preparation-draft';
 import { FiscalTaxTreatmentService } from '../electronic-invoicing/fiscal-tax-treatment.service';
 import { ApplyFiscalTaxTreatmentDto } from '../electronic-invoicing/dto/apply-fiscal-tax-treatment.dto';
+import { ElectronicInvoicePreflightService } from '../electronic-invoicing/electronic-invoice-preflight.service';
+import { ElectronicInvoicePreparationService } from '../electronic-invoicing/electronic-invoice-preparation.service';
 
 const suffix = randomUUID().replaceAll('-', '');
 const tenantA = `tax-proposal-a-${suffix}`;
@@ -90,6 +93,11 @@ const delegations = new TaxAuthorityDelegationService(
 const fiscalTreatments = new FiscalTaxTreatmentService(
   tenantPrisma,
   capabilities,
+  audit,
+);
+const preparationService = new ElectronicInvoicePreparationService(
+  tenantPrisma,
+  new ElectronicInvoicePreflightService(tenantPrisma),
   audit,
 );
 let rootGrantA: string;
@@ -336,6 +344,62 @@ async function createPersistedPreparationLine(description: string) {
     lineId: line.id,
     billingInvoiceId,
   };
+}
+
+async function createReplacementConcurrencyInvoice() {
+  const fixtureId = randomUUID().replaceAll('-', '');
+  const billingInvoiceId = `draft-replace-race-${fixtureId}`;
+  const existingProfile = await admin.perfilEmisorElectronico.findUnique({
+    where: {
+      tenantId_ambiente: { tenantId: tenantA, ambiente: 'HABILITACION' },
+    },
+    select: { id: true },
+  });
+  if (existingProfile) {
+    throw new Error(
+      'The replacement race fixture requires an isolated issuer profile.',
+    );
+  }
+  await admin.invoice.create({
+    data: {
+      id: billingInvoiceId,
+      tenantId: tenantA,
+      customerId: customerA,
+      numero: `DR-${fixtureId.slice(0, 20)}`,
+      subtotal: new Prisma.Decimal('100.00'),
+      impuestos: new Prisma.Decimal('19.00'),
+      total: new Prisma.Decimal('119.00'),
+      status: InvoiceStatus.ISSUED,
+      fechaEmision: new Date('2026-12-05T12:00:00.000Z'),
+      customerRazonSocialSnapshot: 'Cliente sintético de concurrencia',
+      customerNitSnapshot: `7${suffix.slice(0, 9)}`,
+      terceroRazonSocialSnapshot: 'Adquirente sintético de concurrencia',
+      terceroTipoDocumentoSnapshot: 'NIT',
+      terceroTipoPersonaSnapshot: 'JURIDICA',
+      terceroNumeroDocumentoSnapshot: `8${suffix.slice(0, 9)}`,
+    },
+  });
+  await admin.invoiceItem.create({
+    data: {
+      invoiceId: billingInvoiceId,
+      productServiceId: productA,
+      descripcion: 'Línea sintética para reemplazos concurrentes',
+      cantidad: new Prisma.Decimal('1.000'),
+      valorUnitario: new Prisma.Decimal('100.00'),
+      subtotal: new Prisma.Decimal('100.00'),
+      porcentajeImpuesto: new Prisma.Decimal('19.00'),
+      valorImpuesto: new Prisma.Decimal('19.00'),
+    },
+  });
+  const issuerProfile = await admin.perfilEmisorElectronico.create({
+    data: {
+      tenantId: tenantA,
+      ambiente: 'HABILITACION',
+      zonaHorariaFiscal: 'America/Bogota',
+    },
+    select: { id: true },
+  });
+  return { billingInvoiceId, issuerProfileId: issuerProfile.id };
 }
 
 function deferred() {
@@ -2507,6 +2571,163 @@ describeWithIsolatedRuntime(
         }),
       );
     });
+
+    it('serializes two PostgreSQL/RLS replacements against the same current revision', async () => {
+      const fixture = await createReplacementConcurrencyInvoice();
+      const { billingInvoiceId } = fixture;
+      try {
+        const original = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+          preparationService.persistDraft(billingInvoiceId, 'HABILITACION'),
+        );
+        expect(original.persistence).toBe('CREATED');
+
+        const replacements = await Promise.allSettled([
+          inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+            preparationService.replaceDraft(billingInvoiceId, 'HABILITACION', {
+              expectedCurrentDraftId: original.id,
+              idempotencyKey: randomUUID(),
+              reason: 'Synthetic concurrent replacement A',
+            }),
+          ),
+          inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+            preparationService.replaceDraft(billingInvoiceId, 'HABILITACION', {
+              expectedCurrentDraftId: original.id,
+              idempotencyKey: randomUUID(),
+              reason: 'Synthetic concurrent replacement B',
+            }),
+          ),
+        ]);
+        const winners = replacements.filter(
+          (
+            result,
+          ): result is PromiseFulfilledResult<
+            Awaited<ReturnType<typeof preparationService.replaceDraft>>
+          > => result.status === 'fulfilled',
+        );
+        const rejected = replacements.filter(
+          (result): result is PromiseRejectedResult =>
+            result.status === 'rejected',
+        );
+        expect(winners).toHaveLength(1);
+        expect(rejected).toHaveLength(1);
+        const winner = winners[0];
+        const loser = rejected[0];
+        if (!winner || !loser || !(loser.reason instanceof ConflictException)) {
+          throw new Error(
+            'Concurrent replacement must have one winner and one conflict.',
+          );
+        }
+        expect(loser.reason.getStatus()).toBe(409);
+
+        const current =
+          await admin.electronicInvoicePreparationCurrent.findUniqueOrThrow({
+            where: {
+              tenantId_billingInvoiceId_environment: {
+                tenantId: tenantA,
+                billingInvoiceId,
+                environment: 'HABILITACION',
+              },
+            },
+            select: { currentDraftId: true, revision: true, version: true },
+          });
+        const history =
+          await admin.electronicInvoicePreparationRevision.findMany({
+            where: {
+              tenantId: tenantA,
+              billingInvoiceId,
+              environment: 'HABILITACION',
+            },
+            orderBy: { revision: 'asc' },
+            select: {
+              revision: true,
+              draftId: true,
+              previousDraftId: true,
+              action: true,
+              actorId: true,
+              reason: true,
+              auditEventId: true,
+            },
+          });
+        expect(current).toMatchObject({
+          currentDraftId: winner.value.id,
+          revision: 2,
+          version: 2,
+        });
+        expect(history).toHaveLength(2);
+        const createdRevision = history[0];
+        const replacedRevision = history[1];
+        if (!createdRevision || !replacedRevision) {
+          throw new Error(
+            'The replacement lifecycle must retain two revisions.',
+          );
+        }
+        expect(createdRevision).toMatchObject({
+          revision: 1,
+          draftId: original.id,
+          previousDraftId: null,
+          action: 'CREATED',
+        });
+        expect(replacedRevision).toMatchObject({
+          revision: 2,
+          draftId: winner.value.id,
+          previousDraftId: original.id,
+          action: 'REPLACED',
+          actorId: adminA,
+        });
+        expect(replacedRevision.reason).toMatch(
+          /^Synthetic concurrent replacement [AB]$/,
+        );
+        expect(typeof replacedRevision.auditEventId).toBe('string');
+        expect(
+          await admin.auditLog.count({
+            where: {
+              tenantId: tenantA,
+              entityId: winner.value.id,
+              action: 'ELECTRONIC_INVOICE_PREPARATION_DRAFT_REPLACED',
+            },
+          }),
+        ).toBe(1);
+
+        const drafts = await admin.facturaElectronica.findMany({
+          where: {
+            tenantId: tenantA,
+            billingInvoiceId,
+            ambientePreparacion: 'HABILITACION',
+            versionBorradorPreparacion:
+              'electronic-invoice-preparation-draft/v3',
+          },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            estado: true,
+            prefijo: true,
+            numero: true,
+            rangoNumeracionId: true,
+            cufe: true,
+            transmisiones: { select: { id: true } },
+          },
+        });
+        expect(drafts).toHaveLength(2);
+        expect(drafts.map(({ id }) => id).sort()).toEqual(
+          [original.id, winner.value.id].sort(),
+        );
+        expect(
+          drafts.every(
+            (draft) =>
+              draft.estado === 'BORRADOR' &&
+              draft.prefijo === null &&
+              draft.numero === null &&
+              draft.rangoNumeracionId === null &&
+              draft.cufe === null &&
+              draft.transmisiones.length === 0,
+          ),
+        ).toBe(true);
+      } finally {
+        await admin.perfilEmisorElectronico.deleteMany({
+          where: { id: fixture.issuerProfileId, tenantId: tenantA },
+        });
+      }
+    }, 15000);
 
     it('rejects treatment when draft replacement wins between identity read and locks', async () => {
       raceReviewerGrants.push(

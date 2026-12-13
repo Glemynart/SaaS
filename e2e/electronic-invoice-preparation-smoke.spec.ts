@@ -538,6 +538,17 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
     // the final comparison isolates preparation from Billing/Ledger changes.
     const before = await readBillingAndFiscalState(page, invoiceA.id);
     expect(before.invoice.terceroTipoPersonaSnapshot).toBe('JURIDICA');
+    const ledgerBefore = await accountingFixtureA.inspectInvoiceCancellation(invoiceA.id);
+    expect(ledgerBefore.invoiceStatus).toBe('ISSUED');
+    expect(ledgerBefore.voucher).not.toBeNull();
+    if (!ledgerBefore.voucher) {
+      throw new Error('La factura sintética debe tener un comprobante Ledger persistido.');
+    }
+    expect(ledgerBefore.voucher.status).toBe('CONTABILIZADO');
+    expect(Number(ledgerBefore.voucher.totalDebito)).toBeGreaterThan(0);
+    expect(Number(ledgerBefore.voucher.totalDebito)).toBe(
+      Number(ledgerBefore.voucher.totalCredito),
+    );
     // Observe only operations after the setup profile write. The assertion below
     // still requires exactly the expected payment-declaration and draft writes.
     const fiscalMutations: string[] = [];
@@ -783,6 +794,8 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
 
     const after = await readBillingAndFiscalState(page, invoiceA.id);
     expect(after).toEqual(before);
+    const ledgerAfter = await accountingFixtureA.inspectInvoiceCancellation(invoiceA.id);
+    expect(ledgerAfter).toEqual(ledgerBefore);
     expect(fiscalMutations).toEqual([
       `POST /api/electronic-invoicing/invoices/${invoiceA.id}/payment-declaration`,
       `POST /api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft`,
