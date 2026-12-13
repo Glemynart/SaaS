@@ -408,7 +408,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
                 "gid": gid,
                 "mode": 0o640,
                 "size": len(b"posix-content"),
-                "content_sha256": hashlib.sha256(b"posix-content").hexdigest(),
+                "sha256": hashlib.sha256(b"posix-content").hexdigest(),
             }
             restore.verify_row(root_fd, row)
             self.assertEqual(restore.scan_tree(root), {"", "nested", "nested/file.bin"})
