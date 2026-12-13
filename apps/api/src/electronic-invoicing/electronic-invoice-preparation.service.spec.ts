@@ -654,6 +654,67 @@ describe('ElectronicInvoicePreparationService', () => {
     expect(f.audit.log).not.toHaveBeenCalled();
   });
 
+  it('maps PostgreSQL 40001 from a raw replacement lock to HTTP 409', async () => {
+    const f = makeFixture();
+    f.prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 'invoice-a' }])
+      .mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError(
+          'Synthetic raw query serialization failure',
+          {
+            code: 'P2010',
+            clientVersion: '6.19.3',
+            meta: {
+              code: '40001',
+              message: 'Synthetic serialization failure',
+            },
+          },
+        ),
+      );
+
+    await expect(
+      f.service.replaceDraft('invoice-a', 'HABILITACION', {
+        expectedCurrentDraftId: 'draft-current',
+        reason: 'Concurrent update requires a fresh review',
+        idempotencyKey: 'ef48a4f0-47de-4f25-a33a-77b6d8e52a44',
+      }),
+    ).rejects.toThrow(
+      'La revisión cambió de forma concurrente; vuelva a consultar antes de intentar otra sustitución.',
+    );
+
+    expect(f.getTransactionOptions()).toEqual({
+      isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+    });
+    expect(f.prisma.facturaElectronica.findFirst).not.toHaveBeenCalled();
+    expect(f.prisma.facturaElectronica.create).not.toHaveBeenCalled();
+    expect(f.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('does not map unrelated P2010 SQLSTATEs to HTTP 409', async () => {
+    const f = makeFixture();
+    const rawQueryError = new Prisma.PrismaClientKnownRequestError(
+      'Synthetic raw query permission failure',
+      {
+        code: 'P2010',
+        clientVersion: '6.19.3',
+        meta: { code: '42501', message: 'Synthetic permission failure' },
+      },
+    );
+    f.prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 'invoice-a' }])
+      .mockRejectedValueOnce(rawQueryError);
+
+    await expect(
+      f.service.replaceDraft('invoice-a', 'HABILITACION', {
+        expectedCurrentDraftId: 'draft-current',
+        reason: 'Concurrent update requires a fresh review',
+        idempotencyKey: 'ef48a4f0-47de-4f25-a33a-77b6d8e52a44',
+      }),
+    ).rejects.toBe(rawQueryError);
+    expect(f.prisma.facturaElectronica.create).not.toHaveBeenCalled();
+    expect(f.audit.log).not.toHaveBeenCalled();
+  });
+
   it('rejects a stale expected draft before creating or auditing a replacement', async () => {
     const f = makeFixture();
     f.prisma.$queryRaw

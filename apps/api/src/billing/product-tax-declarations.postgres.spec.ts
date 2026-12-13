@@ -2614,44 +2614,12 @@ describeWithIsolatedRuntime(
         const loser = rejected[0];
         if (!winner || !loser) {
           throw new Error(
-            `Concurrent replacement expected one winner and one rejection; observed ${winners.length} winners and ${rejected.length} rejections.`,
+            'Concurrent replacement must have one winner and one conflict.',
           );
         }
         if (!(loser.reason instanceof ConflictException)) {
-          const errorCode =
-            loser.reason instanceof Error &&
-            'code' in loser.reason &&
-            typeof loser.reason.code === 'string'
-              ? loser.reason.code
-              : 'none';
-          const rawMeta =
-            loser.reason instanceof Prisma.PrismaClientKnownRequestError
-              ? loser.reason.meta
-              : undefined;
-          const sqlState =
-            typeof rawMeta?.code === 'string' ? rawMeta.code : 'none';
-          const rawMessage =
-            typeof rawMeta?.message === 'string'
-              ? rawMeta.message.toLowerCase()
-              : '';
-          const rawTable = [
-            'invoices',
-            'electronic_invoice_preparation_currents',
-            'electronic_invoice_preparation_revisions',
-            'facturas_electronicas',
-            'lineas_facturas_electronicas',
-          ].find((table) => rawMessage.includes(table));
-          const safeRawError =
-            loser.reason instanceof Prisma.PrismaClientKnownRequestError &&
-            loser.reason.code === 'P2010'
-              ? `${sqlState}/${rawTable ?? 'table-unclassified'}`
-              : 'none';
-          const errorName =
-            loser.reason instanceof Error
-              ? loser.reason.name
-              : typeof loser.reason;
           throw new Error(
-            `Concurrent replacement rejection was not HTTP 409 (${errorName}; code=${errorCode}; raw=${safeRawError}).`,
+            'Concurrent replacement must reject the losing request with a conflict.',
           );
         }
         expect(loser.reason.getStatus()).toBe(409);

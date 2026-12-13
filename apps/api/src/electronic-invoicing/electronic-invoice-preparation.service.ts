@@ -1854,10 +1854,11 @@ function isUuid(value: string): boolean {
 }
 
 function isSerializationFailure(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    error.code === 'P2034'
-  );
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (error.code === 'P2034') return true;
+  // Raw SELECT ... FOR UPDATE conflicts surface as P2010 with PostgreSQL's
+  // SQLSTATE in meta.code, rather than Prisma's usual P2034 transaction code.
+  return error.code === 'P2010' && error.meta?.code === '40001';
 }
 
 function isUniqueConstraintError(
