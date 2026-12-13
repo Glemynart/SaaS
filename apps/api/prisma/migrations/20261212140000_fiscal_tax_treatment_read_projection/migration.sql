@@ -11,6 +11,11 @@ GRANT SELECT (
 ON TABLE public.fiscal_tax_treatment_snapshots
 TO saas_fiscal_snapshot_function_owner;
 
+SET ROLE saas_audit_log_function_owner;
+GRANT USAGE ON SCHEMA audit_private TO saas_fiscal_snapshot_function_owner;
+GRANT CREATE ON SCHEMA audit_private TO saas_fiscal_snapshot_function_owner;
+RESET ROLE;
+
 SET ROLE saas_fiscal_snapshot_function_owner;
 CREATE FUNCTION audit_private.read_fiscal_tax_treatment_status(
   p_tenant_id TEXT,
@@ -64,6 +69,10 @@ BEGIN
   END LOOP;
 END;
 $$;
+RESET ROLE;
+
+SET ROLE saas_audit_log_function_owner;
+REVOKE CREATE ON SCHEMA audit_private FROM saas_fiscal_snapshot_function_owner;
 RESET ROLE;
 
 COMMIT;
