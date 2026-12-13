@@ -1,12 +1,13 @@
 # ADR-029 — Preparación fiscal explícita por línea de factura
 
 - **Estado:** Implementación parcial. La persistencia inicial del borrador
-  enlazado por ambiente está integrada en `main` mediante PR #442. Un candidato
-  local añade historial append-only y sustitución controlada de borradores
-  seguros; aún requiere CI, PostgreSQL/RLS y Browser E2E antes de integrarse.
+  enlazado por ambiente se integró en `main` mediante PR #442. El historial
+  append-only y la sustitución controlada de borradores seguros se integraron
+  mediante PR #446; CI/PostgreSQL-RLS, Browser E2E y Vercel Preview aprobaron
+  en la PR, y CI y Browser E2E también aprobaron después del merge.
   La semántica fiscal y la fecha de aplicabilidad siguen pendientes de decisión
   de Producto y Contabilidad.
-- **Fecha:** 2026-12-12.
+- **Fecha:** 2026-12-13.
 - **Goal:** GOAL-02, H2 — Facturación Electrónica.
 - **Depende de:** ADR-005 y ADR-028.
 
@@ -18,21 +19,21 @@ pero mantiene pendiente `TAX_CLASSIFICATION`. El dominio advierte que una tasa
 almacenada o un importe cero no constituyen una clasificación fiscal. Las
 líneas de Billing no congelan una decisión fiscal versionada.
 
-PR #442 integra en `main` la persistencia del borrador enlazado a la factura
+PR #442 integró en `main` la persistencia del borrador enlazado a la factura
 interna, separado por ambiente, con identidad única por tenant/factura/ambiente,
 snapshots comerciales inmutables y protección frente a numeración y transmisión.
 La creación/reutilización solo devuelve `INCOMPLETE` y `NOT_AUTHORIZED`; no
-resuelve `TAX_CLASSIFICATION`. El candidato de ciclo de vida sustituye la
-unicidad del documento por una revisión activa identificada mediante un
-puntero único por tenant/factura/ambiente y un historial append-only. La
-migración importa únicamente metadatos para borradores existentes y aborta si
-encuentra un borrador inseguro; no cambia los documentos ni sus snapshots. La
-sustitución exige actor ADMIN, motivo, identidad esperada, clave de idempotencia
-y CAS transaccional; solo permite documentos `BORRADOR` sin numeración,
-transiciones ni intentos/transmisiones. El nuevo borrador vuelve a construirse
-desde los snapshots inmutables de Billing. No copia tratamientos o referencias
-fiscales anteriores cuya evidencia y aplicabilidad no hayan sido verificadas.
-Este candidato no está integrado hasta aprobar sus controles.
+resuelve `TAX_CLASSIFICATION`. PR #446 integró revisiones históricas
+append-only y un puntero activo único por tenant/factura/ambiente. La migración
+importa únicamente metadatos para borradores existentes y aborta si encuentra
+un borrador inseguro; no cambia los documentos ni sus snapshots. La
+sustitución exige actor ADMIN, motivo, identidad esperada, clave de
+idempotencia y CAS transaccional; solo permite documentos `BORRADOR` sin
+numeración, transiciones ni intentos/transmisiones. El nuevo borrador vuelve a
+construirse desde los snapshots inmutables de Billing. No copia tratamientos o
+referencias fiscales anteriores cuya evidencia y aplicabilidad no hayan sido
+verificadas. La revisión concurrente se valida en PostgreSQL/RLS y la
+experiencia de sustitución se valida en Browser E2E.
 
 `FiscalTaxTreatmentSnapshot` y el endpoint de aplicación existentes vinculan
 una decisión aprobada a una línea electrónica, pero esa captura no determina
@@ -64,8 +65,10 @@ Fuentes primarias:
 
 Antes de conectar la declaración tributaria aprobada con cada línea del
 borrador deben definirse el significado del campo hoy denominado
-`TAX_CLASSIFICATION`, el origen y fecha de la decisión aplicable, y el ciclo
-de vida del borrador fiscal vinculado a una factura interna.
+`TAX_CLASSIFICATION`, el origen y fecha de la decisión aplicable y las reglas
+fiscales que hacen suficiente la evidencia. El ciclo técnico de revisión y
+sustitución del borrador está implementado; no incluye reapertura automática
+después de numeración, intento/transmisión, resultado ambiguo o estado final.
 
 ## Opciones
 
@@ -94,9 +97,10 @@ historial que requiere conciliación.
   mismo agregado; cambios de fuente o contexto generan conflicto y requieren
   conciliación. Los borradores etiquetados permanecen inmutables y en
   `BORRADOR`.
-- **Candidato no integrado:** sustitución acotada con historial inmutable,
-  puntero único, motivo, actor, idempotencia, control de concurrencia y
-  auditoría. No cubre reapertura de documentos que hayan alcanzado numeración,
+- **Implementación integrada en PR #446:** sustitución acotada con historial
+  inmutable, puntero único, motivo, actor, idempotencia, control de concurrencia
+  y auditoría. Solo aplica a borradores seguros no numerados ni transmitidos.
+  No cubre reapertura de documentos que hayan alcanzado numeración,
   intento/transmisión, resultado ambiguo, transición o estado terminal.
 - **Pendiente:** semántica de fecha aplicable, significado de
   `TAX_CLASSIFICATION` y criterios fiscales para que el tratamiento por línea
@@ -113,12 +117,12 @@ Persistir propuestas y resoluciones por línea en un agregado distinto, y crear
 
 ## Estado de decisión
 
-La arquitectura persistente inicial de la opción B se encuentra implementada
-por PR #442. El candidato de sustitución agrega revisiones históricas
-inmutables y exactamente un puntero activo por factura y ambiente, pero no está
-integrado ni verificado end-to-end. Estas constataciones de código no resuelven
-las decisiones de Producto y Contabilidad listadas abajo ni aprueban
-equivalencias o tratamientos fiscales. La aplicación de un tratamiento
+La arquitectura persistente inicial y el ciclo de revisiones de la opción B
+están implementados por PR #442 y PR #446. CI y PostgreSQL/RLS verificaron la
+concurrencia, y Browser E2E verificó la experiencia del ciclo de borrador.
+Estas capacidades técnicas no resuelven las decisiones de Producto y
+Contabilidad listadas abajo ni aprueban equivalencias o tratamientos fiscales.
+La aplicación de un tratamiento
 aprobado puede registrar únicamente la decisión, evidencia y fecha que un
 actor con capacidad tributaria vigente proporcione explícitamente; esa captura
 no equivale a una regla general de fecha fiscal, no hace la línea aplicable de
@@ -126,6 +130,10 @@ forma definitiva, no cambia el preflight `INCOMPLETE`/`NOT_BUILDABLE` y no
 autoriza numeración, serialización o transmisión.
 
 ## Invariantes propuestos
+
+La revisión/sustitución segura definida en los puntos 9 y 10 quedó implementada
+en PR #446. Los restantes puntos siguen describiendo límites de preparación y
+criterios fiscales; no equivalen a aprobación de semántica o vigencia.
 
 1. Una factura interna y sus líneas históricas no se alteran, no reciben
    backfill fiscal y no se contabilizan de nuevo.
@@ -170,11 +178,6 @@ Producto y Contabilidad deben confirmar:
 3. Quién puede seleccionar/aplicar una decisión ya aprobada desde la UI y qué
    evidencia es suficiente para casos gravados, exentos, excluidos, no sujetos
    o con varios tributos.
-4. El candidato admite sustituir únicamente un borrador seguro cuando la
-   fuente/contexto requiere una nueva captura. Sigue pendiente cualquier
-   reapertura o conciliación automatizada después de numeración, intento,
-   transmisión, resultado ambiguo o estado final; tales casos permanecen
-   bloqueados y requieren conciliación explícita.
 
 ## Criterios de aceptación propuestos
 
@@ -192,5 +195,8 @@ Producto y Contabilidad deben confirmar:
 - Los importes de Billing y Ledger permanecen idénticos antes y después.
 - No se generan numeración, XML o llamadas MATIAS/DIAN.
 
-La validación deberá combinar pruebas unitarias, PostgreSQL/RLS descartable y
-Browser E2E. Las pruebas locales aisladas no certifican el flujo integrado.
+La revisión/sustitución se validó en PR #446 con pruebas API, PostgreSQL 17/RLS
+descartable y Browser E2E (38/38). CI y Browser E2E aprobaron después del
+merge; Vercel Preview aprobó en la PR. La semántica fiscal, su fecha de
+aplicabilidad y la autorización de emisión siguen abiertas. Las pruebas
+locales aisladas no certifican esas capacidades pendientes.

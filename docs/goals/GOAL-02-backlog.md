@@ -4148,3 +4148,21 @@ Fuentes primarias consultadas: [Anexo Técnico DIAN FEV 1.9, CAZ09–CAZ13 y tab
 [GS1 sobre formatos GTIN](https://support.gs1.org/support/solutions/articles/43000734355-what-is-the-required-format-of-gtin-in-gs1-edi-standards-),
 [MATIAS campos de facturación](https://docs.matias-api.com/docs/billing-fields/) y
 [MATIAS tablas públicas DIAN](https://docs.matias-api.com/docs/endpoints/public-dian/).
+
+### H2 — Revisiones persistentes del borrador fiscal — 2026-12-13
+
+PR #446 quedó integrado en `main` como `04cab0f670c3841f4bba6dfd5b3d431204ba1f79`.
+El borrador conserva revisiones históricas append-only y exactamente un
+puntero activo por tenant, factura interna y ambiente. La sustitución exige
+motivo, autorización, idempotencia y control de concurrencia; se rechaza si el
+documento tiene numeración, transición, intento/transmisión o resultado
+ambiguo. No reabre documentos fiscales ni modifica Billing, Ledger,
+numeración, XML o transmisión.
+
+CI posterior al merge pasó (220 suites; 2.731 pruebas aprobadas, 22 omitidas),
+incluido `product-tax-declarations.postgres.spec.ts` contra PostgreSQL 17/RLS;
+Browser E2E posterior al merge pasó. Para el candidato, Browser E2E fue 38/38,
+Vercel Preview pasó y una revisión independiente aprobó la corrección del
+SQLSTATE PostgreSQL `40001` a conflicto HTTP 409. La semántica fiscal de
+`TAX_CLASSIFICATION`, la fecha de aplicabilidad y la autorización de emisión
+siguen pendientes; MATIAS permanece NO-GO y no se transmite a DIAN.
