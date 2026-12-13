@@ -59,6 +59,14 @@ def tar_header(name, size, *, mode=0o640, uid=1000, gid=1000, kind=b"0", linknam
     return bytes(header)
 
 
+def with_recomputed_tar_checksum(header):
+    updated = bytearray(header)
+    updated[148:156] = b" " * 8
+    checksum = sum(updated)
+    updated[148:156] = f"{checksum:06o}\0 ".encode("ascii")
+    return bytes(updated)
+
+
 def pax_record(key, value):
     body = f"{key}={value}\n".encode("utf-8")
     length = len(body) + 2
@@ -139,6 +147,48 @@ def tar_from_entries(entries):
 
 
 class RestoreStreamHardeningTests(unittest.TestCase):
+    def test_raw_tar_guard_rejects_extensions_before_consuming_body(self):
+        huge_size = restore.TAR_MAX_OCTAL_SIZE
+        for typeflag in restore.TAR_EXTENSION_TYPES:
+            with self.subTest(typeflag=typeflag):
+                header = tar_header("PaxHeaders/extension", huge_size, kind=typeflag)
+                stream = io.BytesIO(header + b"x" * 1024)
+                guard = restore.TarHeaderGuard(restore.HashingReader(stream), "volumes")
+                with self.assertRaises(restore.RestoreError):
+                    guard.read(restore.TAR_BLOCK_BYTES)
+                self.assertEqual(stream.tell(), restore.TAR_BLOCK_BYTES)
+
+    def test_raw_tar_guard_rejects_base256_size_without_body_read(self):
+        header = bytearray(tar_header(SAFE_MEMBER, 0))
+        header[124:136] = b"\x80" + bytes(11)
+        stream = io.BytesIO(with_recomputed_tar_checksum(header) + b"x" * 1024)
+        guard = restore.TarHeaderGuard(restore.HashingReader(stream), "volumes")
+        with self.assertRaisesRegex(restore.RestoreError, "base-256"):
+            guard.read(restore.TAR_BLOCK_BYTES)
+        self.assertEqual(stream.tell(), restore.TAR_BLOCK_BYTES)
+
+    def test_raw_tar_guard_rejects_unsupported_type_before_body_read(self):
+        for typeflag in (b"3", b"4", b"6", b"S", b"Z"):
+            with self.subTest(typeflag=typeflag):
+                stream = io.BytesIO(tar_header(SAFE_MEMBER, 4096, kind=typeflag) + b"x" * 1024)
+                guard = restore.TarHeaderGuard(restore.HashingReader(stream), "volumes")
+                with self.assertRaises(restore.RestoreError):
+                    guard.read(restore.TAR_BLOCK_BYTES)
+                self.assertEqual(stream.tell(), restore.TAR_BLOCK_BYTES)
+
+    def test_raw_tar_guard_does_not_echo_parser_error_details(self):
+        stream = io.BytesIO(tar_header(SAFE_MEMBER, 0))
+        guard = restore.TarHeaderGuard(restore.HashingReader(stream), "volumes")
+        with mock.patch.object(
+            restore.tarfile.TarInfo,
+            "frombuf",
+            side_effect=ValueError("synthetic parser detail"),
+        ):
+            with self.assertRaisesRegex(restore.RestoreError, "TAR header is malformed") as raised:
+                guard.read(restore.TAR_BLOCK_BYTES)
+        self.assertNotIn("synthetic parser detail", str(raised.exception))
+        self.assertEqual(stream.tell(), restore.TAR_BLOCK_BYTES)
+
     def run_synthetic_success(
         self, kind, archive_bytes, volume_specs=None, expected_stream_sha256=None, header_newline=b"\n",
         volume_set_responses=None, volume_byte_limit=1 << 30,
