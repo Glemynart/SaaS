@@ -388,17 +388,6 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
     expect(tenantBIssuerLocation.ubicacionFiscal).toBeNull();
     const invoiceB = await createAndIssueInvoice(pageB, suffixB);
 
-    const fiscalMutations: string[] = [];
-    page.on('request', (request) => {
-      const pathname = new URL(request.url()).pathname;
-      if (
-        pathname.startsWith('/api/electronic-invoicing/') &&
-        ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
-      ) {
-        fiscalMutations.push(`${request.method()} ${pathname}`);
-      }
-    });
-
     await page.goto(`/facturacion/facturas/${invoiceA.id}`);
     await expect(page.getByRole('link', { name: 'Preparación fiscal' })).toBeVisible();
     await page.getByRole('link', { name: 'Preparación fiscal' }).click();
@@ -549,6 +538,18 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
     // the final comparison isolates preparation from Billing/Ledger changes.
     const before = await readBillingAndFiscalState(page, invoiceA.id);
     expect(before.invoice.terceroTipoPersonaSnapshot).toBe('JURIDICA');
+    // Observe only operations after the setup profile write. The assertion below
+    // still requires exactly the expected payment-declaration and draft writes.
+    const fiscalMutations: string[] = [];
+    page.on('request', (request) => {
+      const pathname = new URL(request.url()).pathname;
+      if (
+        pathname.startsWith('/api/electronic-invoicing/') &&
+        ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+      ) {
+        fiscalMutations.push(`${request.method()} ${pathname}`);
+      }
+    });
     await page.goto(`/facturacion/electronica/preparacion/${encodeURIComponent(invoiceA.id)}`);
     await expect(page.getByRole('heading', { name: 'Preparación fiscal' })).toBeVisible();
     const refreshedPreparationResponsePromise = page.waitForResponse(
