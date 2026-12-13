@@ -206,12 +206,18 @@ export class ElectronicInvoicePreparationService {
             'CREATED',
           );
         },
-        // The Billing row lock serializes persist/replacement. READ COMMITTED
-        // ensures a request that waited for that lock sees the pointer committed
-        // by the winner instead of reusing a superseded repeatable-read snapshot.
-        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+        // Keep the nested buildDraft reads on one database snapshot. Billing →
+        // pointer locks serialize writers; if a replacement changed the pointer
+        // after this transaction's snapshot, PostgreSQL aborts with a
+        // serialization failure instead of returning an obsolete draft ID.
+        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
       );
     } catch (error) {
+      if (isSerializationFailure(error)) {
+        throw new ConflictException(
+          'La preparación fiscal cambió durante la solicitud; vuelva a consultar antes de reintentar.',
+        );
+      }
       if (!isUniqueConstraintError(error)) throw error;
       return this.recoverUniqueDraftRace(invoiceId, environment);
     }
@@ -1445,54 +1451,65 @@ export class ElectronicInvoicePreparationService {
     invoiceId: string,
     environment: PreparationEnvironment,
   ): Promise<PersistedElectronicInvoicePreparationDraftV1> {
-    return this.tenantPrisma.execute(
-      async (prisma, context) => {
-        if (context.rol !== UserRole.ADMIN) {
-          throw new ForbiddenException(
-            'Se requiere rol ADMIN para guardar el borrador fiscal.',
+    try {
+      return await this.tenantPrisma.execute(
+        async (prisma, context) => {
+          if (context.rol !== UserRole.ADMIN) {
+            throw new ForbiddenException(
+              'Se requiere rol ADMIN para guardar el borrador fiscal.',
+            );
+          }
+          const [lockedInvoice] = await prisma.$queryRaw<{ id: string }[]>`
+            SELECT "id" FROM "invoices"
+             WHERE "id" = ${invoiceId} AND "tenantId" = ${context.tenantId}
+             FOR UPDATE
+          `;
+          if (!lockedInvoice) {
+            throw new NotFoundException('Factura origen no encontrada.');
+          }
+          const draft = await this.buildDraft(invoiceId, environment);
+          const [current] = await prisma.$queryRaw<
+            { currentDraftId: string }[]
+          >`
+            SELECT "currentDraftId"
+              FROM "electronic_invoice_preparation_currents"
+             WHERE "tenantId" = ${context.tenantId}
+               AND "billingInvoiceId" = ${invoiceId}
+               AND "environment" = ${environment}::"AmbienteEmisorElectronico"
+             FOR UPDATE
+          `;
+          const existing = current
+            ? await prisma.facturaElectronica.findFirst({
+                where: {
+                  id: current.currentDraftId,
+                  tenantId: context.tenantId,
+                  billingInvoiceId: invoiceId,
+                },
+                select: persistedDraftSelect,
+              })
+            : null;
+          if (!existing) {
+            throw new ConflictException(
+              'La solicitud concurrente no dejó un borrador recuperable; vuelva a consultar antes de repetirla.',
+            );
+          }
+          return this.reusePersistedDraft(
+            existing,
+            draft,
+            invoiceId,
+            environment,
           );
-        }
-        const [lockedInvoice] = await prisma.$queryRaw<{ id: string }[]>`
-          SELECT "id" FROM "invoices"
-           WHERE "id" = ${invoiceId} AND "tenantId" = ${context.tenantId}
-           FOR UPDATE
-        `;
-        if (!lockedInvoice) {
-          throw new NotFoundException('Factura origen no encontrada.');
-        }
-        const draft = await this.buildDraft(invoiceId, environment);
-        const [current] = await prisma.$queryRaw<{ currentDraftId: string }[]>`
-          SELECT "currentDraftId"
-            FROM "electronic_invoice_preparation_currents"
-           WHERE "tenantId" = ${context.tenantId}
-             AND "billingInvoiceId" = ${invoiceId}
-             AND "environment" = ${environment}::"AmbienteEmisorElectronico"
-           FOR UPDATE
-        `;
-        const existing = current
-          ? await prisma.facturaElectronica.findFirst({
-              where: {
-                id: current.currentDraftId,
-                tenantId: context.tenantId,
-                billingInvoiceId: invoiceId,
-              },
-              select: persistedDraftSelect,
-            })
-          : null;
-        if (!existing) {
-          throw new ConflictException(
-            'La solicitud concurrente no dejó un borrador recuperable; vuelva a consultar antes de repetirla.',
-          );
-        }
-        return this.reusePersistedDraft(
-          existing,
-          draft,
-          invoiceId,
-          environment,
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+      );
+    } catch (error) {
+      if (isSerializationFailure(error)) {
+        throw new ConflictException(
+          'La preparación fiscal cambió durante la recuperación concurrente; vuelva a consultar antes de reintentar.',
         );
-      },
-      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
-    );
+      }
+      throw error;
+    }
   }
   private reusePersistedDraft(
     existing: PersistedDraftRow,

@@ -324,7 +324,7 @@ describe('ElectronicInvoicePreparationService', () => {
 
     expect(f.getTransactionStarts()).toBe(1);
     expect(f.getTransactionOptions()).toEqual({
-      isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+      isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
     });
     const existingDraftQuery = f.getCapturedExistingDraftQuery();
     expect(existingDraftQuery).not.toBeNull();
@@ -821,70 +821,36 @@ describe('ElectronicInvoicePreparationService', () => {
     expect(f.audit.log).not.toHaveBeenCalled();
   });
 
-  it('reads the post-lock current pointer after a concurrent replacement wins the Billing lock', async () => {
+  it('fails closed when replacement invalidates the repeatable-read current pointer', async () => {
     const f = makeFixture();
     jest.useFakeTimers().setSystemTime(new Date('2026-12-13T15:00:00.000Z'));
     try {
-      const preview = await f.service.buildDraft('invoice-a', 'PRODUCCION');
-      const pointerAtTransactionSnapshot = {
-        currentDraftId: 'draft-before-replacement',
-        revision: 1,
-        version: 1,
-      };
-      let committedPointer = pointerAtTransactionSnapshot;
       const observedLockQueries: string[] = [];
       f.prisma.$queryRaw.mockImplementation((parts: TemplateStringsArray) => {
         const query = parts.join('');
         observedLockQueries.push(query);
         if (query.includes('FROM "invoices"')) {
-          // Model a replacement that held the Billing lock first and
-          // committed its pointer update before this request acquires it.
-          committedPointer = {
-            currentDraftId: 'draft-after-replacement',
-            revision: 2,
-            version: 2,
-          };
           return Promise.resolve([{ id: 'invoice-a' }]);
         }
         if (query.includes('FROM "electronic_invoice_preparation_currents"')) {
-          return Promise.resolve([
-            f.getTransactionOptions()?.isolationLevel ===
-            Prisma.TransactionIsolationLevel.RepeatableRead
-              ? pointerAtTransactionSnapshot
-              : committedPointer,
-          ]);
+          return Promise.reject(
+            new Prisma.PrismaClientKnownRequestError(
+              'Concurrent pointer update invalidated the repeatable-read snapshot',
+              { code: 'P2034', clientVersion: '6.19.3' },
+            ),
+          );
         }
         return Promise.resolve([]);
       });
-      f.prisma.facturaElectronica.findFirst.mockImplementation(
-        (args: { where: { id: string } }) => ({
-          id: args.where.id,
-          estado: 'BORRADOR',
-          createdAt: new Date('2026-12-13T15:00:00.000Z'),
-          ambientePreparacion: 'PRODUCCION',
-          versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
-          hashOrigenPreparacion: preview.context.billingSnapshotHash,
-          hashContextoPreparacion: preview.context.sourceHash,
-          lineasBorradorEsperadas: preview.lines.length,
-          lineas: preview.lines.map((line) =>
-            persistedDraftLine(
-              preview.context.billingSnapshotHash,
-              line.sourceBillingLineId,
-            ),
-          ),
-          transmisiones: [],
-        }),
+
+      await expect(
+        f.service.persistDraft('invoice-a', 'PRODUCCION'),
+      ).rejects.toThrow(
+        'La preparación fiscal cambió durante la solicitud; vuelva a consultar antes de reintentar.',
       );
 
-      const receipt = await f.service.persistDraft('invoice-a', 'PRODUCCION');
-
-      expect(receipt).toMatchObject({
-        id: 'draft-after-replacement',
-        persistence: 'REUSED',
-      });
-      expect(receipt.id).not.toBe(pointerAtTransactionSnapshot.currentDraftId);
       expect(f.getTransactionOptions()).toEqual({
-        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
       });
       expect(observedLockQueries[0]).toContain('FROM "invoices"');
       expect(observedLockQueries[0]).toContain('FOR UPDATE');
@@ -892,9 +858,46 @@ describe('ElectronicInvoicePreparationService', () => {
         'FROM "electronic_invoice_preparation_currents"',
       );
       expect(observedLockQueries[1]).toContain('FOR UPDATE');
+      expect(f.prisma.facturaElectronica.findFirst).not.toHaveBeenCalled();
+      expect(f.prisma.facturaElectronica.create).not.toHaveBeenCalled();
+      expect(f.audit.log).not.toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('fails closed when unique-create recovery races a current-pointer replacement', async () => {
+    const f = makeFixture();
+    f.prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 'invoice-a' }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'invoice-a' }])
+      .mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError(
+          'Concurrent pointer update invalidated the recovery snapshot',
+          { code: 'P2034', clientVersion: '6.19.3' },
+        ),
+      );
+    f.prisma.facturaElectronica.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: '6.19.3',
+        meta: {
+          target: 'facturas_electronicas_preparation_draft_identity_key',
+        },
+      }),
+    );
+
+    await expect(
+      f.service.persistDraft('invoice-a', 'HABILITACION'),
+    ).rejects.toThrow(
+      'La preparación fiscal cambió durante la recuperación concurrente; vuelva a consultar antes de reintentar.',
+    );
+    expect(f.getTransactionOptions()).toEqual({
+      isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+    });
+    expect(f.prisma.facturaElectronica.create).toHaveBeenCalledTimes(1);
+    expect(f.audit.log).not.toHaveBeenCalled();
   });
 
   it('refuses same-environment reuse when the real preparation context changes', async () => {
