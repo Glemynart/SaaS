@@ -81,6 +81,21 @@ CONFIG_FILES = {
     "config/compose-preserve-resources.yaml": (1333, 1001, 1001, 0o0600),
     "config-manifest.txt": (1169, 1001, 1001, 0o0600),
 }
+TAR_BLOCK_SIZE = 512
+TAR_MAX_OCTAL_SIZE = (1 << (3 * 11)) - 1
+TAR_ALLOWED_TYPES = {
+    tarfile.REGTYPE,
+    tarfile.AREGTYPE,
+    tarfile.DIRTYPE,
+    tarfile.SYMTYPE,
+    tarfile.LNKTYPE,
+}
+TAR_EXTENSION_TYPES = {
+    tarfile.XHDTYPE,
+    tarfile.XGLTYPE,
+    tarfile.GNUTYPE_LONGNAME,
+    tarfile.GNUTYPE_LONGLINK,
+}
 
 
 class RestoreError(Exception):
@@ -126,6 +141,77 @@ class HashingReader:
         while self.read(1024 * 1024):
             pass
         return self.digest.hexdigest()
+
+
+class TarHeaderGuard:
+    """Reject unsupported TAR headers before tarfile can consume their body."""
+
+    def __init__(self, source, kind):
+        self.source = source
+        self.kind = kind
+        self.body_remaining = 0
+        self.terminal = False
+
+    def _read_header(self):
+        chunks = []
+        remaining = TAR_BLOCK_SIZE
+        while remaining:
+            chunk = self.source.read(remaining)
+            if not chunk:
+                if not chunks:
+                    return None
+                fail("incomplete TAR header block")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def _validate_header(self, block):
+        typeflag = block[156:157]
+        if typeflag in TAR_EXTENSION_TYPES:
+            # tarfile's stream reader normally consumes PAX/GNU extension data
+            # while constructing TarInfo. Reject it before returning the header
+            # to that parser, so an untrusted extension length cannot cause a
+            # large allocation or consume bytes before validation.
+            fail("archive contains unsupported TAR extension header")
+        if typeflag not in TAR_ALLOWED_TYPES:
+            fail("special archive member type is rejected")
+        if self.kind == "config" and typeflag not in (tarfile.REGTYPE, tarfile.AREGTYPE):
+            fail("non-regular member is outside the protected config allowlist")
+        if block[124] & 0x80:
+            # Fixed backups are written with ordinary USTAR octal size fields;
+            # rejecting GNU base-256 fields keeps the body boundary calculation
+            # bounded by the interoperable USTAR limit.
+            fail("GNU base-256 TAR size fields are unsupported")
+        try:
+            member = tarfile.TarInfo.frombuf(block, tarfile.ENCODING, "surrogateescape")
+        except (tarfile.TarError, UnicodeError, ValueError, OverflowError):
+            fail("TAR header is malformed")
+        if member.size < 0 or member.size > TAR_MAX_OCTAL_SIZE:
+            fail("TAR member size exceeds the supported USTAR limit")
+        return member.size
+
+    def read(self, size):
+        if size is None or size < 0:
+            fail("unbounded TAR stream reads are rejected")
+        if size == 0 or self.terminal:
+            return b""
+        if self.body_remaining:
+            chunk = self.source.read(min(size, self.body_remaining))
+            if not chunk:
+                fail("TAR member body is truncated")
+            self.body_remaining -= len(chunk)
+            return chunk
+        if size != TAR_BLOCK_SIZE:
+            fail("TAR parser requested a non-block read at a member boundary")
+        block = self._read_header()
+        if block is None:
+            return b""
+        if block == bytes(TAR_BLOCK_SIZE):
+            self.terminal = True
+            return block
+        member_size = self._validate_header(block)
+        self.body_remaining = ((member_size + TAR_BLOCK_SIZE - 1) // TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE
+        return block
 
 
 def read_stream_digest_header(source):
@@ -700,8 +786,9 @@ def stream_restore(kind):
         stream_sha256 = None
         expected_stream_sha256 = read_stream_digest_header(sys.stdin.buffer)
         stream_reader = HashingReader(sys.stdin.buffer)
+        guarded_tar_reader = TarHeaderGuard(stream_reader, kind)
         try:
-            with tarfile.open(fileobj=stream_reader, mode="r|", bufsize=512) as tf:
+            with tarfile.open(fileobj=guarded_tar_reader, mode="r|", bufsize=TAR_BLOCK_SIZE) as tf:
                 for ti in tf:
                     reject_unpreserved_pax(ti)
                     ensure_supported_member_type(ti, kind)
