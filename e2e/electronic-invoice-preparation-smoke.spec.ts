@@ -247,7 +247,7 @@ async function configureFiscalTimeZone(page: Page) {
   await page.getByLabel('Motivo del cambio').fill('Configuración sintética requerida para E2E');
   const saveProfilePromise = page.waitForResponse(
     (response) =>
-      new URL(response.url()).pathname === '/api/electronic-invoicing/configuration/profiles' &&
+      new URL(response.url()).pathname === '/api/electronic-invoicing/profiles' &&
       response.request().method() === 'PUT',
   );
   await page.getByRole('button', { name: /Crear perfil|Guardar cambios/ }).click();
