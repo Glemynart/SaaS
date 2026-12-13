@@ -1,14 +1,16 @@
 #!/usr/bin/python3
 """Fixed-path streaming restore for dusema-restore-fab5f3fb.
 Writes data members directly to their assigned volumes; no data spool is used.
-Only a root-owned fixed launcher that clears the environment before Python
-startup and invokes ``/usr/bin/python3 -I -S`` may run this module. In-module
-startup checks are post-startup refusal guards; they cannot undo code loaded
-before this module. Install the helper atomically under root-only ancestors
-after digest verification; argv[0] is not proof of the executing script inode.
-The Docker socket is still reached by pathname, and consumer checks are race
-detectors, not a lock against privileged Docker API clients. Restoration needs
-an administrator-enforced exclusive Docker maintenance window.
+Only a root-owned fixed launcher that starts from ``env -i`` and invokes
+``/usr/bin/python3 -I -S`` may run this module. Python can add exactly
+``LC_CTYPE=C.UTF-8`` to ``os.environ`` while coercing the C locale; the helper
+allows only that specific startup mutation. In-module startup checks are
+post-startup refusal guards; they cannot undo code loaded before this module.
+Install the helper atomically under root-only ancestors after digest
+verification; argv[0] is not proof of the executing script inode. The Docker
+socket is still reached by pathname, and consumer checks are race detectors,
+not a lock against privileged Docker API clients. Restoration needs an
+administrator-enforced exclusive Docker maintenance window.
 """
 import argparse
 import datetime
@@ -432,8 +434,8 @@ def verify_python_startup(flags=None):
 
 def verify_launch_environment(environment=None):
     environment = os.environ if environment is None else environment
-    if environment:
-        fail("fixed root launcher must provide an empty process environment")
+    if environment and environment != {"LC_CTYPE": "C.UTF-8"}:
+        fail("fixed root launcher environment contains unexpected variables")
 
 
 def parse_docker_group_gid(contents):

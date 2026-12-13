@@ -789,8 +789,16 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             with self.subTest(flags=flags), self.assertRaises(restore.RestoreError):
                 restore.verify_python_startup(flags)
         restore.verify_launch_environment({})
+        restore.verify_launch_environment({"LC_CTYPE": "C.UTF-8"})
         with self.assertRaises(restore.RestoreError):
             restore.verify_launch_environment({"LD_PRELOAD": "/tmp/unsafe.so"})
+        for unexpected in (
+            {"LC_CTYPE": "C.utf8"},
+            {"LC_CTYPE": "C.UTF-8", "PATH": "/tmp"},
+            {"LC_ALL": "C.UTF-8"},
+        ):
+            with self.subTest(environment=unexpected), self.assertRaises(restore.RestoreError):
+                restore.verify_launch_environment(unexpected)
 
         self.assertEqual(restore.parse_docker_group_gid(b"root:x:0:\ndocker:x:998:\n"), 998)
         for invalid in (
@@ -832,6 +840,33 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         ):
             with self.subTest(socket=bad_socket), self.assertRaises(restore.RestoreError):
                 restore.verify_docker_socket_stat(bad_socket, 998)
+
+    @unittest.skipUnless(os.name == "posix", "the fixed restore launcher targets POSIX")
+    def test_real_isolated_python_startup_allows_only_locale_coercion(self):
+        helper_path = str(Path(restore.__file__).resolve())
+        code = (
+            "import json, os, runpy, sys; "
+            "helper = runpy.run_path(sys.argv[1]); "
+            "helper['verify_launch_environment'](); "
+            "print(json.dumps(dict(os.environ), sort_keys=True))"
+        )
+        result = subprocess.run(
+            [
+                "/usr/bin/env",
+                "-i",
+                "/usr/bin/python3",
+                "-I",
+                "-S",
+                "-c",
+                code,
+                helper_path,
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"LC_CTYPE": "C.UTF-8"})
 
     def test_docker_metadata_runner_rejects_any_non_fixed_executable(self):
         with self.assertRaises(restore.RestoreError):
