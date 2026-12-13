@@ -2612,9 +2612,24 @@ describeWithIsolatedRuntime(
         expect(rejected).toHaveLength(1);
         const winner = winners[0];
         const loser = rejected[0];
-        if (!winner || !loser || !(loser.reason instanceof ConflictException)) {
+        if (!winner || !loser) {
           throw new Error(
-            'Concurrent replacement must have one winner and one conflict.',
+            `Concurrent replacement expected one winner and one rejection; observed ${winners.length} winners and ${rejected.length} rejections.`,
+          );
+        }
+        if (!(loser.reason instanceof ConflictException)) {
+          const errorCode =
+            loser.reason instanceof Error &&
+            'code' in loser.reason &&
+            typeof loser.reason.code === 'string'
+              ? loser.reason.code
+              : 'none';
+          const errorName =
+            loser.reason instanceof Error
+              ? loser.reason.name
+              : typeof loser.reason;
+          throw new Error(
+            `Concurrent replacement rejection was not HTTP 409 (${errorName}; code=${errorCode}).`,
           );
         }
         expect(loser.reason.getStatus()).toBe(409);
