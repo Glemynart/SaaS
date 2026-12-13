@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { backendFetch, getAuthenticatedUser, jsonError } from '@/lib/server-api';
+import { BackendError, backendFetch, getAuthenticatedUser, jsonError } from '@/lib/server-api';
 import { GET, POST } from './route';
 
 jest.mock('@/lib/server-api', () => ({
+  BackendError: class MockBackendError extends Error {
+    constructor(
+      message: string,
+      public readonly status: number,
+    ) {
+      super(message);
+    }
+  },
   backendFetch: jest.fn(),
   getAuthenticatedUser: jest.fn(),
   jsonError: jest.fn((error: unknown, sessionResponse?: NextResponse) => {
@@ -146,6 +154,71 @@ describe('electronic invoice preparation draft BFF', () => {
       { method: 'POST' },
       'synthetic-access-token',
     );
+  });
+
+  it('logs only an allowlisted diagnostic code for gated E2E conflicts', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousDiagnostics = process.env.E2E_DIAGNOSTICS;
+    const log = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+    try {
+      process.env.NODE_ENV = 'test';
+      process.env.E2E_DIAGNOSTICS = 'true';
+      authenticateAsAdmin();
+      const backendFailure = new BackendError('synthetic unclassified conflict detail', 409);
+      callBackend.mockRejectedValue(backendFailure);
+
+      await POST(
+        makeRequest(
+          'http://localhost/api/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=HABILITACION',
+        ),
+        routeContext('invoice-1'),
+      );
+
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith(
+        'E2E electronic invoice draft persist conflict: UNMAPPED_409',
+      );
+      expect(log.mock.calls.flat().join(' ')).not.toContain(
+        'synthetic unclassified conflict detail',
+      );
+    } finally {
+      log.mockRestore();
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+      if (previousDiagnostics === undefined) delete process.env.E2E_DIAGNOSTICS;
+      else process.env.E2E_DIAGNOSTICS = previousDiagnostics;
+    }
+  });
+
+  it.each([
+    ['the flag is disabled', 'test', undefined],
+    ['the runtime is not test', 'production', 'true'],
+  ])('does not log diagnostics when %s', async (_description, nodeEnv, flag) => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousDiagnostics = process.env.E2E_DIAGNOSTICS;
+    const log = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+    try {
+      process.env.NODE_ENV = nodeEnv;
+      if (flag === undefined) delete process.env.E2E_DIAGNOSTICS;
+      else process.env.E2E_DIAGNOSTICS = flag;
+      authenticateAsAdmin();
+      callBackend.mockRejectedValue(new BackendError('safe conflict', 409));
+
+      await POST(
+        makeRequest(
+          'http://localhost/api/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=HABILITACION',
+        ),
+        routeContext('invoice-1'),
+      );
+
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+      if (previousDiagnostics === undefined) delete process.env.E2E_DIAGNOSTICS;
+      else process.env.E2E_DIAGNOSTICS = previousDiagnostics;
+    }
   });
 
   it('does not persist when the session or environment is invalid', async () => {

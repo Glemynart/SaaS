@@ -575,16 +575,43 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
           `/api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft` &&
         response.request().method() === 'POST',
     );
+    const historyBeforePersist = (await page.evaluate(async (invoiceId) => {
+      const response = await fetch(
+        `/api/electronic-invoicing/invoices/${encodeURIComponent(invoiceId)}/preparation-draft/history?environment=HABILITACION`,
+      );
+      if (!response.ok) {
+        throw new Error(`La lectura inicial del historial respondió HTTP ${response.status}.`);
+      }
+      return response.json();
+    }, invoiceA.id)) as {
+      currentDraftId: string | null;
+      currentRevision: number;
+      revisions: unknown[];
+    };
+    expect(historyBeforePersist.currentDraftId).toBeNull();
+    expect(historyBeforePersist.currentRevision).toBe(0);
+    expect(historyBeforePersist.revisions).toHaveLength(0);
+
     await page.getByRole('button', { name: 'Guardar borrador incompleto' }).click();
     const persistDraftResponse = await persistDraftResponsePromise;
-    const persistDraftResponseBody = (await persistDraftResponse.json()) as {
-      message?: unknown;
+    expect(
+      persistDraftResponse.status(),
+      `persist draft returned HTTP ${persistDraftResponse.status()}`,
+    ).toBe(200);
+    const persistDraftReceipt = (await persistDraftResponse.json()) as {
+      contractVersion: string;
+      billingInvoiceId: string;
+      environment: string;
+      persistence: string;
+      finalIssuanceAuthorization: string;
     };
-    const persistDraftResponseMessage =
-      typeof persistDraftResponseBody.message === 'string'
-        ? persistDraftResponseBody.message
-        : 'No se recibió un mensaje de error seguro en la respuesta.';
-    expect(persistDraftResponse.status(), persistDraftResponseMessage).toBe(200);
+    expect(persistDraftReceipt).toMatchObject({
+      contractVersion: 'electronic-invoice-persisted-preparation-draft/v1',
+      billingInvoiceId: invoiceA.id,
+      environment: 'HABILITACION',
+      persistence: 'CREATED',
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+    });
     await expect(
       page.getByRole('heading', { name: 'Historial de borradores fiscales' }),
     ).toBeVisible();

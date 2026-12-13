@@ -136,7 +136,7 @@ describe('electronic invoice PostgreSQL RLS', () => {
       // Numbered invoices are immutable; the disposable database owns these
       // test fixtures and its teardown removes them after the suite finishes.
       await prisma.$executeRawUnsafe(
-        `REVOKE ALL PRIVILEGES ON TABLE "facturas_electronicas", "lineas_facturas_electronicas", "perfiles_emisor_electronicos", "rangos_numeracion_electronica", "invoices" FROM "${role}"`,
+        `REVOKE ALL PRIVILEGES ON TABLE "facturas_electronicas", "lineas_facturas_electronicas", "perfiles_emisor_electronicos", "rangos_numeracion_electronica", "invoices", "electronic_invoice_preparation_revisions", "electronic_invoice_preparation_currents" FROM "${role}"`,
       );
       await prisma.$executeRawUnsafe(
         `REVOKE ALL PRIVILEGES ON SCHEMA public FROM "${role}"`,
