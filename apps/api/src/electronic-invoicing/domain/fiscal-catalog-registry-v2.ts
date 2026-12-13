@@ -16,6 +16,11 @@ interface CatalogEntry {
   readonly code: string;
   readonly label: string;
   readonly sourceCell?: string;
+  readonly sourceFields?: readonly {
+    readonly name: string;
+    readonly sourceCell: string;
+    readonly value: string | null;
+  }[];
   readonly sourceCode?: string;
   readonly note?: string;
 }
@@ -299,6 +304,7 @@ function toCandidate(
     sourceWorkbookSha256: catalog.sourceWorkbookSha256,
     worksheet: catalog.worksheet,
     sourceCell: entry.sourceCell,
+    ...(entry.sourceFields ? { sourceFields: entry.sourceFields } : {}),
     verifiedAt: DIAN_FE_TOOLBOX_SOURCE_V1_9_2026_2.verifiedAt,
     code: entry.code,
     label: entry.label,

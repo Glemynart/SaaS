@@ -6,7 +6,11 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { Prisma, TipoDocIdentidad } from '@prisma/client';
-import type { FiscalUnitCandidateV2 } from '@saas/types';
+import type {
+  FiscalProductServiceReferenceInputV1,
+  FiscalProductServiceReferenceSnapshotV1,
+  FiscalUnitCandidateV2,
+} from '@saas/types';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import type { TenantPrismaClient } from '../tenant-prisma/tenant-prisma.service';
 import { LedgerService } from '../accounting/ledger/ledger.service';
@@ -16,6 +20,10 @@ import {
   isFiscalUnitCandidateSnapshot,
   resolveFiscalUnitCandidate,
 } from '../electronic-invoicing/domain/fiscal-unit-candidates';
+import {
+  createFiscalProductServiceReferenceSnapshot,
+  isFiscalProductServiceReferenceSnapshot,
+} from '../electronic-invoicing/domain/fiscal-product-service-references';
 import {
   CreateCustomerDto,
   UpdateCustomerDto,
@@ -81,6 +89,42 @@ function productUnitCandidate(product: {
 function fiscalUnitJson(candidate: FiscalUnitCandidateV2 | null) {
   return candidate
     ? (candidate as unknown as Prisma.InputJsonValue)
+    : Prisma.DbNull;
+}
+
+function resolveFiscalProductReferenceForWrite(
+  references:
+    | readonly FiscalProductServiceReferenceInputV1[]
+    | null
+    | undefined,
+): FiscalProductServiceReferenceSnapshotV1 | null {
+  if (references == null) return null;
+  const resolution = createFiscalProductServiceReferenceSnapshot(references);
+  if (resolution.status === 'VALID') return resolution.selection;
+  throw new BadRequestException(resolution.reason);
+}
+
+function productServiceReferenceSnapshot(value: {
+  fiscalProductReferenceSnapshot: Prisma.JsonValue | null;
+}): FiscalProductServiceReferenceSnapshotV1 | null {
+  if (value.fiscalProductReferenceSnapshot === null) return null;
+  if (
+    !isFiscalProductServiceReferenceSnapshot(
+      value.fiscalProductReferenceSnapshot,
+    )
+  ) {
+    throw new InternalServerErrorException(
+      'La referencia de producto o servicio no tiene un snapshot fuente válido.',
+    );
+  }
+  return value.fiscalProductReferenceSnapshot;
+}
+
+function fiscalProductReferenceJson(
+  snapshot: FiscalProductServiceReferenceSnapshotV1 | null,
+) {
+  return snapshot
+    ? (snapshot as unknown as Prisma.InputJsonValue)
     : Prisma.DbNull;
 }
 
@@ -233,15 +277,26 @@ export class BillingService {
   // --- PRODUCTS ---
   async createProduct(tenantId: string, dto: CreateProductDto) {
     const candidate = resolveFiscalUnitForWrite(dto.fiscalUnitCode);
+    const fiscalProductReference = resolveFiscalProductReferenceForWrite(
+      dto.fiscalProductReferences,
+    );
+    const productData = { ...dto };
+    delete productData.fiscalProductReferences;
     return this.tenantPrisma.execute((tx) =>
       tx.productService.create({
         data: {
-          ...dto,
+          ...productData,
           nombre: dto.nombre.trim(),
           unidadComercial: dto.unidadComercial?.trim() || null,
           fiscalUnitCode: candidate?.code ?? null,
           fiscalUnitCandidateSnapshot: fiscalUnitJson(candidate),
           fiscalUnitSelectedAt: candidate ? new Date() : null,
+          fiscalProductReferenceSnapshot: fiscalProductReferenceJson(
+            fiscalProductReference,
+          ),
+          fiscalProductReferenceSelectedAt: fiscalProductReference
+            ? new Date()
+            : null,
           tenantId,
         },
       }),
@@ -249,8 +304,8 @@ export class BillingService {
   }
 
   async findAllProducts(tenantId: string, search?: string) {
-    return this.tenantPrisma.execute((tx) =>
-      tx.productService.findMany({
+    return this.tenantPrisma.execute(async (tx) => {
+      const products = await tx.productService.findMany({
         where: {
           tenantId,
           activo: true,
@@ -259,8 +314,13 @@ export class BillingService {
             : {}),
         },
         orderBy: { nombre: 'asc' },
-      }),
-    );
+      });
+      return products.map((product) => ({
+        ...product,
+        fiscalProductReferenceSnapshot:
+          productServiceReferenceSnapshot(product),
+      }));
+    });
   }
 
   async findOneProduct(tenantId: string, id: string) {
@@ -269,7 +329,11 @@ export class BillingService {
         where: { id, tenantId },
       });
       if (!product) throw new NotFoundException('Producto no encontrado');
-      return product;
+      return {
+        ...product,
+        fiscalProductReferenceSnapshot:
+          productServiceReferenceSnapshot(product),
+      };
     });
   }
 
@@ -277,7 +341,11 @@ export class BillingService {
     return this.tenantPrisma.execute(async (tx) => {
       const product = await tx.productService.findFirst({
         where: { id, tenantId },
-        select: { id: true, fiscalUnitCode: true },
+        select: {
+          id: true,
+          fiscalUnitCode: true,
+          fiscalProductReferenceSnapshot: true,
+        },
       });
       if (!product) throw new NotFoundException('Producto no encontrado');
       const fiscalUnitChanged =
@@ -286,10 +354,17 @@ export class BillingService {
       const candidate = fiscalUnitChanged
         ? resolveFiscalUnitForWrite(dto.fiscalUnitCode)
         : null;
-      return tx.productService.update({
+      const fiscalProductReferenceChanged =
+        dto.fiscalProductReferences !== undefined;
+      const fiscalProductReference = fiscalProductReferenceChanged
+        ? resolveFiscalProductReferenceForWrite(dto.fiscalProductReferences)
+        : null;
+      const productData = { ...dto };
+      delete productData.fiscalProductReferences;
+      const updated = await tx.productService.update({
         where: { id },
         data: {
-          ...dto,
+          ...productData,
           ...(dto.nombre !== undefined && { nombre: dto.nombre.trim() }),
           ...(dto.unidadComercial !== undefined && {
             unidadComercial: dto.unidadComercial?.trim() || null,
@@ -299,8 +374,21 @@ export class BillingService {
             fiscalUnitCandidateSnapshot: fiscalUnitJson(candidate),
             fiscalUnitSelectedAt: candidate ? new Date() : null,
           }),
+          ...(fiscalProductReferenceChanged && {
+            fiscalProductReferenceSnapshot: fiscalProductReferenceJson(
+              fiscalProductReference,
+            ),
+            fiscalProductReferenceSelectedAt: fiscalProductReference
+              ? new Date()
+              : null,
+          }),
         },
       });
+      return {
+        ...updated,
+        fiscalProductReferenceSnapshot:
+          productServiceReferenceSnapshot(updated),
+      };
     });
   }
 
@@ -372,6 +460,7 @@ export class BillingService {
             ? 'INVOICE_LINE_OVERRIDE'
             : 'PRODUCT_DEFAULT'
           : 'NOT_SELECTED';
+        const fiscalProductReference = product?.fiscalProductReference ?? null;
         return {
           productServiceId: item.productServiceId ?? null,
           descripcion: item.descripcion,
@@ -381,6 +470,13 @@ export class BillingService {
           fiscalUnitCandidateSnapshot: fiscalUnitJson(fiscalUnitCandidate),
           fiscalUnitSelectionSource,
           fiscalUnitCapturedAt: capturedAt,
+          productServiceReferenceSnapshot: fiscalProductReferenceJson(
+            fiscalProductReference,
+          ),
+          productServiceReferenceSelectionSource: fiscalProductReference
+            ? 'PRODUCT_DEFAULT'
+            : 'NOT_SELECTED',
+          productServiceReferenceCapturedAt: capturedAt,
           cantidad: new Prisma.Decimal(item.cantidad),
           valorUnitario: new Prisma.Decimal(item.valorUnitario),
           subtotal: subtotal.toFixed(2),
@@ -984,6 +1080,7 @@ export class BillingService {
         taxRate: Prisma.Decimal;
         unidadComercial: string | null;
         fiscalUnitCandidate: FiscalUnitCandidateV2 | null;
+        fiscalProductReference: FiscalProductServiceReferenceSnapshotV1 | null;
       }
     >
   > {
@@ -1004,6 +1101,7 @@ export class BillingService {
         unidadComercial: true,
         fiscalUnitCode: true,
         fiscalUnitCandidateSnapshot: true,
+        fiscalProductReferenceSnapshot: true,
       },
     });
     if (products.length !== productIds.length) {
@@ -1018,6 +1116,7 @@ export class BillingService {
           taxRate: new Prisma.Decimal(product.impuesto),
           unidadComercial: product.unidadComercial,
           fiscalUnitCandidate: productUnitCandidate(product),
+          fiscalProductReference: productServiceReferenceSnapshot(product),
         },
       ]),
     );

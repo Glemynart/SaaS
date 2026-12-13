@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { createFiscalProductServiceReferenceSnapshot } from '../electronic-invoicing/domain/fiscal-product-service-references';
 import { TenantContextBoundary } from '../tenant-context/tenant-context.boundary';
 import { TenantContextService } from '../tenant-context/tenant-context.service';
 import {
@@ -21,6 +23,9 @@ describe('internal Billing PostgreSQL RLS', () => {
   const invoiceBId = randomUUID();
   const invoiceItemAId = randomUUID();
   const invoiceItemBId = randomUUID();
+  const productReferenceSnapshotA = createReferenceSnapshot('ALFA');
+  const productReferenceSnapshotB = createReferenceSnapshot('BETA');
+  const productReferenceSelectedAt = new Date('2026-12-01T12:00:00.000Z');
   const createdCustomerId = randomUUID();
   const createdInvoiceId = randomUUID();
   const createdInvoiceItemId = randomUUID();
@@ -77,12 +82,18 @@ describe('internal Billing PostgreSQL RLS', () => {
           tenantId: tenantA,
           nombre: `Producto A ${suffix}`,
           precio: 100,
+          fiscalProductReferenceSnapshot:
+            productReferenceSnapshotA as unknown as Prisma.InputJsonValue,
+          fiscalProductReferenceSelectedAt: productReferenceSelectedAt,
         },
         {
           id: productBId,
           tenantId: tenantB,
           nombre: `Producto B ${suffix}`,
           precio: 200,
+          fiscalProductReferenceSnapshot:
+            productReferenceSnapshotB as unknown as Prisma.InputJsonValue,
+          fiscalProductReferenceSelectedAt: productReferenceSelectedAt,
         },
       ],
     });
@@ -100,8 +111,20 @@ describe('internal Billing PostgreSQL RLS', () => {
     });
     await prisma.invoiceItem.createMany({
       data: [
-        invoiceItemData(invoiceItemAId, invoiceAId),
-        invoiceItemData(invoiceItemBId, invoiceBId),
+        {
+          ...invoiceItemData(invoiceItemAId, invoiceAId),
+          productServiceReferenceSnapshot:
+            productReferenceSnapshotA as unknown as Prisma.InputJsonValue,
+          productServiceReferenceSelectionSource: 'PRODUCT_DEFAULT',
+          productServiceReferenceCapturedAt: productReferenceSelectedAt,
+        },
+        {
+          ...invoiceItemData(invoiceItemBId, invoiceBId),
+          productServiceReferenceSnapshot:
+            productReferenceSnapshotB as unknown as Prisma.InputJsonValue,
+          productServiceReferenceSelectionSource: 'PRODUCT_DEFAULT',
+          productServiceReferenceCapturedAt: productReferenceSelectedAt,
+        },
       ],
     });
   });
@@ -160,7 +183,11 @@ describe('internal Billing PostgreSQL RLS', () => {
         }),
         client.productService.findMany({
           where: { id: { in: [productAId, productBId] } },
-          select: { id: true, tenantId: true },
+          select: {
+            id: true,
+            tenantId: true,
+            fiscalProductReferenceSnapshot: true,
+          },
         }),
         client.invoice.findMany({
           where: { id: { in: [invoiceAId, invoiceBId] } },
@@ -177,7 +204,11 @@ describe('internal Billing PostgreSQL RLS', () => {
         }),
         client.invoiceItem.findMany({
           where: { id: { in: [invoiceItemAId, invoiceItemBId] } },
-          select: { id: true, invoiceId: true },
+          select: {
+            id: true,
+            invoiceId: true,
+            productServiceReferenceSnapshot: true,
+          },
         }),
       ]);
     const readForTenant = (tenantId: string) =>
@@ -199,7 +230,13 @@ describe('internal Billing PostgreSQL RLS', () => {
 
     expect(rowsA).toEqual([
       [{ id: customerAId, tenantId: tenantA }],
-      [{ id: productAId, tenantId: tenantA }],
+      [
+        {
+          id: productAId,
+          tenantId: tenantA,
+          fiscalProductReferenceSnapshot: productReferenceSnapshotA,
+        },
+      ],
       [
         {
           id: invoiceAId,
@@ -215,11 +252,23 @@ describe('internal Billing PostgreSQL RLS', () => {
           ),
         },
       ],
-      [{ id: invoiceItemAId, invoiceId: invoiceAId }],
+      [
+        {
+          id: invoiceItemAId,
+          invoiceId: invoiceAId,
+          productServiceReferenceSnapshot: productReferenceSnapshotA,
+        },
+      ],
     ]);
     expect(rowsB).toEqual([
       [{ id: customerBId, tenantId: tenantB }],
-      [{ id: productBId, tenantId: tenantB }],
+      [
+        {
+          id: productBId,
+          tenantId: tenantB,
+          fiscalProductReferenceSnapshot: productReferenceSnapshotB,
+        },
+      ],
       [
         {
           id: invoiceBId,
@@ -235,9 +284,74 @@ describe('internal Billing PostgreSQL RLS', () => {
           ),
         },
       ],
-      [{ id: invoiceItemBId, invoiceId: invoiceBId }],
+      [
+        {
+          id: invoiceItemBId,
+          invoiceId: invoiceBId,
+          productServiceReferenceSnapshot: productReferenceSnapshotB,
+        },
+      ],
     ]);
     expect(rowsWithoutContext.map((rows) => rows.length)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('prevents cross-tenant writes from changing product and line references', async () => {
+    const crossTenantProductUpdate = await runForTenant(tenantA, () =>
+      tenantPrisma.execute((client) =>
+        client.productService.updateMany({
+          where: { id: productBId },
+          data: {
+            fiscalProductReferenceSnapshot:
+              productReferenceSnapshotA as unknown as Prisma.InputJsonValue,
+            fiscalProductReferenceSelectedAt: new Date(),
+          },
+        }),
+      ),
+    );
+    const crossTenantLineUpdate = await runForTenant(tenantA, () =>
+      tenantPrisma.execute((client) =>
+        client.invoiceItem.updateMany({
+          where: { id: invoiceItemBId },
+          data: {
+            productServiceReferenceSnapshot:
+              productReferenceSnapshotA as unknown as Prisma.InputJsonValue,
+            productServiceReferenceSelectionSource: 'PRODUCT_DEFAULT',
+            productServiceReferenceCapturedAt: new Date(),
+          },
+        }),
+      ),
+    );
+    expect(crossTenantProductUpdate.count).toBe(0);
+    expect(crossTenantLineUpdate.count).toBe(0);
+
+    const betaRows = await runForTenant(tenantB, () =>
+      tenantPrisma.execute((client) =>
+        Promise.all([
+          client.productService.findMany({
+            where: { id: productBId },
+            select: { id: true, fiscalProductReferenceSnapshot: true },
+          }),
+          client.invoiceItem.findMany({
+            where: { id: invoiceItemBId },
+            select: { id: true, productServiceReferenceSnapshot: true },
+          }),
+        ]),
+      ),
+    );
+    expect(betaRows).toEqual([
+      [
+        {
+          id: productBId,
+          fiscalProductReferenceSnapshot: productReferenceSnapshotB,
+        },
+      ],
+      [
+        {
+          id: invoiceItemBId,
+          productServiceReferenceSnapshot: productReferenceSnapshotB,
+        },
+      ],
+    ]);
   });
 
   it('restricts customer, product and invoice writes to the active tenant', async () => {
@@ -562,5 +676,19 @@ describe('internal Billing PostgreSQL RLS', () => {
       porcentajeImpuesto: 19,
       valorImpuesto: 19,
     };
+  }
+
+  function createReferenceSnapshot(tenantLabel: 'ALFA' | 'BETA') {
+    const result = createFiscalProductServiceReferenceSnapshot([
+      {
+        schemeId: '999',
+        schemeName: `Fixture ${tenantLabel}`,
+        code: `RLS-${tenantLabel}-${suffix}`,
+      },
+    ]);
+    if (result.status !== 'VALID') {
+      throw new Error(`Invalid RLS fixture snapshot: ${result.reason}`);
+    }
+    return result.selection;
   }
 });

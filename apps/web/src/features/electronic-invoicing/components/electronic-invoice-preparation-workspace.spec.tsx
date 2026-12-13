@@ -19,6 +19,11 @@ jest.mock('react', () => ({
   ...jest.requireActual<typeof import('react')>('react'),
   useState: jest.fn(),
 }));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: () => ({ data: undefined, isLoading: false, isFetching: false, isError: false }),
+  useMutation: () => ({ mutateAsync: jest.fn(), isPending: false }),
+  useQueryClient: () => ({ invalidateQueries: jest.fn().mockResolvedValue(undefined) }),
+}));
 jest.mock('../hooks/use-electronic-invoice-preparation', () => ({
   useElectronicInvoicePreparationDraft: jest.fn(),
 }));
@@ -96,13 +101,7 @@ describe('electronic invoice preparation administrative workspace', () => {
       refetch: jest.fn(),
     } as never);
 
-    const markup = renderToStaticMarkup(
-      <ElectronicInvoicePreparationWorkspace
-        invoiceId="invoice-synthetic-1"
-        user={admin}
-        identityState="ready"
-      />,
-    );
+    const markup = renderWorkspace({ user: admin });
 
     expect(markup).toContain('Estado de preparación: <strong>INCOMPLETE</strong>');
     expect(markup).toContain('<strong>NOT_AUTHORIZED</strong>');
@@ -118,6 +117,74 @@ describe('electronic invoice preparation administrative workspace', () => {
     expect(markup).toContain('no reemplaza el tipo congelado en la factura');
     expect(markup).toContain('Candidato de tipo de persona');
     expect(draft.sideEffects.providerCalls).toBe(false);
+  });
+
+  it('shows frozen product references as company-entered and unverified', () => {
+    const base = electronicInvoicePreparationDraftFixture();
+    const schemeCandidate = {
+      status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
+      provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
+      catalogId: 'DIAN_FE_PRODUCT_SCHEME',
+      source: 'DIAN_FE_TOOLBOX',
+      catalogVersion: null,
+      validFrom: null,
+      sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
+      sourceArchiveSha256: 'a'.repeat(64),
+      sourceWorkbookPath: '13.3.5 Productos schemeID schemeName schemeAgencyID.xlsx',
+      sourceWorkbookSha256: 'b'.repeat(64),
+      worksheet: 'Hoja1',
+      sourceCell: 'B3',
+      sourceFields: [{ name: 'schemeAgencyID', sourceCell: 'D3', value: '10' }],
+      verifiedAt: '2026-12-04',
+      code: '001',
+      label: 'UNSPSC',
+    } as const;
+    const draft = {
+      ...base,
+      lines: [
+        {
+          ...base.lines[0],
+          productServiceReference: {
+            selectionSource: 'PRODUCT_DEFAULT',
+            capturedAt: '2026-12-12T15:00:00.000Z',
+            selection: {
+              contractVersion: 'fiscal-product-service-reference-snapshot/v1',
+              references: [
+                {
+                  schemeId: '001',
+                  schemeName: 'UNSPSC',
+                  schemeAgencyId: '10',
+                  schemeCandidate,
+                  schemeVersion: null,
+                  schemeValidFrom: null,
+                  code: '12345678',
+                  codeSource: 'TENANT_ASSERTED',
+                  codeCatalogVersion: null,
+                  codeValidFrom: null,
+                  codeValidation: 'UNSPSC_SHAPE_ONLY',
+                },
+              ],
+            },
+          },
+        },
+      ],
+    } as typeof base;
+    workspaceState.mockReturnValue(['HABILITACION', jest.fn()] as never);
+    preparationQuery.mockReturnValue({
+      data: draft,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    } as never);
+
+    const markup = renderWorkspace({ user: admin });
+    expect(markup).toContain('Estándar 001 (UNSPSC)');
+    expect(markup).toContain('código <code>12345678</code>');
+    expect(markup).toContain('agencia 10');
+    expect(markup).toContain('Informadas por la empresa');
+    expect(markup).toContain('pertenencia al catálogo y vigencia sin verificar');
   });
 
   it('offers persistence only for an explicitly selected environment and an issued invoice', () => {

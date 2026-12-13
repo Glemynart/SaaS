@@ -1,4 +1,8 @@
-import type { FiscalUnitCandidateV2 } from '@saas/types';
+import type {
+  FiscalProductServiceReferenceInputV1,
+  FiscalProductServiceReferenceSnapshotV1,
+  FiscalUnitCandidateV2,
+} from '@saas/types';
 
 export interface Customer {
   id: string;
@@ -18,6 +22,8 @@ export interface ProductService {
   fiscalUnitCode: string | null;
   fiscalUnitCandidateSnapshot: FiscalUnitCandidateV2 | null;
   fiscalUnitSelectedAt: string | null;
+  fiscalProductReferenceSnapshot: FiscalProductServiceReferenceSnapshotV1 | null;
+  fiscalProductReferenceSelectedAt: string | null;
   precio: number;
   impuesto: number;
   activo: boolean;
@@ -32,6 +38,9 @@ export interface InvoiceItem {
   fiscalUnitCandidateSnapshot: FiscalUnitCandidateV2 | null;
   fiscalUnitSelectionSource: string | null;
   fiscalUnitCapturedAt: string | null;
+  productServiceReferenceSnapshot: FiscalProductServiceReferenceSnapshotV1 | null;
+  productServiceReferenceSelectionSource: string | null;
+  productServiceReferenceCapturedAt: string | null;
   cantidad: number;
   valorUnitario: number;
   subtotal: number;
@@ -152,10 +161,23 @@ export const billingApi = {
     descripcion?: string;
     unidadComercial?: string | null;
     fiscalUnitCode?: string | null;
+    fiscalProductReferences?: readonly FiscalProductServiceReferenceInputV1[] | null;
     precio: number;
     impuesto: number;
   }) => req<ProductService>('/api/billing/products', { method: 'POST', body: JSON.stringify(d) }),
-  updateProduct: (id: string, d: Partial<ProductService>) =>
+  updateProduct: (
+    id: string,
+    d: Partial<{
+      nombre: string;
+      descripcion: string | null;
+      unidadComercial: string | null;
+      fiscalUnitCode: string | null;
+      fiscalProductReferences: readonly FiscalProductServiceReferenceInputV1[] | null;
+      precio: number;
+      impuesto: number;
+      activo: boolean;
+    }>,
+  ) =>
     req<ProductService>(`/api/billing/products/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(d),

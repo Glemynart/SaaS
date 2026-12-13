@@ -65,6 +65,11 @@ interface FiscalCatalogCandidateBaseV2 {
   readonly sourceWorkbookSha256: string;
   readonly worksheet: string;
   readonly sourceCell: string;
+  readonly sourceFields?: readonly {
+    readonly name: string;
+    readonly sourceCell: string;
+    readonly value: string | null;
+  }[];
   readonly verifiedAt: string;
   readonly code: string;
   readonly label: string;
@@ -89,6 +94,49 @@ export type FiscalCatalogCandidateV2 =
       readonly catalogVersion: string;
       readonly validFrom: string;
     });
+
+export type ProductServiceReferenceSchemeIdV1 = '001' | '010' | '020' | '999';
+
+/** Input for an explicit tenant catalog selection; source/version facts are server-derived. */
+export interface FiscalProductServiceReferenceInputV1 {
+  readonly schemeId: ProductServiceReferenceSchemeIdV1;
+  readonly code: string;
+  /** Required only for scheme 999, which uses the taxpayer's own scheme name. */
+  readonly schemeName?: string | null;
+}
+
+/**
+ * Explicit product code selection. The scheme candidate is DIAN-source-backed,
+ * while the tenant-entered product code has no verified catalog/version/date.
+ */
+export interface FiscalProductServiceReferenceEntryV1 {
+  readonly schemeId: ProductServiceReferenceSchemeIdV1;
+  readonly schemeName: string;
+  readonly schemeAgencyId: string | null;
+  readonly schemeCandidate: FiscalCatalogCandidateV2;
+  readonly schemeVersion: null;
+  readonly schemeValidFrom: null;
+  readonly code: string;
+  readonly codeSource: 'TENANT_ASSERTED';
+  readonly codeCatalogVersion: null;
+  readonly codeValidFrom: null;
+  readonly codeValidation:
+    | 'UNSPSC_SHAPE_ONLY'
+    | 'GTIN_CHECK_DIGIT_VALIDATED'
+    | 'TARIFF_POSITION_SHAPE_ONLY'
+    | 'TAXPAYER_ASSERTED';
+}
+
+export interface FiscalProductServiceReferenceSnapshotV1 {
+  readonly contractVersion: 'fiscal-product-service-reference-snapshot/v1';
+  readonly references: readonly FiscalProductServiceReferenceEntryV1[];
+}
+
+export interface FiscalProductServiceReferenceCaptureV1 {
+  readonly selectionSource: 'PRODUCT_DEFAULT' | 'NOT_SELECTED' | 'NOT_CAPTURED_HISTORICALLY';
+  readonly capturedAt: string | null;
+  readonly selection: FiscalProductServiceReferenceSnapshotV1 | null;
+}
 
 export type FiscalCatalogResolutionV2 =
   | {
@@ -365,6 +413,8 @@ export interface ElectronicInvoicePreparationDraftV3 {
         readonly capturedAt: string | null;
       };
     };
+    /** Candidate only; never implies a valid catalog mapping or tax treatment. */
+    readonly productServiceReference?: FiscalProductServiceReferenceCaptureV1;
     readonly quantity: FiscalDecimalV2 | null;
     readonly unitPrice: FiscalDecimalV2 | null;
     readonly commercialAmounts: {

@@ -344,6 +344,9 @@ export class ElectronicInvoicePreparationService {
                 fiscalUnitCandidateSnapshot: true,
                 fiscalUnitSelectionSource: true,
                 fiscalUnitCapturedAt: true,
+                productServiceReferenceSnapshot: true,
+                productServiceReferenceSelectionSource: true,
+                productServiceReferenceCapturedAt: true,
               },
             },
           },
@@ -672,6 +675,18 @@ export class ElectronicInvoicePreparationService {
                 item.fiscalUnitSelectionSource,
               ),
               fiscalUnitCapturedAt: item.fiscalUnitCapturedAt,
+              ...(item.productServiceReferenceSnapshot !== null ||
+              item.productServiceReferenceSelectionSource !== null ||
+              item.productServiceReferenceCapturedAt !== null
+                ? {
+                    productServiceReferenceSnapshot:
+                      item.productServiceReferenceSnapshot,
+                    productServiceReferenceSelectionSource:
+                      item.productServiceReferenceSelectionSource,
+                    productServiceReferenceCapturedAt:
+                      item.productServiceReferenceCapturedAt,
+                  }
+                : {}),
               quantity: item.cantidad.toFixed(3),
               unitPrice: item.valorUnitario.toFixed(2),
               subtotal: item.subtotal.toFixed(2),

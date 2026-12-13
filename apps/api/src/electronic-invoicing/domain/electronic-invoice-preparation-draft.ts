@@ -5,6 +5,7 @@ import type {
   FiscalPaymentCaptureStageV1,
   FiscalPaymentDeclarationSourceV1,
   FiscalCatalogCandidateV2,
+  FiscalProductServiceReferenceCaptureV1,
   IssuerTaxResponsibilityReferenceV1,
   FiscalPaymentMeansDeclaration,
   PreparationPendingCodeV2,
@@ -22,6 +23,7 @@ import {
   type FiscalCatalogResolution,
 } from './fiscal-catalog-registry-v2';
 import { isFiscalUnitCandidateSnapshot } from './fiscal-unit-candidates';
+import { isFiscalProductServiceReferenceSnapshot } from './fiscal-product-service-references';
 import { isCurrentTaxResponsibilityCandidateSelection } from './tax-responsibility-references';
 import {
   calendarDateAtTimeZone,
@@ -61,6 +63,9 @@ export interface PreparationInvoiceLineSource {
     | 'NOT_SELECTED'
     | null;
   readonly fiscalUnitCapturedAt: Date | null;
+  readonly productServiceReferenceSnapshot?: unknown;
+  readonly productServiceReferenceSelectionSource?: string | null;
+  readonly productServiceReferenceCapturedAt?: Date | null;
   readonly quantity: string;
   readonly unitPrice: string;
   readonly subtotal: string;
@@ -501,6 +506,50 @@ export function buildElectronicInvoicePreparationDraftV3(
       preparationDate,
     );
   });
+  const productServiceReferenceCaptures = input.invoice.lines.map((line) => {
+    const source = line.productServiceReferenceSelectionSource ?? null;
+    const snapshot = isFiscalProductServiceReferenceSnapshot(
+      line.productServiceReferenceSnapshot,
+    )
+      ? line.productServiceReferenceSnapshot
+      : null;
+    const capturedAt = line.productServiceReferenceCapturedAt;
+    const validCapturedAt =
+      capturedAt instanceof Date && !Number.isNaN(capturedAt.getTime());
+    const validProductDefault =
+      source === 'PRODUCT_DEFAULT' && snapshot !== null && validCapturedAt;
+    const validNotSelected =
+      source === 'NOT_SELECTED' &&
+      snapshot === null &&
+      line.productServiceReferenceSnapshot == null &&
+      validCapturedAt;
+    const historical =
+      source === null &&
+      line.productServiceReferenceSnapshot == null &&
+      capturedAt == null;
+    const invalidSnapshot =
+      (line.productServiceReferenceSnapshot !== null &&
+        line.productServiceReferenceSnapshot !== undefined &&
+        snapshot === null) ||
+      (!validProductDefault && !validNotSelected && !historical) ||
+      (snapshot !== null && source !== 'PRODUCT_DEFAULT') ||
+      (source !== null &&
+        source !== 'PRODUCT_DEFAULT' &&
+        source !== 'NOT_SELECTED');
+    const capture: FiscalProductServiceReferenceCaptureV1 = {
+      selectionSource: validProductDefault
+        ? 'PRODUCT_DEFAULT'
+        : validNotSelected
+          ? 'NOT_SELECTED'
+          : 'NOT_CAPTURED_HISTORICALLY',
+      capturedAt:
+        (validProductDefault || validNotSelected) && capturedAt
+          ? capturedAt.toISOString()
+          : null,
+      selection: validProductDefault ? snapshot : null,
+    };
+    return { capture, invalidSnapshot };
+  });
 
   for (const issue of input.sourceIntegrityIssues) {
     addPending(
@@ -643,6 +692,7 @@ export function buildElectronicInvoicePreparationDraftV3(
 
   for (const [index] of input.invoice.lines.entries()) {
     const unitResolution = unitOfMeasureResolutions[index];
+    const productReference = productServiceReferenceCaptures[index];
     if (unitResolution.status !== 'RESOLVED') {
       addPending(
         'UNIT_OF_MEASURE_REFERENCE',
@@ -656,7 +706,13 @@ export function buildElectronicInvoicePreparationDraftV3(
       'PRODUCT_SERVICE_REFERENCE',
       'lines[' + index + '].productService',
       'BILLING_INVOICE_ITEM',
-      'Billing lines do not freeze a versioned fiscal product/service code; current ProductService data is not substituted.',
+      productReference.invalidSnapshot
+        ? 'The frozen product/service reference snapshot is invalid or inconsistent; the current ProductService master is not substituted.'
+        : productReference.capture.selection
+          ? `The line freezes ${productReference.capture.selection.references.length} tenant-entered product/service reference(s), but code-catalog membership, catalog version, and effective date are unverified. This selection is not a tax treatment or issuance authorization.`
+          : productReference.capture.selectionSource === 'NOT_SELECTED'
+            ? 'No DIAN product/service reference was explicitly selected when this Billing line was created; current ProductService data is not substituted.'
+            : 'This historical Billing line has no frozen product/service reference; current ProductService data is not substituted.',
       'DIAN_FE_PRODUCT_SERVICE',
     );
     addPending(
@@ -759,6 +815,27 @@ export function buildElectronicInvoicePreparationDraftV3(
     input.tenantId,
     input.invoice,
   );
+  const invoiceForSourceHash = {
+    ...input.invoice,
+    lines: input.invoice.lines.map((line) => {
+      const {
+        productServiceReferenceSnapshot,
+        productServiceReferenceSelectionSource,
+        productServiceReferenceCapturedAt,
+        ...commercialLine
+      } = line;
+      return productServiceReferenceSnapshot == null &&
+        productServiceReferenceSelectionSource == null &&
+        productServiceReferenceCapturedAt == null
+        ? commercialLine
+        : {
+            ...commercialLine,
+            productServiceReferenceSnapshot,
+            productServiceReferenceSelectionSource,
+            productServiceReferenceCapturedAt,
+          };
+    }),
+  };
   const sourceHash = hashSource({
     contractVersion: ELECTRONIC_INVOICE_PREPARATION_DRAFT_VERSION,
     tenantId: input.tenantId,
@@ -769,7 +846,7 @@ export function buildElectronicInvoicePreparationDraftV3(
     timeZone,
     timeZoneStatus,
     timeZoneSource,
-    invoice: input.invoice,
+    invoice: invoiceForSourceHash,
     tenant: input.tenant,
     issuerProfile: input.issuerProfile,
     customerMaster: input.customerMaster,
@@ -846,6 +923,7 @@ export function buildElectronicInvoicePreparationDraftV3(
           capturedAt: line.fiscalUnitCapturedAt?.toISOString() ?? null,
         },
       },
+      productServiceReference: productServiceReferenceCaptures[index].capture,
       quantity: parseFiscalDecimal(line.quantity, 3),
       unitPrice: parseFiscalDecimal(line.unitPrice, 2),
       commercialAmounts: {
