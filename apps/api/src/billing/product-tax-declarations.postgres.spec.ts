@@ -97,6 +97,7 @@ let reviewerGrantA: string;
 let applicabilityEvidenceId: string;
 let designationA: string;
 let electronicInvoiceLineA: string;
+const raceReviewerGrants: string[] = [];
 
 function tenantData(id: string, nit: string) {
   return {
@@ -581,6 +582,26 @@ async function waitUntilInvoiceLockIsBlocked(): Promise<void> {
   throw new Error('Replacement did not wait on the locked Billing invoice.');
 }
 
+async function createRaceReviewerGrant(reason: string): Promise<string> {
+  const grant = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+    delegations.delegate(adminA, {
+      idempotencyKey: randomUUID(),
+      granteeUserId: reviewerA,
+      sourceGrantId: rootGrantA,
+      capabilities: [
+        TaxAuthorityCapability.CONSULT_PROPOSALS,
+        TaxAuthorityCapability.REVIEW_PROPOSALS,
+        TaxAuthorityCapability.APPROVE_PROPOSALS,
+        TaxAuthorityCapability.APPLY_TREATMENT,
+      ],
+      reason,
+      validFrom: '2026-12-01',
+      validUntil: '2027-12-31',
+    }),
+  );
+  return grant.id;
+}
+
 const describeWithIsolatedRuntime = hasIsolatedRuntimeConfig
   ? describe
   : describe.skip;
@@ -796,6 +817,20 @@ describeWithIsolatedRuntime(
 
     afterAll(async () => {
       await Promise.all([admin.$disconnect(), runtime.$disconnect()]);
+    });
+
+    afterEach(async () => {
+      const grants = raceReviewerGrants.splice(0);
+      await Promise.all(
+        grants.map((grantId) =>
+          inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+            delegations.revokeDelegation(adminA, grantId, {
+              idempotencyKey: randomUUID(),
+              reason: 'Synthetic race test authority cleanup',
+            }),
+          ),
+        ),
+      );
     });
 
     it('uses a real runtime login with least-privilege table and database grants', async () => {
@@ -2475,6 +2510,11 @@ describeWithIsolatedRuntime(
     });
 
     it('rejects treatment when draft replacement wins between identity read and locks', async () => {
+      raceReviewerGrants.push(
+        await createRaceReviewerGrant(
+          'Synthetic replacement race reviewer authority',
+        ),
+      );
       const declaration = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
         service.create(adminA, productA, proposal(randomUUID(), 'RACE-03')),
       );
@@ -2535,6 +2575,11 @@ describeWithIsolatedRuntime(
     }, 15000);
 
     it('holds Billing and current-pointer locks until treatment commits before replacement', async () => {
+      raceReviewerGrants.push(
+        await createRaceReviewerGrant(
+          'Synthetic apply-first race reviewer authority',
+        ),
+      );
       const declaration = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
         service.create(adminA, productA, proposal(randomUUID(), 'RACE-04')),
       );
