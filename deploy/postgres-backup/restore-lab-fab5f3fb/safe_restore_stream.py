@@ -19,6 +19,10 @@ from pathlib import Path
 PROJECT = Path("/home/ubuntu/dusema-restore-fab5f3fb")
 BASE = Path("/var/lib/dusema-restore-fab5f3fb")
 HELPER_PATH = BASE / "safe_restore_stream.py"
+PYTHON_PATH = Path("/usr/bin/python3")
+DOCKER_PATH = Path("/usr/bin/docker")
+DOCKER_SOCKET_PATH = Path("/var/run/docker.sock")
+DOCKER_HOST = "unix://" + str(DOCKER_SOCKET_PATH)
 TARGET_SHA = "fab5f3fb97ce7f5ace03c2e53ea46b62f3d5e542"
 SOURCE_SHA = "44a38999e665bb7212f9e67f51305367a6877579"
 VOLUME_ROOT = "/var/lib/docker/volumes"
@@ -185,31 +189,227 @@ def atomic_json(path, value):
         os.close(fd)
 
 
+def close_guard_fds(fds):
+    for fd in reversed(fds or []):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def checked_directory_expectations():
+    return {
+        "/": (0, 0, 0o0755, 0),
+        "/home": (0, 0, 0o0755, 0),
+        # The ubuntu home may be owner-writable, but group/other must not be.
+        "/home/ubuntu": (1000, 1000, None, 0o0022),
+        str(PROJECT): (1000, 1000, 0o0750, 0),
+        "/var": (0, 0, 0o0755, 0),
+        "/var/lib": (0, 0, 0o0755, 0),
+        str(BASE): (0, 0, 0o0700, 0),
+        "/usr": (0, 0, 0o0755, 0),
+        "/usr/bin": (0, 0, 0o0755, 0),
+        "/etc": (0, 0, 0o0755, 0),
+        "/run": (0, 0, 0o0755, 0),
+    }
+
+
+def verify_directory_fd(fd, expected):
+    st = os.fstat(fd)
+    expected_uid, expected_gid, expected_mode, forbidden_mode = expected
+    mode = stat.S_IMODE(st.st_mode)
+    if not stat.S_ISDIR(st.st_mode):
+        fail("fixed path component is not a directory")
+    if (st.st_uid, st.st_gid) != (expected_uid, expected_gid):
+        fail("fixed path component owner changed")
+    if expected_mode is not None and mode != expected_mode:
+        fail("fixed path component mode changed")
+    if mode & forbidden_mode:
+        fail("fixed path component is writable by an untrusted group")
+
+
+def open_checked_directory_chain(path, expectations, held_fds):
+    """Open every component relative to its already-checked parent, no symlinks."""
+    path_text = os.fspath(path)
+    if not path_text.startswith("/") or path_text == "/" or "\\" in path_text:
+        fail("fixed directory path is not a canonical absolute path")
+    parts = path_text[1:].split("/")
+    if any(not part or part in (".", "..") for part in parts):
+        fail("fixed directory path contains an ambiguous component")
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    if not getattr(os, "O_NOFOLLOW", 0) or not getattr(os, "O_DIRECTORY", 0):
+        fail("host lacks required no-follow directory-open flags")
+    first_new_fd = len(held_fds)
+    try:
+        fd = os.open("/", flags)
+        held_fds.append(fd)
+        verify_directory_fd(fd, expectations["/"])
+        prefix = ""
+        for part in parts:
+            prefix += "/" + part
+            child_fd = os.open(part, flags, dir_fd=fd)
+            held_fds.append(child_fd)
+            if prefix not in expectations:
+                fail("fixed path component has no owner/mode policy")
+            verify_directory_fd(child_fd, expectations[prefix])
+            fd = child_fd
+        return fd
+    except Exception:
+        close_guard_fds(held_fds[first_new_fd:])
+        del held_fds[first_new_fd:]
+        raise
+
+
+def verify_regular_fd(fd, expected_uid, expected_gid, expected_mode, error):
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or (
+        st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+    ) != (expected_uid, expected_gid, expected_mode):
+        fail(error)
+    return st
+
+
+def open_regular_at(parent_fd, name, held_fds, expected_uid, expected_gid, expected_mode, error):
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent_fd)
+    held_fds.append(fd)
+    try:
+        verify_regular_fd(fd, expected_uid, expected_gid, expected_mode, error)
+        return fd
+    except Exception:
+        held_fds.remove(fd)
+        os.close(fd)
+        raise
+
+
+def verify_running_interpreter(interpreter_st):
+    try:
+        running_st = os.stat("/proc/self/exe")
+    except OSError:
+        fail("running Python executable identity cannot be verified")
+    verify_same_file_identity(interpreter_st, running_st)
+
+
+def verify_same_file_identity(expected_st, actual_st):
+    if (actual_st.st_dev, actual_st.st_ino) != (expected_st.st_dev, expected_st.st_ino):
+        fail("running Python executable is not the fixed system interpreter")
+
+
+def parse_docker_group_gid(contents):
+    try:
+        records = [line.split(":") for line in contents.decode("ascii").splitlines() if line]
+        docker_records = [record for record in records if len(record) == 4 and record[0] == "docker"]
+        if len(docker_records) != 1 or not docker_records[0][2].isdigit():
+            fail("the fixed Docker socket group cannot be identified")
+        return int(docker_records[0][2])
+    except UnicodeDecodeError:
+        fail("system group database is not valid ASCII")
+
+
+def docker_group_gid(etc_fd, held_fds):
+    group_fd = os.open("group", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=etc_fd)
+    held_fds.append(group_fd)
+    verify_regular_fd(group_fd, 0, 0, 0o0644, "system group database metadata changed")
+    contents = bytearray()
+    while True:
+        chunk = os.read(group_fd, 65536)
+        if not chunk:
+            break
+        contents.extend(chunk)
+        if len(contents) > 1024 * 1024:
+            fail("system group database exceeds the expected bound")
+    return parse_docker_group_gid(bytes(contents))
+
+
+def verify_fixed_symlink_metadata(st, target, expected_target, expected_uid=0, expected_gid=0):
+    if not stat.S_ISLNK(st.st_mode) or (
+        st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+    ) != (expected_uid, expected_gid, 0o0777) or target != expected_target:
+        fail("fixed system symlink owner, mode, or target changed")
+
+
+def python_symlink_target(st, target):
+    if not stat.S_ISLNK(st.st_mode) or (
+        st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+    ) != (0, 0, 0o0777) or not re.fullmatch(r"python3(?:\.\d+)*", target):
+        fail("fixed Python interpreter symlink owner, mode, or target changed")
+    return target
+
+
+def verify_docker_socket_stat(st, docker_gid):
+    if not stat.S_ISSOCK(st.st_mode) or (
+        st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+    ) != (0, docker_gid, 0o0660):
+        fail("fixed Docker socket owner, group, type, or mode changed")
+
+
+def verify_docker_socket(var_fd, run_fd, docker_gid):
+    link_st = os.stat("run", dir_fd=var_fd, follow_symlinks=False)
+    verify_fixed_symlink_metadata(link_st, os.readlink("run", dir_fd=var_fd), "/run")
+    st = os.stat(DOCKER_SOCKET_PATH.name, dir_fd=run_fd, follow_symlinks=False)
+    verify_docker_socket_stat(st, docker_gid)
+
+
+def open_runtime_dependency_guards(held_fds, expectations, *, check_python):
+    usr_bin_fd = open_checked_directory_chain("/usr/bin", expectations, held_fds)
+    var_fd = open_checked_directory_chain("/var", expectations, held_fds)
+    run_fd = open_checked_directory_chain("/run", expectations, held_fds)
+    etc_fd = open_checked_directory_chain("/etc", expectations, held_fds)
+
+    docker_fd = open_regular_at(
+        usr_bin_fd, DOCKER_PATH.name, held_fds, 0, 0, 0o0755, "fixed Docker executable metadata changed"
+    )
+    docker_gid = docker_group_gid(etc_fd, held_fds)
+    verify_docker_socket(var_fd, run_fd, docker_gid)
+
+    if check_python:
+        python_link_st = os.stat(PYTHON_PATH.name, dir_fd=usr_bin_fd, follow_symlinks=False)
+        if stat.S_ISLNK(python_link_st.st_mode):
+            target = python_symlink_target(
+                python_link_st, os.readlink(PYTHON_PATH.name, dir_fd=usr_bin_fd)
+            )
+        else:
+            target = PYTHON_PATH.name
+        python_fd = open_regular_at(
+            usr_bin_fd, target, held_fds, 0, 0, 0o0755, "fixed Python interpreter metadata changed"
+        )
+        verify_running_interpreter(os.fstat(python_fd))
+    return docker_fd
+
+
+def run_pinned_executable(executable_fd, args, **kwargs):
+    if os.name != "posix" or not args:
+        fail("fixed descriptor-based execution requires POSIX")
+    executable = f"/proc/self/fd/{executable_fd}"
+    return subprocess.run(
+        args,
+        executable=executable,
+        pass_fds=(executable_fd,),
+        **kwargs,
+    )
+
+
 def safe_project():
     if os.geteuid() != 0:
         fail("root-owned launcher is required")
-    for path, expected_mode in ((Path("/var"), 0o0755), (Path("/var/lib"), 0o0755), (BASE, 0o0700)):
-        st = os.lstat(path)
-        if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
-            fail("fixed state path contains a non-directory or symlink")
-        if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0, expected_mode):
-            fail("fixed state path owner or mode changed")
-        if os.path.realpath(path) != str(path):
-            fail("fixed state path resolved elsewhere")
-    project_st = os.lstat(PROJECT)
-    if not stat.S_ISDIR(project_st.st_mode) or stat.S_ISLNK(project_st.st_mode):
-        fail("fixed project metadata path is not a real directory")
-    if (project_st.st_uid, project_st.st_gid, stat.S_IMODE(project_st.st_mode)) != (1000, 1000, 0o0750):
-        fail("fixed project metadata path owner or mode changed")
-    if os.path.realpath(PROJECT) != str(PROJECT):
-        fail("fixed project metadata path resolved elsewhere")
-    helper_st = os.lstat(HELPER_PATH)
-    if not stat.S_ISREG(helper_st.st_mode) or stat.S_ISLNK(helper_st.st_mode):
-        fail("privileged helper is not a regular file")
-    if (helper_st.st_uid, helper_st.st_gid, stat.S_IMODE(helper_st.st_mode)) != (0, 0, 0o0500):
-        fail("privileged helper owner or mode changed")
-    if os.path.realpath(HELPER_PATH) != str(HELPER_PATH):
-        fail("privileged helper path resolved elsewhere")
+    if not getattr(os, "O_NOFOLLOW", 0) or not getattr(os, "O_DIRECTORY", 0):
+        fail("host lacks required no-follow filesystem support")
+    held_fds = []
+    try:
+        expectations = checked_directory_expectations()
+        open_checked_directory_chain(PROJECT, expectations, held_fds)
+        base_fd = open_checked_directory_chain(BASE, expectations, held_fds)
+        open_regular_at(
+            base_fd, HELPER_PATH.name, held_fds, 0, 0, 0o0500,
+            "privileged helper owner or mode changed",
+        )
+        if os.path.abspath(sys.argv[0]) != str(HELPER_PATH):
+            fail("invoked script path is not the fixed privileged helper")
+        open_runtime_dependency_guards(held_fds, expectations, check_python=True)
+        # Retain descriptors through the operation so validated ancestors remain pinned.
+        return held_fds
+    except Exception:
+        close_guard_fds(held_fds)
+        raise
 
 
 def lock():
@@ -251,15 +451,27 @@ def ensure_protected_dir(path):
 
 
 def run_text(args):
-    env = {"PATH": "/usr/bin:/bin", "DOCKER_HOST": "unix:///var/run/docker.sock"}
-    result = subprocess.run(
-        args,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        check=False,
-        env=env,
-    )
+    if not args or args[0] != str(DOCKER_PATH):
+        fail("only the fixed Docker executable is permitted")
+    if os.name != "posix":
+        fail("fixed descriptor-based Docker execution requires POSIX")
+    guard_fds = []
+    try:
+        docker_fd = open_runtime_dependency_guards(
+            guard_fds, checked_directory_expectations(), check_python=False
+        )
+        env = {"PATH": "/usr/bin", "DOCKER_HOST": DOCKER_HOST}
+        result = run_pinned_executable(
+            docker_fd,
+            args,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            check=False,
+        )
+    finally:
+        close_guard_fds(guard_fds)
     if result.returncode != 0:
         fail("Docker metadata query on the fixed local socket failed")
     return result.stdout.strip()
@@ -267,7 +479,7 @@ def run_text(args):
 
 def volume_mountpoint(spec):
     output = run_text([
-        "/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "volume", "inspect", "--format",
+        str(DOCKER_PATH), "--host", DOCKER_HOST, "volume", "inspect", "--format",
         "{{json .Labels}}|{{.Mountpoint}}", spec["name"]
     ])
     if "|" not in output:
@@ -293,7 +505,7 @@ def volume_mountpoint(spec):
     st = os.lstat(mountpoint)
     if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
         fail("target volume mountpoint is not a real directory")
-    if run_text(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "ps", "-a", "-q", "--filter", "volume=" + spec["name"]]):
+    if run_text([str(DOCKER_PATH), "--host", DOCKER_HOST, "ps", "-a", "-q", "--filter", "volume=" + spec["name"]]):
         fail("target volume has a container consumer")
     return mountpoint
 
@@ -645,8 +857,7 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def stream_restore(kind):
-    safe_project()
+def _stream_restore(kind):
     lock_fd = lock()
     marker = markers(kind)["in_progress"]
     marker_written = False
@@ -893,6 +1104,14 @@ def stream_restore(kind):
         os.close(lock_fd)
 
 
+def stream_restore(kind):
+    guard_fds = safe_project()
+    try:
+        return _stream_restore(kind)
+    finally:
+        close_guard_fds(guard_fds)
+
+
 def lstat_relative(root_fd, rel):
     parts = [] if not rel else rel.split("/")
     fd = os.dup(root_fd)
@@ -1031,8 +1250,7 @@ def verify_config_final(inventory, marker):
     return {"config": len(inventory)}
 
 
-def finalize(kind, confirmed):
-    safe_project()
+def _finalize(kind, confirmed):
     if not confirmed:
         fail("explicit owner GPG_OK confirmation is required")
     lock_fd = lock()
@@ -1091,6 +1309,14 @@ def finalize(kind, confirmed):
         print("Owner-confirmed restore finalization passed; complete marker written. No services started.")
     finally:
         os.close(lock_fd)
+
+
+def finalize(kind, confirmed):
+    guard_fds = safe_project()
+    try:
+        return _finalize(kind, confirmed)
+    finally:
+        close_guard_fds(guard_fds)
 
 
 def main():

@@ -5,7 +5,9 @@ import io
 import hashlib
 import json
 import os
+import stat
 import sys
+import subprocess
 import tarfile
 import tempfile
 import types
@@ -451,6 +453,190 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             root.rmdir()
             (outside / "protected.bin").unlink(missing_ok=True)
             outside.rmdir()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux dir_fd and O_NOFOLLOW semantics")
+    def test_linux_fixed_path_walk_pins_descriptors_and_rejects_replaced_ancestor(self):
+        root = Path(tempfile.mkdtemp(prefix="dusema-fixed-path-root-"))
+        parent = root / "parent"
+        project = parent / "project"
+        outside = root / "outside"
+        parent.mkdir()
+        project.mkdir()
+        outside.mkdir()
+        for path in (root, parent, project, outside):
+            path.chmod(0o700)
+
+        def expectations(path):
+            result = {}
+            current = Path("/")
+            result["/"] = (0, 0, 0o755, 0)
+            for component in path.parts[1:]:
+                current = current / component
+                st = os.stat(current, follow_symlinks=False)
+                result[str(current)] = (
+                    st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), 0
+                )
+            return result
+
+        held = []
+        try:
+            pinned_fd = restore.open_checked_directory_chain(str(project), expectations(project), held)
+            pinned_st = os.fstat(pinned_fd)
+            project.rename(parent / "project-original")
+            project.symlink_to(outside, target_is_directory=True)
+            self.assertEqual((os.fstat(pinned_fd).st_dev, os.fstat(pinned_fd).st_ino), (pinned_st.st_dev, pinned_st.st_ino))
+            with self.assertRaises(OSError):
+                restore.open_checked_directory_chain(str(project), expectations(project), [])
+        finally:
+            restore.close_guard_fds(held)
+            project.unlink(missing_ok=True)
+            (parent / "project-original").rmdir()
+            parent.rmdir()
+            outside.rmdir()
+            root.rmdir()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux dir_fd and O_NOFOLLOW semantics")
+    def test_linux_directory_chain_enforces_owner_mode_and_no_symlink_components(self):
+        root = Path(tempfile.mkdtemp(prefix="dusema-fixed-path-policy-"))
+        branch = root / "branch"
+        leaf = branch / "leaf"
+        branch.mkdir()
+        leaf.mkdir()
+        root.chmod(0o700)
+        branch.chmod(0o0777)
+        leaf.chmod(0o700)
+        actual_root = os.stat(root)
+        actual_branch = os.stat(branch)
+        actual_leaf = os.stat(leaf)
+        expected = {
+            "/": (0, 0, 0o755, 0),
+            str(root): (actual_root.st_uid, actual_root.st_gid, 0o700, 0),
+            str(branch): (actual_branch.st_uid, actual_branch.st_gid, 0o0755, 0),
+            str(leaf): (actual_leaf.st_uid, actual_leaf.st_gid, 0o0700, 0),
+        }
+        try:
+            with self.assertRaises(restore.RestoreError):
+                restore.open_checked_directory_chain(str(leaf), expected, [])
+            branch.chmod(0o0755)
+            held = []
+            restore.open_checked_directory_chain(str(leaf), expected, held)
+            restore.close_guard_fds(held)
+            branch.rename(root / "branch-original")
+            branch.symlink_to(root / "branch-original", target_is_directory=True)
+            with self.assertRaises(OSError):
+                restore.open_checked_directory_chain(str(leaf), expected, [])
+        finally:
+            if branch.is_symlink():
+                branch.unlink()
+            if (root / "branch-original").exists():
+                (root / "branch-original" / "leaf").rmdir()
+                (root / "branch-original").rmdir()
+            root.rmdir()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux no-follow file opens")
+    def test_linux_fixed_executable_open_rejects_symlink_and_mode_changes(self):
+        with tempfile.TemporaryDirectory(prefix="dusema-fixed-executable-") as directory:
+            root = Path(directory)
+            target = root / "target"
+            executable = root / "docker"
+            target.write_bytes(b"synthetic executable")
+            target.chmod(0o755)
+            executable.symlink_to(target)
+            parent_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                with self.assertRaises(OSError):
+                    restore.open_regular_at(
+                        parent_fd, "docker", [], os.geteuid(), os.getegid(), 0o0755,
+                        "synthetic executable metadata changed",
+                    )
+                executable.unlink()
+                executable.write_bytes(b"synthetic executable")
+                executable.chmod(0o0755)
+                fd = os.open("docker", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                try:
+                    restore.verify_regular_fd(
+                        fd, os.geteuid(), os.getegid(), 0o0755, "synthetic executable metadata changed"
+                    )
+                    executable.chmod(0o0777)
+                    with self.assertRaises(restore.RestoreError):
+                        restore.verify_regular_fd(
+                            fd, os.geteuid(), os.getegid(), 0o0755, "synthetic executable metadata changed"
+                        )
+                finally:
+                    os.close(fd)
+            finally:
+                os.close(parent_fd)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /proc/self/fd execution")
+    def test_linux_descriptor_execution_uses_the_already_open_binary(self):
+        executable_path = os.path.realpath(sys.executable)
+        fd = os.open(executable_path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            result = restore.run_pinned_executable(
+                fd,
+                [sys.executable, "-c", "print('pinned-executable-ok')"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "pinned-executable-ok")
+        finally:
+            os.close(fd)
+
+    def test_runtime_dependency_identity_checks_fail_closed(self):
+        expected = types.SimpleNamespace(st_dev=1, st_ino=2)
+        matching = types.SimpleNamespace(st_dev=1, st_ino=2)
+        changed = types.SimpleNamespace(st_dev=1, st_ino=3)
+        restore.verify_same_file_identity(expected, matching)
+        with self.assertRaises(restore.RestoreError):
+            restore.verify_same_file_identity(expected, changed)
+
+        self.assertEqual(restore.parse_docker_group_gid(b"root:x:0:\ndocker:x:998:\n"), 998)
+        for invalid in (
+            b"root:x:0:\n",
+            b"docker:x:998:\ndocker:x:999:\n",
+            b"docker:x:bad:\n",
+            b"docker:x:998:\xff\n",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(restore.RestoreError):
+                restore.parse_docker_group_gid(invalid)
+
+        symlink_st = types.SimpleNamespace(st_mode=0o120777, st_uid=0, st_gid=0)
+        restore.verify_fixed_symlink_metadata(symlink_st, "/run", "/run")
+        for bad_link, target in (
+            (symlink_st, "/tmp"),
+            (types.SimpleNamespace(st_mode=0o120777, st_uid=1000, st_gid=0), "/run"),
+            (types.SimpleNamespace(st_mode=0o120755, st_uid=0, st_gid=0), "/run"),
+        ):
+            with self.subTest(link=bad_link, target=target), self.assertRaises(restore.RestoreError):
+                restore.verify_fixed_symlink_metadata(bad_link, target, "/run")
+
+        self.assertEqual(restore.python_symlink_target(symlink_st, "python3.12"), "python3.12")
+        for bad_python_link, target in (
+            (symlink_st, "../python3.12"),
+            (symlink_st, "/tmp/python3"),
+            (types.SimpleNamespace(st_mode=0o120777, st_uid=1000, st_gid=0), "python3.12"),
+            (types.SimpleNamespace(st_mode=0o120755, st_uid=0, st_gid=0), "python3.12"),
+        ):
+            with self.subTest(python_link=bad_python_link, target=target), self.assertRaises(restore.RestoreError):
+                restore.python_symlink_target(bad_python_link, target)
+
+        socket_st = types.SimpleNamespace(st_mode=0o140660, st_uid=0, st_gid=998)
+        restore.verify_docker_socket_stat(socket_st, 998)
+        for bad_socket in (
+            types.SimpleNamespace(st_mode=0o100660, st_uid=0, st_gid=998),
+            types.SimpleNamespace(st_mode=0o140660, st_uid=1000, st_gid=998),
+            types.SimpleNamespace(st_mode=0o140666, st_uid=0, st_gid=998),
+            types.SimpleNamespace(st_mode=0o140660, st_uid=0, st_gid=999),
+        ):
+            with self.subTest(socket=bad_socket), self.assertRaises(restore.RestoreError):
+                restore.verify_docker_socket_stat(bad_socket, 998)
+
+    def test_docker_metadata_runner_rejects_any_non_fixed_executable(self):
+        with self.assertRaises(restore.RestoreError):
+            restore.run_text(["docker", "ps"])
 
     def test_digest_header_lf_and_crlf_preserve_tar_bytes_exactly(self):
         digest = "a" * 64
