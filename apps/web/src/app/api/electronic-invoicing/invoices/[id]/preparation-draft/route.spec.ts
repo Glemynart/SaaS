@@ -156,68 +156,102 @@ describe('electronic invoice preparation draft BFF', () => {
     );
   });
 
-  it('logs only an allowlisted diagnostic code for gated E2E conflicts', async () => {
-    const previousNodeEnv = process.env.NODE_ENV;
+  it('returns only an allowlisted diagnostic code for gated E2E conflicts', async () => {
+    const previousCi = process.env.CI;
     const previousDiagnostics = process.env.E2E_DIAGNOSTICS;
-    const log = jest.spyOn(console, 'info').mockImplementation(() => undefined);
     try {
-      process.env.NODE_ENV = 'test';
+      process.env.CI = 'true';
       process.env.E2E_DIAGNOSTICS = 'true';
       authenticateAsAdmin();
-      const backendFailure = new BackendError('synthetic unclassified conflict detail', 409);
+      const backendFailure = new BackendError(
+        'La factura requiere revisión comercial o fiscal antes de guardar el borrador.',
+        409,
+      );
       callBackend.mockRejectedValue(backendFailure);
 
-      await POST(
+      const response = await POST(
         makeRequest(
           'http://localhost/api/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=HABILITACION',
         ),
         routeContext('invoice-1'),
       );
+      expect(response.headers.get('X-Dusema-E2E-Conflict-Code')).toBe('DRAFT_ELIGIBILITY_CONFLICT');
 
-      expect(log).toHaveBeenCalledTimes(1);
-      expect(log).toHaveBeenCalledWith(
-        'E2E electronic invoice draft persist conflict: UNMAPPED_409',
+      callBackend.mockRejectedValue(
+        new BackendError('synthetic unclassified conflict detail', 409),
       );
-      expect(log.mock.calls.flat().join(' ')).not.toContain(
+      const unclassified = await POST(
+        makeRequest(
+          'http://localhost/api/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=HABILITACION',
+        ),
+        routeContext('invoice-1'),
+      );
+      expect(unclassified.headers.get('X-Dusema-E2E-Conflict-Code')).toBe('UNMAPPED_409');
+      expect(unclassified.headers.get('X-Dusema-E2E-Conflict-Code')).not.toContain(
         'synthetic unclassified conflict detail',
       );
     } finally {
-      log.mockRestore();
-      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
-      else process.env.NODE_ENV = previousNodeEnv;
       if (previousDiagnostics === undefined) delete process.env.E2E_DIAGNOSTICS;
       else process.env.E2E_DIAGNOSTICS = previousDiagnostics;
+      if (previousCi === undefined) delete process.env.CI;
+      else process.env.CI = previousCi;
     }
   });
 
   it.each([
-    ['the flag is disabled', 'test', undefined],
-    ['the runtime is not test', 'production', 'true'],
-  ])('does not log diagnostics when %s', async (_description, nodeEnv, flag) => {
-    const previousNodeEnv = process.env.NODE_ENV;
+    ['the flag is disabled', 'true', undefined],
+    ['CI is disabled', undefined, 'true'],
+  ])('does not return a diagnostic header when %s', async (_description, ci, flag) => {
     const previousDiagnostics = process.env.E2E_DIAGNOSTICS;
-    const log = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+    const previousCi = process.env.CI;
     try {
-      process.env.NODE_ENV = nodeEnv;
+      if (ci === undefined) delete process.env.CI;
+      else process.env.CI = ci;
       if (flag === undefined) delete process.env.E2E_DIAGNOSTICS;
       else process.env.E2E_DIAGNOSTICS = flag;
       authenticateAsAdmin();
       callBackend.mockRejectedValue(new BackendError('safe conflict', 409));
 
-      await POST(
+      const response = await POST(
         makeRequest(
           'http://localhost/api/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=HABILITACION',
         ),
         routeContext('invoice-1'),
       );
 
-      expect(log).not.toHaveBeenCalled();
+      expect(response.headers.get('X-Dusema-E2E-Conflict-Code')).toBeNull();
     } finally {
-      log.mockRestore();
-      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
-      else process.env.NODE_ENV = previousNodeEnv;
       if (previousDiagnostics === undefined) delete process.env.E2E_DIAGNOSTICS;
       else process.env.E2E_DIAGNOSTICS = previousDiagnostics;
+      if (previousCi === undefined) delete process.env.CI;
+      else process.env.CI = previousCi;
+    }
+  });
+
+  it('does not expose diagnostics for conflicts that did not come from backendFetch', async () => {
+    const previousCi = process.env.CI;
+    const previousDiagnostics = process.env.E2E_DIAGNOSTICS;
+    try {
+      process.env.CI = 'true';
+      process.env.E2E_DIAGNOSTICS = 'true';
+      authenticateAsAdmin();
+      callBackend.mockRejectedValue(
+        Object.assign(new Error('synthetic internal conflict detail'), { status: 409 }),
+      );
+
+      const response = await POST(
+        makeRequest(
+          'http://localhost/api/electronic-invoicing/invoices/invoice-1/preparation-draft?environment=HABILITACION',
+        ),
+        routeContext('invoice-1'),
+      );
+
+      expect(response.headers.get('X-Dusema-E2E-Conflict-Code')).toBeNull();
+    } finally {
+      if (previousDiagnostics === undefined) delete process.env.E2E_DIAGNOSTICS;
+      else process.env.E2E_DIAGNOSTICS = previousDiagnostics;
+      if (previousCi === undefined) delete process.env.CI;
+      else process.env.CI = previousCi;
     }
   });
 

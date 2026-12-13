@@ -56,18 +56,19 @@ const e2eConflictDiagnosticCodes = new Map<string, string>([
   ],
 ]);
 
-function logE2EPersistConflict(error: unknown): void {
+function addE2EPersistConflictDiagnostic(response: NextResponse, error: unknown): NextResponse {
   if (
-    process.env.NODE_ENV !== 'test' ||
+    process.env.CI !== 'true' ||
     process.env.E2E_DIAGNOSTICS !== 'true' ||
     !(error instanceof BackendError) ||
     error.status !== 409
   ) {
-    return;
+    return response;
   }
 
   const code = e2eConflictDiagnosticCodes.get(error.message) ?? 'UNMAPPED_409';
-  console.info(`E2E electronic invoice draft persist conflict: ${code}`);
+  response.headers.set('X-Dusema-E2E-Conflict-Code', code);
+  return response;
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -144,7 +145,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     );
     return privateNoStore(NextResponse.json(data), sessionResponse);
   } catch (error) {
-    logE2EPersistConflict(error);
-    return privateNoStore(jsonError(error), sessionResponse);
+    return privateNoStore(
+      addE2EPersistConflictDiagnostic(jsonError(error), error),
+      sessionResponse,
+    );
   }
 }

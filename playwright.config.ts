@@ -48,6 +48,8 @@ const webServers = [
     url: `${webUrl}/login`,
     env: {
       ...webServerEnv,
+      CI: process.env.CI ?? '',
+      E2E_DIAGNOSTICS: process.env.E2E_DIAGNOSTICS ?? '',
       PORT: webPort,
       HOSTNAME: '127.0.0.1',
       API_URL: apiUrl,

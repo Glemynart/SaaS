@@ -596,7 +596,7 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
     const persistDraftResponse = await persistDraftResponsePromise;
     expect(
       persistDraftResponse.status(),
-      `persist draft returned HTTP ${persistDraftResponse.status()}`,
+      `persist draft returned HTTP ${persistDraftResponse.status()} (${persistDraftResponse.headers()['x-dusema-e2e-conflict-code'] ?? 'NO_DIAGNOSTIC_CODE'})`,
     ).toBe(200);
     const persistDraftReceipt = (await persistDraftResponse.json()) as {
       contractVersion: string;
