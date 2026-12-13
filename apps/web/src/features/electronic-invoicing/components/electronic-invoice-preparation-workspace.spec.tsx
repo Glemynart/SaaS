@@ -2,7 +2,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { useState } from 'react';
 import type { PrivateIdentityReadState } from '@/features/auth/private-identity-read-state';
 import type { AuthUser } from '@/types/auth';
-import { ElectronicInvoicePreparationWorkspace } from './electronic-invoice-preparation-workspace';
+import {
+  ElectronicInvoicePreparationWorkspace,
+  refreshElectronicInvoicePreparationAfterPersist,
+} from './electronic-invoice-preparation-workspace';
 import { useElectronicInvoicePreparationDraft } from '../hooks/use-electronic-invoice-preparation';
 import { electronicInvoicePreparationDraftFixture } from '../test-fixtures/electronic-invoice-preparation-draft.fixture';
 import { ElectronicInvoicePreparationApiError } from '../services/electronic-invoice-preparation-api';
@@ -59,6 +62,60 @@ describe('electronic invoice preparation administrative workspace', () => {
       isLoading: false,
       refetch: jest.fn(),
     } as never);
+  });
+
+  it('waits for the tenant-scoped draft history to refresh after persistence', async () => {
+    const historyRefreshStarted = deferred<void>();
+    const finishHistoryRefresh = deferred<void>();
+    const refetchedDraft = { isError: false };
+    const refetchDraft = jest.fn().mockResolvedValue(refetchedDraft);
+    const invalidateQueries = jest.fn(({ queryKey }: { queryKey: readonly unknown[] }) => {
+      if (queryKey[1] === 'preparation-draft-history') {
+        historyRefreshStarted.resolve();
+        return finishHistoryRefresh.promise;
+      }
+      return Promise.resolve();
+    });
+    const operation = refreshElectronicInvoicePreparationAfterPersist({
+      refetchDraft,
+      queryClient: { invalidateQueries } as never,
+      identity: { tenantId: 'tenant-synthetic-1', userId: 'admin-synthetic-1' },
+      invoiceId: 'invoice-synthetic-1',
+      environment: 'HABILITACION',
+    });
+
+    await historyRefreshStarted.promise;
+    expect(refetchDraft).toHaveBeenCalledTimes(1);
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: [
+        'electronic-invoicing',
+        'preparation-draft-history',
+        'tenant-synthetic-1',
+        'admin-synthetic-1',
+        'invoice-synthetic-1',
+        'HABILITACION',
+      ],
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({
+      queryKey: [
+        'electronic-invoicing',
+        'draft-tax-treatment-status',
+        'tenant-synthetic-1',
+        'admin-synthetic-1',
+        'invoice-synthetic-1',
+        'HABILITACION',
+      ],
+    });
+
+    let refreshCompleted = false;
+    void operation.then(() => {
+      refreshCompleted = true;
+    });
+    await Promise.resolve();
+    expect(refreshCompleted).toBe(false);
+
+    finishHistoryRefresh.resolve();
+    await expect(operation).resolves.toBe(refetchedDraft);
   });
 
   it('does not request or render private invoice data while identity is loading', () => {
@@ -697,3 +754,11 @@ describe('electronic invoice preparation administrative workspace', () => {
     expect(markup).not.toContain('1.234.567,89');
   });
 });
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}

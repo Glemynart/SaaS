@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRef, useState, type FormEvent } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { ElectronicInvoicePreparationDraftV3, FiscalDecimalV2 } from '@saas/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -360,22 +360,15 @@ export function ElectronicInvoicePreparationWorkspace(props: {
                 invoiceId={props.invoiceId}
                 environment={environment}
                 draft={draft}
-                onRefresh={async () => {
-                  const refreshed = await draftQuery.refetch();
-                  if (identity) {
-                    await queryClient.invalidateQueries({
-                      queryKey: [
-                        'electronic-invoicing',
-                        'draft-tax-treatment-status',
-                        identity.tenantId,
-                        identity.userId,
-                        props.invoiceId,
-                        environment,
-                      ],
-                    });
-                  }
-                  return refreshed;
-                }}
+                onRefresh={() =>
+                  refreshElectronicInvoicePreparationAfterPersist({
+                    refetchDraft: () => draftQuery.refetch(),
+                    queryClient,
+                    identity,
+                    invoiceId: props.invoiceId,
+                    environment,
+                  })
+                }
               />
             )}
           <PreparationDraftDetails
@@ -952,6 +945,47 @@ function PersistPreparationDraftAction({
       )}
     </section>
   );
+}
+
+export async function refreshElectronicInvoicePreparationAfterPersist({
+  refetchDraft,
+  queryClient,
+  identity,
+  invoiceId,
+  environment,
+}: {
+  refetchDraft: () => Promise<unknown>;
+  queryClient: Pick<QueryClient, 'invalidateQueries'>;
+  identity: Pick<PreparationDraftIdentity, 'tenantId' | 'userId'> | null;
+  invoiceId: string;
+  environment: PreparationEnvironment;
+}) {
+  const refreshed = await refetchDraft();
+  if (!identity) return refreshed;
+
+  await Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: [
+        'electronic-invoicing',
+        'preparation-draft-history',
+        identity.tenantId,
+        identity.userId,
+        invoiceId,
+        environment,
+      ],
+    }),
+    queryClient.invalidateQueries({
+      queryKey: [
+        'electronic-invoicing',
+        'draft-tax-treatment-status',
+        identity.tenantId,
+        identity.userId,
+        invoiceId,
+        environment,
+      ],
+    }),
+  ]);
+  return refreshed;
 }
 
 function getPersistDraftBlockReason(draft: ElectronicInvoicePreparationDraftV3): string | null {
