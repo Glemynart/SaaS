@@ -4166,3 +4166,21 @@ Vercel Preview pasó y una revisión independiente aprobó la corrección del
 SQLSTATE PostgreSQL `40001` a conflicto HTTP 409. La semántica fiscal de
 `TAX_CLASSIFICATION`, la fecha de aplicabilidad y la autorización de emisión
 siguen pendientes; MATIAS permanece NO-GO y no se transmite a DIAN.
+
+### Preparación operativa de DUSEMA V1.0 — almacenamiento y correo — 2026-12-13
+
+- **Cloudflare R2 en el VPS — pendiente:** completar configuración de un bucket
+  privado dedicado al entorno, aislamiento tenant-scoped, credenciales de
+  mínimo privilegio limitadas al bucket y pruebas de recuperación de archivos
+  (lectura, checksum y restauración controlada). No migrar soportes ni activar
+  R2 hasta validar privacidad, aislamiento y recuperación en el entorno objetivo.
+- **OCI Email Delivery — pendiente:** completar transporte SMTP seguro, dominio
+  remitente aprobado, SPF, DKIM y DMARC, y pruebas de entrega transaccional con
+  verificación del resultado. La configuración del proveedor y DNS no se
+  considera acreditada por pruebas con mocks o Mail Sink.
+- **Pruebas de correo:** conservar Mail Sink como destino predeterminado de
+  pruebas; impedir envíos reales accidentales desde tests, fixtures y entornos
+  de validación. Los envíos reales requieren configuración explícita y una
+  comprobación del entorno y destinatario.
+- Esta preparación no autoriza contratación, ampliación de planes ni cambios
+  remotos de R2, OCI o DNS.
