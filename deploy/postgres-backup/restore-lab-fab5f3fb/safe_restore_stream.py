@@ -619,8 +619,8 @@ def refuse_existing_markers(kind):
 
 
 def verify_restore_lock_available():
-    """Probe an existing lock without creating or truncating the lock file."""
-    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    """Probe an existing lock with a read-only descriptor and no file creation."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(str(LOCK_PATH), flags)
     except FileNotFoundError:
@@ -630,7 +630,7 @@ def verify_restore_lock_available():
     try:
         verify_regular_fd(fd, 0, 0, 0o0600, "restore lock owner or mode changed")
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             fail("another restore operation is active")
         finally:

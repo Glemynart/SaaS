@@ -947,6 +947,31 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         flags = open_path.call_args.args[1]
         self.assertFalse(flags & os.O_CREAT)
         self.assertFalse(flags & os.O_TRUNC)
+        self.assertFalse(flags & os.O_WRONLY)
+        self.assertFalse(flags & os.O_RDWR)
+
+    def test_lock_preflight_refuses_active_restore_using_shared_read_only_probe(self):
+        flock_calls = []
+
+        def flock(_fd, operation):
+            flock_calls.append(operation)
+            if operation == (1 | 4):
+                raise BlockingIOError()
+
+        fake_fcntl = types.SimpleNamespace(LOCK_SH=1, LOCK_NB=4, LOCK_UN=8, flock=flock)
+        with (
+            mock.patch.object(restore.os, "open", return_value=73) as open_path,
+            mock.patch.object(restore.os, "close") as close_fd,
+            mock.patch.object(restore, "verify_regular_fd"),
+            mock.patch.object(restore, "fcntl", fake_fcntl),
+        ):
+            with self.assertRaisesRegex(restore.RestoreError, "another restore operation is active"):
+                restore.verify_restore_lock_available()
+
+        self.assertFalse(open_path.call_args.args[1] & os.O_WRONLY)
+        self.assertFalse(open_path.call_args.args[1] & os.O_RDWR)
+        self.assertEqual(flock_calls, [1 | 4, 8])
+        close_fd.assert_called_once_with(73)
 
     def test_preflight_launchers_are_fixed_no_argument_commands(self):
         directory = Path(__file__).resolve().parent
