@@ -2048,7 +2048,7 @@ describeWithIsolatedRuntime(
             }),
           ),
         ),
-      ).rejects.toThrow('A line with a fiscal treatment snapshot is immutable');
+      ).rejects.toThrow('Persisted preparation draft lines are immutable');
     });
 
     it('rejects adding components to a committed declaration with the runtime login', async () => {
