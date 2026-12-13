@@ -1,6 +1,14 @@
 #!/usr/bin/python3
 """Fixed-path streaming restore for dusema-restore-fab5f3fb.
 Writes data members directly to their assigned volumes; no data spool is used.
+Only a root-owned fixed launcher that clears the environment before Python
+startup and invokes ``/usr/bin/python3 -I -S`` may run this module. In-module
+startup checks are post-startup refusal guards; they cannot undo code loaded
+before this module. Install the helper atomically under root-only ancestors
+after digest verification; argv[0] is not proof of the executing script inode.
+The Docker socket is still reached by pathname, and consumer checks are race
+detectors, not a lock against privileged Docker API clients. Restoration needs
+an administrator-enforced exclusive Docker maintenance window.
 """
 import argparse
 import datetime
@@ -76,6 +84,13 @@ MANIFEST_NAME = "backup-manifest.txt"
 MANIFEST_META = (2909, 1001, 1001, 0o0600)
 PGDATA_META = (999, 0, 0o0700)
 WAL_SIZE = 16 * 1024 * 1024
+TAR_BLOCK_BYTES = 512
+TAR_END_MARKER_BYTES = 2 * TAR_BLOCK_BYTES
+TAR_RECORD_BYTES = 20 * TAR_BLOCK_BYTES
+# Match the already-versioned PostgreSQL restore procedure's 64 MiB free-space
+# reserve; use f_bavail from each pinned volume filesystem, not ciphertext size
+# (GPG compression makes ciphertext length an unsafe plaintext upper bound).
+STREAM_SPACE_RESERVE_BYTES = 64 * 1024 * 1024
 WAL_NAME = re.compile(r"^[0-9A-F]{24}$")
 SHA256_NAME = re.compile(r"^[0-9a-fA-F]{64}$")
 CONFIG_FILES = {
@@ -94,8 +109,9 @@ class RestoreError(Exception):
 class HashingReader:
     """Hash every byte read from the decrypted stream without storing it."""
 
-    def __init__(self, source):
+    def __init__(self, source, max_bytes=None):
         self.source = source
+        self.max_bytes = max_bytes
         self.digest = hashlib.sha256()
         self.byte_count = 0
         self.eof = False
@@ -113,6 +129,8 @@ class HashingReader:
     def read(self, size=-1):
         chunk = self.source.read(size)
         if chunk:
+            if self.max_bytes is not None and self.byte_count + len(chunk) > self.max_bytes:
+                fail("decrypted TAR stream exceeds the available-space byte limit")
             start = self.byte_count
             self.digest.update(chunk)
             self.byte_count += len(chunk)
@@ -130,6 +148,36 @@ class HashingReader:
         while self.read(1024 * 1024):
             pass
         return self.digest.hexdigest()
+
+
+def config_stream_byte_limit():
+    padded_sizes = [((size + TAR_BLOCK_BYTES - 1) // TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES
+                    for size, _uid, _gid, _mode in CONFIG_FILES.values()]
+    minimum = sum(TAR_BLOCK_BYTES + size for size in padded_sizes) + TAR_END_MARKER_BYTES
+    # GNU tar and Python's tar writer may pad the final record with zero blocks.
+    return ((minimum + TAR_RECORD_BYTES - 1) // TAR_RECORD_BYTES) * TAR_RECORD_BYTES
+
+
+def volume_stream_byte_limit(roots_fds):
+    if not roots_fds:
+        fail("volume filesystem capacity cannot be established")
+    try:
+        filesystems = [os.statvfs(fd) for fd in roots_fds.values()]
+        available_bytes = min(info.f_bavail * info.f_frsize for info in filesystems)
+    except (AttributeError, OSError, ValueError):
+        fail("volume filesystem available capacity cannot be measured")
+    if available_bytes <= STREAM_SPACE_RESERVE_BYTES:
+        fail("volume filesystem lacks space beyond the protected reserve")
+    return available_bytes - STREAM_SPACE_RESERVE_BYTES
+
+
+def ensure_member_fits_stream_limit(ti, reader):
+    if not isinstance(ti.size, int) or ti.size < 0 or not isinstance(ti.offset_data, int):
+        fail("archive member size or offset is invalid")
+    padded_size = ((ti.size + TAR_BLOCK_BYTES - 1) // TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES
+    required_minimum = ti.offset_data + padded_size + TAR_END_MARKER_BYTES
+    if reader.max_bytes is not None and required_minimum > reader.max_bytes:
+        fail("archive member exceeds the remaining stream byte limit")
 
 
 def read_stream_digest_header(source):
@@ -206,6 +254,8 @@ def checked_directory_expectations():
         str(PROJECT): (1000, 1000, 0o0750, 0),
         "/var": (0, 0, 0o0755, 0),
         "/var/lib": (0, 0, 0o0755, 0),
+        "/var/lib/docker": (0, 0, None, 0o0022),
+        VOLUME_ROOT: (0, 0, None, 0o0022),
         str(BASE): (0, 0, 0o0700, 0),
         "/usr": (0, 0, 0o0755, 0),
         "/usr/bin": (0, 0, 0o0755, 0),
@@ -294,6 +344,18 @@ def verify_same_file_identity(expected_st, actual_st):
         fail("running Python executable is not the fixed system interpreter")
 
 
+def verify_python_startup(flags=None):
+    flags = sys.flags if flags is None else flags
+    if not getattr(flags, "isolated", 0) or not getattr(flags, "no_site", 0):
+        fail("fixed launcher must start Python with isolated mode and site disabled")
+
+
+def verify_launch_environment(environment=None):
+    environment = os.environ if environment is None else environment
+    if environment:
+        fail("fixed root launcher must provide an empty process environment")
+
+
 def parse_docker_group_gid(contents):
     try:
         records = [line.split(":") for line in contents.decode("ascii").splitlines() if line]
@@ -343,10 +405,22 @@ def verify_docker_socket_stat(st, docker_gid):
 
 
 def verify_docker_socket(var_fd, run_fd, docker_gid):
+    # The retained /run descriptor pins the parent, but Docker CLI later opens
+    # the socket by pathname. Only root can replace that path; Docker-group
+    # clients can still race daemon state and therefore require an admin window.
     link_st = os.stat("run", dir_fd=var_fd, follow_symlinks=False)
     verify_fixed_symlink_metadata(link_st, os.readlink("run", dir_fd=var_fd), "/run")
     st = os.stat(DOCKER_SOCKET_PATH.name, dir_fd=run_fd, follow_symlinks=False)
     verify_docker_socket_stat(st, docker_gid)
+
+
+def verify_directory_fd_owner_and_writability(fd, owner_uid, owner_gid, error):
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode) or (st.st_uid, st.st_gid) != (owner_uid, owner_gid):
+        fail(error)
+    if stat.S_IMODE(st.st_mode) & 0o0022:
+        fail(error)
+    return st
 
 
 def open_runtime_dependency_guards(held_fds, expectations, *, check_python):
@@ -389,6 +463,8 @@ def run_pinned_executable(executable_fd, args, **kwargs):
 
 
 def safe_project():
+    verify_python_startup()
+    verify_launch_environment()
     if os.geteuid() != 0:
         fail("root-owned launcher is required")
     if not getattr(os, "O_NOFOLLOW", 0) or not getattr(os, "O_DIRECTORY", 0):
@@ -402,6 +478,8 @@ def safe_project():
             base_fd, HELPER_PATH.name, held_fds, 0, 0, 0o0500,
             "privileged helper owner or mode changed",
         )
+        # argv[0] is a path assertion, not an inode proof. The admin launcher and
+        # root-only install chain must establish the source identity before exec.
         if os.path.abspath(sys.argv[0]) != str(HELPER_PATH):
             fail("invoked script path is not the fixed privileged helper")
         open_runtime_dependency_guards(held_fds, expectations, check_python=True)
@@ -513,13 +591,67 @@ def volume_mountpoint(spec):
 def verify_volume_set(expect_empty):
     roots = {}
     for archive_root, spec in VOLUMES.items():
-        mountpoint = volume_mountpoint(spec)
+        roots[archive_root] = volume_mountpoint(spec)
+    roots_fds, guard_fds = pin_volume_roots(roots, require_pristine=expect_empty)
+    try:
+        verify_pinned_volume_roots(roots, roots_fds, expect_empty)
+    finally:
+        close_guard_fds(guard_fds)
+    return roots
+
+
+def pin_volume_roots(mountpoints, *, require_pristine=False):
+    # Keep the root-owned path chain and each _data directory open through all
+    # writes. This prevents pathname replacement from redirecting our writes,
+    # but does not prevent a concurrent container from using the same inode.
+    held_fds = []
+    try:
+        volumes_fd = open_checked_directory_chain(
+            VOLUME_ROOT, checked_directory_expectations(), held_fds
+        )
+        roots_fds = {}
+        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+        for archive_root, spec in VOLUMES.items():
+            volume_fd = os.open(spec["name"], flags, dir_fd=volumes_fd)
+            held_fds.append(volume_fd)
+            verify_directory_fd_owner_and_writability(
+                volume_fd, 0, 0, "Docker volume parent identity or permissions changed"
+            )
+            data_fd = os.open("_data", flags, dir_fd=volume_fd)
+            held_fds.append(data_fd)
+            if require_pristine:
+                verify_directory_fd_owner_and_writability(
+                    data_fd, 0, 0, "empty Docker volume root owner or permissions changed"
+                )
+            path_st = os.stat(mountpoints[archive_root], follow_symlinks=False)
+            fd_st = os.fstat(data_fd)
+            if not stat.S_ISDIR(fd_st.st_mode) or not stat.S_ISDIR(path_st.st_mode) or (
+                fd_st.st_dev, fd_st.st_ino
+            ) != (path_st.st_dev, path_st.st_ino):
+                fail("pinned Docker volume root differs from its fixed mountpoint")
+            roots_fds[archive_root] = data_fd
+        return roots_fds, held_fds
+    except Exception:
+        close_guard_fds(held_fds)
+        raise
+
+
+def verify_pinned_volume_roots(mountpoints, roots_fds, expect_empty):
+    for archive_root, root_fd in roots_fds.items():
+        path_st = os.stat(mountpoints[archive_root], follow_symlinks=False)
+        fd_st = os.fstat(root_fd)
+        if not stat.S_ISDIR(path_st.st_mode) or not stat.S_ISDIR(fd_st.st_mode) or (
+            fd_st.st_dev, fd_st.st_ino
+        ) != (path_st.st_dev, path_st.st_ino):
+            fail("Docker volume mountpoint changed after its root was pinned")
         if expect_empty:
-            with os.scandir(mountpoint) as entries:
+            verify_directory_fd_owner_and_writability(
+                root_fd, 0, 0, "empty Docker volume root owner or permissions changed"
+            )
+            scan_fd = os.dup(root_fd)
+            with os.scandir(scan_fd) as entries:
                 if next(entries, None) is not None:
                     fail("target volume is not empty")
-        roots[archive_root] = mountpoint
-    return roots
 
 
 def safe_path(raw):
@@ -579,6 +711,14 @@ def reject_unpreserved_pax(ti):
     # partial denylist of extension namespaces.
     if ti.pax_headers:
         fail("archive contains unsupported PAX extension metadata")
+
+
+def reject_global_pax(tf):
+    # TarFile.pax_headers is the persistent global-header state. Inspect it
+    # independently of TarInfo.pax_headers, which describes member extensions.
+    headers = getattr(tf, "pax_headers", None)
+    if not isinstance(headers, dict) or headers:
+        fail("archive contains unsupported global PAX extension metadata")
 
 
 def ensure_supported_member_type(ti, kind):
@@ -787,6 +927,48 @@ def scan_tree(root_path):
     return found
 
 
+def scan_tree_fd(root_fd):
+    """Enumerate a pinned tree without reopening its root through a pathname."""
+    if not stat.S_ISDIR(os.fstat(root_fd).st_mode):
+        fail("restore tree root descriptor is not a directory")
+    found = {""}
+    stack = [(os.dup(root_fd), "")]
+    try:
+        while stack:
+            directory_fd, parent = stack.pop()
+            try:
+                scan_fd = os.dup(directory_fd)
+                with os.scandir(scan_fd) as entries:
+                    names = [entry.name for entry in entries]
+                for name in names:
+                    if name in (".", "..") or "\\" in name or "/" in name or "\x00" in name:
+                        fail("unexpected filesystem entry name")
+                    relative = name if not parent else parent + "/" + name
+                    found.add(relative)
+                    before = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    if stat.S_ISDIR(before.st_mode):
+                        child_fd = os.open(
+                            name,
+                            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
+                            dir_fd=directory_fd,
+                        )
+                        after = os.fstat(child_fd)
+                        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+                            os.close(child_fd)
+                            fail("restore tree changed during descriptor-based scan")
+                        stack.append((child_fd, relative))
+            finally:
+                os.close(directory_fd)
+        return found
+    except Exception:
+        for directory_fd, _relative in stack:
+            try:
+                os.close(directory_fd)
+            except OSError:
+                pass
+        raise
+
+
 def open_member(root_fd, rel):
     parts = [] if not rel else rel.split("/")
     fd = os.dup(root_fd)
@@ -862,15 +1044,26 @@ def _stream_restore(kind):
     marker = markers(kind)["in_progress"]
     marker_written = False
     roots_fds = {}
+    volume_guard_fds = []
+    evidence_fd = None
     try:
         refuse_existing_markers(kind)
         if kind == "volumes":
             mountpoints = verify_volume_set(True)
+            roots_fds, volume_guard_fds = pin_volume_roots(
+                mountpoints, require_pristine=True
+            )
+            stream_limit = volume_stream_byte_limit(roots_fds)
+            pinned_preflight = verify_volume_set(True)
+            if pinned_preflight != mountpoints:
+                fail("target volume identity changed during pinned preflight")
+            verify_pinned_volume_roots(mountpoints, roots_fds, True)
             if os.path.lexists(VOLUME_EVIDENCE):
                 fail("protected volume evidence destination already exists")
         else:
             verify_volume_set(False)
             mountpoints = {}
+            stream_limit = config_stream_byte_limit()
             if os.path.lexists(CONFIG_EVIDENCE) or os.path.lexists(CONFIG_PAYLOAD):
                 fail("protected config archive destination already exists")
         start = {
@@ -887,10 +1080,12 @@ def _stream_restore(kind):
             os.mkdir(VOLUME_EVIDENCE, 0o0700)
             os.chown(VOLUME_EVIDENCE, 0, 0)
             os.chmod(VOLUME_EVIDENCE, 0o0700)
-            roots_fds = {
-                root: os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
-                for root, path in mountpoints.items()
-            }
+            # The daemon has no attach/write transaction. Recheck consumers and
+            # the already-pinned roots immediately before consuming the stream.
+            prewrite_mountpoints = verify_volume_set(True)
+            if prewrite_mountpoints != mountpoints:
+                fail("target volume identity changed between preflight and stream setup")
+            verify_pinned_volume_roots(mountpoints, roots_fds, True)
             evidence_fd = os.open(VOLUME_EVIDENCE, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
         else:
             ensure_protected_dir(CONFIG_EVIDENCE)
@@ -910,12 +1105,14 @@ def _stream_restore(kind):
         manifest_hash = None
         stream_sha256 = None
         expected_stream_sha256 = read_stream_digest_header(sys.stdin.buffer)
-        stream_reader = HashingReader(sys.stdin.buffer)
+        stream_reader = HashingReader(sys.stdin.buffer, max_bytes=stream_limit)
         try:
             with tarfile.open(fileobj=stream_reader, mode="r|", bufsize=512) as tf:
                 for ti in tf:
+                    reject_global_pax(tf)
                     reject_unpreserved_pax(ti)
                     ensure_supported_member_type(ti, kind)
+                    ensure_member_fits_stream_limit(ti, stream_reader)
                     stream_reader.mark_member_end(ti.offset_data + ((ti.size + 511) // 512) * 512)
                     if ti.mode & 0o6000:
                         fail("setuid/setgid archive modes are rejected")
@@ -1006,6 +1203,15 @@ def _stream_restore(kind):
             ):
                 fail("TAR end padding or complete decrypted stream SHA-256 validation failed")
             if kind == "volumes":
+                # Detect a consumer that remained attached during the stream; the
+                # host must still provide exclusive Docker access for this window.
+                # A Docker API attach can race between checks: only an enforced
+                # host maintenance window closes that operational gap.
+                postwrite_mountpoints = verify_volume_set(False)
+                if postwrite_mountpoints != mountpoints:
+                    fail("target volume identity or consumer state changed during restore stream")
+                verify_pinned_volume_roots(mountpoints, roots_fds, False)
+            if kind == "volumes":
                 if len(inventory) != TOTAL_VOLUME_MEMBERS or sum(counts.values()) != TOTAL_VOLUME_ROOT_MEMBERS:
                     fail("volume archive total differs from the authorized listing")
                 for root, spec in VOLUMES.items():
@@ -1075,15 +1281,31 @@ def _stream_restore(kind):
                 "manifest_sha256": manifest_hash,
                 "stream_sha256": stream_sha256,
                 "stream_bytes": stream_reader.byte_count,
+                "max_stream_bytes": stream_limit,
                 "counts_by_root": counts if kind == "volumes" else {"config": len(inventory)},
             }
+            if kind == "volumes":
+                # Final consumer and path-identity check immediately before the
+                # success-state transition. This detects persistent races but is
+                # not an atomic lock against privileged Docker API clients.
+                final_mountpoints = verify_volume_set(False)
+                if final_mountpoints != mountpoints:
+                    fail("target volume identity or consumer state changed before readiness")
+                verify_pinned_volume_roots(mountpoints, roots_fds, False)
             atomic_json(marker, marker_value)
             os.replace(marker, markers(kind)["awaiting"])
             print("TAR member allowlist and metadata validated; awaiting owner GPG_OK confirmation. No services started.")
         finally:
-            for fd in roots_fds.values():
-                os.close(fd)
+            if kind == "volumes":
+                close_guard_fds(volume_guard_fds)
+                volume_guard_fds = []
+                roots_fds = {}
+            else:
+                for fd in roots_fds.values():
+                    os.close(fd)
+                roots_fds = {}
             os.close(evidence_fd)
+            evidence_fd = None
     except Exception:
         # Setup can fail after the one-shot marker is written but before the
         # archive-processing try block starts. Preserve that as incomplete so
@@ -1101,6 +1323,19 @@ def _stream_restore(kind):
                 pass
         raise
     finally:
+        if volume_guard_fds:
+            close_guard_fds(volume_guard_fds)
+        elif roots_fds:
+            for fd in roots_fds.values():
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if evidence_fd is not None:
+            try:
+                os.close(evidence_fd)
+            except OSError:
+                pass
         os.close(lock_fd)
 
 
@@ -1189,42 +1424,47 @@ def verify_volume_final(kind, marker, inventory):
     roots = {}
     for root, spec in VOLUMES.items():
         roots[root] = volume_mountpoint(spec)
-    rows_by_root = {root: [] for root in VOLUMES}
-    for row in inventory:
-        if row.get("root") in rows_by_root:
-            rows_by_root[row["root"]].append(row)
-    counts = {}
-    for root, spec in VOLUMES.items():
-        rows = rows_by_root[root]
-        if len(rows) != spec["count"]:
-            fail("volume metadata inventory count changed")
-        expected = {row["rel"] for row in rows}
-        for row in rows:
-            if row["rel"]:
-                pieces = row["rel"].split("/")
-                for index in range(1, len(pieces)):
-                    expected.add("/".join(pieces[:index]))
-        expected.add("")
-        actual = scan_tree(roots[root])
-        if actual != expected:
-            fail("restored volume path set differs from the validated inventory")
-        root_fd = os.open(roots[root], os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
-        try:
+    roots_fds, guard_fds = pin_volume_roots(roots)
+    try:
+        verify_pinned_volume_roots(roots, roots_fds, False)
+        rows_by_root = {root: [] for root in VOLUMES}
+        for row in inventory:
+            if row.get("root") in rows_by_root:
+                rows_by_root[row["root"]].append(row)
+        counts = {}
+        for root, spec in VOLUMES.items():
+            rows = rows_by_root[root]
+            if len(rows) != spec["count"]:
+                fail("volume metadata inventory count changed")
+            expected = {row["rel"] for row in rows}
+            for row in rows:
+                if row["rel"]:
+                    pieces = row["rel"].split("/")
+                    for index in range(1, len(pieces)):
+                        expected.add("/".join(pieces[:index]))
+            expected.add("")
+            root_fd = roots_fds[root]
+            if scan_tree_fd(root_fd) != expected:
+                fail("restored volume path set differs from the validated inventory")
             for row in rows:
                 verify_row(root_fd, row)
-        finally:
-            os.close(root_fd)
-        counts[spec["logical"]] = len(rows)
-    manifest = next((row for row in inventory if row["archive_name"] == MANIFEST_NAME), None)
-    if manifest is None:
-        fail("backup manifest inventory record is absent")
-    path = VOLUME_EVIDENCE / MANIFEST_NAME
-    st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode) or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_size) != MANIFEST_META:
-        fail("protected backup manifest metadata changed")
-    if sha256_file(path) != marker.get("manifest_sha256"):
-        fail("protected backup manifest hash changed")
-    return counts
+            counts[spec["logical"]] = len(rows)
+        manifest = next((row for row in inventory if row["archive_name"] == MANIFEST_NAME), None)
+        if manifest is None:
+            fail("backup manifest inventory record is absent")
+        path = VOLUME_EVIDENCE / MANIFEST_NAME
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_size) != MANIFEST_META:
+            fail("protected backup manifest metadata changed")
+        if sha256_file(path) != marker.get("manifest_sha256"):
+            fail("protected backup manifest hash changed")
+        final_roots = verify_volume_set(False)
+        if final_roots != roots:
+            fail("target volume identity or consumer state changed during final verification")
+        verify_pinned_volume_roots(roots, roots_fds, False)
+        return counts
+    finally:
+        close_guard_fds(guard_fds)
 
 
 def verify_config_final(inventory, marker):
@@ -1340,4 +1580,10 @@ def main():
 
 
 if __name__ == "__main__":
+    try:
+        verify_python_startup()
+        verify_launch_environment()
+    except Exception:
+        sys.stderr.write("Restore refused: an approved isolated root launcher is required.\n")
+        sys.exit(1)
     sys.exit(main())

@@ -140,7 +140,8 @@ def tar_from_entries(entries):
 
 class RestoreStreamHardeningTests(unittest.TestCase):
     def run_synthetic_success(
-        self, kind, archive_bytes, volume_specs=None, expected_stream_sha256=None, header_newline=b"\n"
+        self, kind, archive_bytes, volume_specs=None, expected_stream_sha256=None, header_newline=b"\n",
+        volume_set_responses=None, volume_byte_limit=1 << 30,
     ):
         """Exercise the stream parser/orchestrator while replacing filesystem writes."""
         base = Path(tempfile.gettempdir()) / "dusema-restore-synthetic-test-state"
@@ -158,6 +159,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         state = {}
         writes = []
         inventories = {}
+        volume_set_calls = []
 
         def fake_write_new(path, data, *_args):
             text = data.decode("utf-8") if isinstance(data, bytes) else str(data)
@@ -176,6 +178,22 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             opened_paths[fd] = os.fspath(_path)
             open_calls.append(os.fspath(_path))
             return fd
+
+        def fake_verify_volume_set(expect_empty):
+            volume_set_calls.append(expect_empty)
+            if volume_set_responses is not None:
+                response = volume_set_responses[len(volume_set_calls) - 1]
+                if isinstance(response, Exception):
+                    raise response
+                return response
+            return mountpoints
+
+        def fake_pin_volume_roots(targets, *, require_pristine=False):
+            pinned = {
+                root: fake_open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                for root, path in targets.items()
+            }
+            return pinned, list(pinned.values())
 
         def fake_write_regular(tf, ti, root_fd, parts, _created, root_key, digest=None):
             source = tf.extractfile(ti)
@@ -214,7 +232,10 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             mock.patch.object(restore, "safe_project", return_value=None),
             mock.patch.object(restore, "lock", return_value=99),
             mock.patch.object(restore, "markers", return_value=marker_paths),
-            mock.patch.object(restore, "verify_volume_set", return_value=mountpoints),
+            mock.patch.object(restore, "verify_volume_set", side_effect=fake_verify_volume_set),
+            mock.patch.object(restore, "pin_volume_roots", side_effect=fake_pin_volume_roots),
+            mock.patch.object(restore, "verify_pinned_volume_roots", return_value=None),
+            mock.patch.object(restore, "volume_stream_byte_limit", return_value=volume_byte_limit),
             mock.patch.object(restore, "write_new", side_effect=fake_write_new),
             mock.patch.object(restore, "atomic_json", side_effect=fake_atomic_json),
             mock.patch.object(restore, "write_regular", side_effect=fake_write_regular),
@@ -240,6 +261,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
                 restore.stream_restore(kind)
         except Exception as exc:
             error = exc
+        self.last_volume_set_calls = volume_set_calls
         return marker_paths, state, writes, inventories, mountpoints, opened_paths, open_calls, error
 
     def test_successful_volume_stream_maps_all_nine_roots(self):
@@ -282,6 +304,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             )
 
         self.assertIsNone(error)
+        self.assertEqual(self.last_volume_set_calls, [True, True, True, False, False])
         self.assertEqual(len(inventories), 1)
         rows = next(iter(inventories.values()))
         self.assertEqual(set(mountpoints), set(synthetic_specs))
@@ -306,7 +329,41 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         self.assertEqual(state[marker_paths["awaiting"]]["member_count"], len(entries))
         self.assertEqual(state[marker_paths["awaiting"]]["stream_sha256"], hashlib.sha256(archive_bytes).hexdigest())
         self.assertEqual(state[marker_paths["awaiting"]]["stream_bytes"], len(archive_bytes))
+        self.assertEqual(state[marker_paths["awaiting"]]["max_stream_bytes"], 1 << 30)
         self.assertNotIn(marker_paths["in_progress"], state)
+
+    def test_volume_stream_fails_before_writes_if_consumer_appears_at_prewrite_check(self):
+        failure = restore.RestoreError("synthetic consumer appeared")
+        with (
+            mock.patch.object(restore, "VOLUMES", {}),
+            mock.patch.object(restore, "TOTAL_VOLUME_MEMBERS", 0),
+            mock.patch.object(restore, "TOTAL_VOLUME_ROOT_MEMBERS", 0),
+        ):
+            marker_paths, state, writes, _inventories, _mountpoints, _opened, _calls, error = self.run_synthetic_success(
+                "volumes", b"", {}, volume_set_responses=[{}, {}, failure]
+            )
+        self.assertIs(error, failure)
+        self.assertEqual(writes, [])
+        self.assertEqual(self.last_volume_set_calls, [True, True, True])
+        self.assertEqual(state[marker_paths["in_progress"]]["state"], "FAILED_INCOMPLETE")
+        self.assertNotIn(marker_paths["awaiting"], state)
+
+    def test_volume_stream_fails_incomplete_if_consumer_remains_after_stream(self):
+        failure = restore.RestoreError("synthetic consumer remained attached")
+        manifest = (restore.MANIFEST_NAME, b"m" * restore.MANIFEST_META[0], *restore.MANIFEST_META[1:], "regular")
+        archive_bytes = tar_from_entries([manifest])
+        with (
+            mock.patch.object(restore, "VOLUMES", {}),
+            mock.patch.object(restore, "TOTAL_VOLUME_MEMBERS", 1),
+            mock.patch.object(restore, "TOTAL_VOLUME_ROOT_MEMBERS", 0),
+        ):
+            marker_paths, state, _writes, _inventories, _mountpoints, _opened, _calls, error = self.run_synthetic_success(
+                "volumes", archive_bytes, {}, volume_set_responses=[{}, {}, {}, failure]
+            )
+        self.assertIs(error, failure)
+        self.assertEqual(self.last_volume_set_calls, [True, True, True, False])
+        self.assertEqual(state[marker_paths["in_progress"]]["state"], "FAILED_INCOMPLETE")
+        self.assertNotIn(marker_paths["awaiting"], state)
 
     def test_successful_config_stream_extracts_exact_five_file_allowlist(self):
         entries = []
@@ -318,6 +375,8 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             entries.append((name, content, uid, gid, mode, "regular"))
 
         archive_bytes = tar_from_entries(entries)
+        self.assertEqual(len(archive_bytes), 51_200)
+        self.assertEqual(restore.config_stream_byte_limit(), 51_200)
         marker_paths, state, writes, inventories, _mountpoints, _opened_paths, _open_calls, error = self.run_synthetic_success(
             "config", archive_bytes, header_newline=b"\r\n"
         )
@@ -332,7 +391,25 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         self.assertEqual(state[marker_paths["awaiting"]]["member_count"], len(restore.CONFIG_FILES))
         self.assertEqual(state[marker_paths["awaiting"]]["stream_sha256"], hashlib.sha256(archive_bytes).hexdigest())
         self.assertEqual(state[marker_paths["awaiting"]]["stream_bytes"], len(archive_bytes))
+        self.assertEqual(state[marker_paths["awaiting"]]["max_stream_bytes"], restore.config_stream_byte_limit())
         self.assertNotIn(marker_paths["in_progress"], state)
+
+    def test_config_stream_rejects_zero_padding_beyond_51200_byte_bound(self):
+        entries = [
+            (name, b"x" * size, uid, gid, mode, "regular")
+            for name, (size, uid, gid, mode) in restore.CONFIG_FILES.items()
+        ]
+        archive_bytes = tar_from_entries(entries)
+        self.assertEqual(len(archive_bytes), 51_200)
+        oversized_archive = archive_bytes + bytes(512)
+        marker_paths, state, _writes, _inventories, _mountpoints, _opened, _calls, error = self.run_synthetic_success(
+            "config",
+            oversized_archive,
+            expected_stream_sha256=hashlib.sha256(oversized_archive).hexdigest(),
+        )
+        self.assertIsInstance(error, restore.RestoreError)
+        self.assertEqual(state[marker_paths["in_progress"]]["state"], "FAILED_INCOMPLETE")
+        self.assertNotIn(marker_paths["awaiting"], state)
 
     def test_complete_stream_digest_rejects_truncated_eof_and_appended_data(self):
         entries = []
@@ -347,6 +424,8 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             ("missing_tar_end_and_eof", archive_bytes[:data_end], expected),
             ("single_tar_end_block", archive_bytes[:data_end] + bytes(512), expected),
             ("bytes_after_tar_end_mismatch", appended_stream, expected),
+            ("extra_zero_padding_exceeds_archive_size_bound", archive_bytes + bytes(512),
+             hashlib.sha256(archive_bytes + bytes(512)).hexdigest()),
             # Even an expected digest over the maliciously extended stream
             # must not bless bytes ignored by TarFile after its end marker.
             ("bytes_after_tar_end_matching_digest", appended_stream, hashlib.sha256(appended_stream).hexdigest()),
@@ -376,6 +455,38 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         self.assertEqual(state[marker_paths["in_progress"]]["state"], "FAILED_INCOMPLETE")
         self.assertNotIn(marker_paths["awaiting"], state)
         self.assertEqual(inventories, {})
+
+    def test_volume_stream_limit_uses_lowest_available_filesystem_minus_reserve(self):
+        stats = iter((
+            types.SimpleNamespace(f_bavail=24000, f_frsize=4096),
+            types.SimpleNamespace(f_bavail=18000, f_frsize=4096),
+        ))
+        with mock.patch.object(restore.os, "statvfs", side_effect=lambda _fd: next(stats), create=True):
+            limit = restore.volume_stream_byte_limit({"alpha": 1, "beta": 2})
+        self.assertEqual(limit, 18000 * 4096 - restore.STREAM_SPACE_RESERVE_BYTES)
+
+    def test_volume_stream_limit_fails_closed_without_space_after_reserve(self):
+        stats = types.SimpleNamespace(f_bavail=1, f_frsize=4096)
+        with mock.patch.object(restore.os, "statvfs", return_value=stats, create=True):
+            with self.assertRaises(restore.RestoreError):
+                restore.volume_stream_byte_limit({"alpha": 1})
+
+    def test_volume_member_exceeding_stream_limit_fails_before_any_write(self):
+        root = "synthetic/_data"
+        spec = {"name": "synthetic-volume", "logical": "synthetic", "count": 1}
+        archive_bytes = synthetic_tar(name=root + "/oversized.bin", payload=b"x" * 8192)
+        with (
+            mock.patch.object(restore, "VOLUMES", {root: spec}),
+            mock.patch.object(restore, "TOTAL_VOLUME_MEMBERS", 1),
+            mock.patch.object(restore, "TOTAL_VOLUME_ROOT_MEMBERS", 1),
+        ):
+            marker_paths, state, writes, _inventories, _mountpoints, _opened, _calls, error = self.run_synthetic_success(
+                "volumes", archive_bytes, {root: spec}, volume_byte_limit=4096
+            )
+        self.assertIsInstance(error, restore.RestoreError)
+        self.assertEqual(writes, [])
+        self.assertEqual(state[marker_paths["in_progress"]]["state"], "FAILED_INCOMPLETE")
+        self.assertNotIn(marker_paths["awaiting"], state)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux dir_fd and O_NOFOLLOW semantics")
     def test_linux_dirfd_nofollow_regular_extract_and_verify(self):
@@ -423,6 +534,32 @@ class RestoreStreamHardeningTests(unittest.TestCase):
                 else:
                     path.rmdir()
             root.rmdir()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux dir_fd, O_NOFOLLOW, and rename semantics")
+    def test_linux_pinned_volume_root_detects_path_swap_and_scans_only_pinned_tree(self):
+        with tempfile.TemporaryDirectory(prefix="dusema-restore-pinned-volume-") as parent_text:
+            parent = Path(parent_text)
+            root = parent / "_data"
+            root.mkdir()
+            (root / "kept.bin").write_bytes(b"original")
+            outside = parent / "outside"
+            outside.mkdir()
+            (outside / "secret.bin").write_bytes(b"not in root")
+            (root / "external").symlink_to(outside, target_is_directory=True)
+            root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                self.assertEqual(restore.scan_tree_fd(root_fd), {"", "kept.bin", "external"})
+                moved = parent / "pinned-original"
+                root.rename(moved)
+                root.mkdir()
+                (root / "replacement.bin").write_bytes(b"replacement")
+                with self.assertRaises(restore.RestoreError):
+                    restore.verify_pinned_volume_roots({"synthetic": str(root)}, {"synthetic": root_fd}, False)
+                # The retained descriptor still identifies the original tree;
+                # pathname replacement cannot redirect descriptor-relative use.
+                self.assertEqual(restore.scan_tree_fd(root_fd), {"", "kept.bin", "external"})
+            finally:
+                os.close(root_fd)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux dir_fd and O_NOFOLLOW semantics")
     def test_linux_dirfd_nofollow_rejects_symlink_parent_and_leaf(self):
@@ -593,6 +730,17 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         with self.assertRaises(restore.RestoreError):
             restore.verify_same_file_identity(expected, changed)
 
+        restore.verify_python_startup(types.SimpleNamespace(isolated=1, no_site=1))
+        for flags in (
+            types.SimpleNamespace(isolated=0, no_site=1),
+            types.SimpleNamespace(isolated=1, no_site=0),
+        ):
+            with self.subTest(flags=flags), self.assertRaises(restore.RestoreError):
+                restore.verify_python_startup(flags)
+        restore.verify_launch_environment({})
+        with self.assertRaises(restore.RestoreError):
+            restore.verify_launch_environment({"LD_PRELOAD": "/tmp/unsafe.so"})
+
         self.assertEqual(restore.parse_docker_group_gid(b"root:x:0:\ndocker:x:998:\n"), 998)
         for invalid in (
             b"root:x:0:\n",
@@ -694,10 +842,36 @@ class RestoreStreamHardeningTests(unittest.TestCase):
                     restore.reject_unpreserved_pax(member)
 
     def test_global_pax_override_is_rejected(self):
-        member = read_members(synthetic_tar(global_pax={"path": "../global-escape"}))[0]
-        self.assertEqual(member.name, "../global-escape")
-        with self.assertRaises(restore.RestoreError):
-            restore.reject_unpreserved_pax(member)
+        cases = (
+            ("path", "../global-escape"),
+            ("size", "1"),
+            ("uid", "0"),
+            ("gid", "0"),
+            ("mode", "0777"),
+            ("linkpath", "../global-target"),
+        )
+        for key, value in cases:
+            with self.subTest(global_pax_key=key):
+                raw = synthetic_tar(global_pax={key: value})
+                archive = tarfile.open(fileobj=io.BytesIO(raw), mode="r|")
+                try:
+                    member = archive.next()
+                    self.assertIsNotNone(member)
+                    self.assertEqual(archive.pax_headers.get(key), value)
+                    with self.assertRaises(restore.RestoreError):
+                        restore.reject_global_pax(archive)
+                finally:
+                    archive.close()
+
+        first_config = next(iter(restore.CONFIG_FILES))
+        raw = synthetic_tar(name=first_config, payload=b"x", global_pax={"path": "../escape"})
+        marker_paths, state, writes, _inventories, _mountpoints, _opened, _calls, error = self.run_synthetic_success(
+            "config", raw
+        )
+        self.assertIsInstance(error, restore.RestoreError)
+        self.assertEqual(writes, [])
+        self.assertEqual(state[marker_paths["in_progress"]]["state"], "FAILED_INCOMPLETE")
+        self.assertNotIn(marker_paths["awaiting"], state)
 
     def test_paths_reject_absolute_traversal_and_ambiguous_components(self):
         for value in (
@@ -778,6 +952,17 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             spec = {"name": "synthetic", "logical": "synthetic"}
             with mock.patch.object(restore, "VOLUMES", {"archive/_data": spec}), mock.patch.object(
                 restore, "volume_mountpoint", return_value=str(root)
+            ), mock.patch.object(
+                restore,
+                "pin_volume_roots",
+                return_value=({"archive/_data": 1}, []),
+            ), mock.patch.object(
+                restore,
+                "verify_pinned_volume_roots",
+                side_effect=lambda _mountpoints, _fds, expect_empty: (
+                    restore.fail("target volume is not empty")
+                    if expect_empty and any(root.iterdir()) else None
+                ),
             ):
                 with self.assertRaises(restore.RestoreError):
                     restore.verify_volume_set(True)
@@ -805,6 +990,9 @@ class RestoreStreamHardeningTests(unittest.TestCase):
                 mock.patch.object(restore, "safe_project", return_value=None),
                 mock.patch.object(restore, "lock", side_effect=fake_lock),
                 mock.patch.object(restore, "verify_volume_set", return_value={}),
+                mock.patch.object(restore, "pin_volume_roots", return_value=({}, [])),
+                mock.patch.object(restore, "verify_pinned_volume_roots", return_value=None),
+                mock.patch.object(restore, "volume_stream_byte_limit", return_value=1 << 30),
                 mock.patch.object(restore, "write_new", side_effect=fake_write_new),
                 mock.patch.object(restore, "atomic_json", side_effect=fake_atomic_json),
                 mock.patch.object(restore, "ensure_protected_dir", side_effect=OSError("synthetic failure")),
@@ -859,6 +1047,9 @@ class RestoreStreamHardeningTests(unittest.TestCase):
                 mock.patch.object(restore, "safe_project", return_value=None),
                 mock.patch.object(restore, "lock", side_effect=fake_lock),
                 mock.patch.object(restore, "verify_volume_set", return_value={}),
+                mock.patch.object(restore, "pin_volume_roots", return_value=({}, [])),
+                mock.patch.object(restore, "verify_pinned_volume_roots", return_value=None),
+                mock.patch.object(restore, "volume_stream_byte_limit", return_value=1 << 30),
                 mock.patch.object(restore, "write_new", side_effect=fake_write_new),
                 mock.patch.object(restore, "atomic_json", side_effect=fake_atomic_json),
                 mock.patch.object(restore, "ensure_protected_dir", side_effect=fake_ensure),
