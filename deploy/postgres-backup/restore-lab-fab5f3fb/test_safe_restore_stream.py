@@ -634,41 +634,42 @@ class RestoreStreamHardeningTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux dir_fd and O_NOFOLLOW semantics")
     def test_linux_directory_chain_enforces_owner_mode_and_no_symlink_components(self):
-        root = Path(tempfile.mkdtemp(prefix="dusema-fixed-path-policy-"))
-        branch = root / "branch"
-        leaf = branch / "leaf"
-        branch.mkdir()
-        leaf.mkdir()
-        root.chmod(0o700)
-        branch.chmod(0o0777)
-        leaf.chmod(0o700)
-        actual_root = os.stat(root)
-        actual_branch = os.stat(branch)
-        actual_leaf = os.stat(leaf)
-        expected = {
-            "/": (0, 0, 0o755, 0),
-            str(root): (actual_root.st_uid, actual_root.st_gid, 0o700, 0),
-            str(branch): (actual_branch.st_uid, actual_branch.st_gid, 0o0755, 0),
-            str(leaf): (actual_leaf.st_uid, actual_leaf.st_gid, 0o0700, 0),
-        }
-        try:
-            with self.assertRaises(restore.RestoreError):
-                restore.open_checked_directory_chain(str(leaf), expected, [])
-            branch.chmod(0o0755)
+        tmp_st = os.stat("/tmp", follow_symlinks=False)
+        self.assertTrue(stat.S_ISDIR(tmp_st.st_mode))
+        self.assertEqual((tmp_st.st_uid, tmp_st.st_gid, stat.S_IMODE(tmp_st.st_mode)), (0, 0, 0o1777))
+        with tempfile.TemporaryDirectory(prefix="dusema-fixed-path-policy-") as root_text:
+            root = Path(root_text)
+            branch = root / "branch"
+            leaf = branch / "leaf"
+            branch.mkdir()
+            leaf.mkdir()
+            root.chmod(0o700)
+            branch.chmod(0o0777)
+            leaf.chmod(0o700)
+            actual_root = os.stat(root, follow_symlinks=False)
+            actual_branch = os.stat(branch, follow_symlinks=False)
+            actual_leaf = os.stat(leaf, follow_symlinks=False)
+            expected = {
+                "/": (0, 0, 0o755, 0),
+                "/tmp": (0, 0, 0o1777, 0),
+                str(root): (actual_root.st_uid, actual_root.st_gid, 0o700, 0),
+                str(branch): (actual_branch.st_uid, actual_branch.st_gid, 0o0755, 0),
+                str(leaf): (actual_leaf.st_uid, actual_leaf.st_gid, 0o0700, 0),
+            }
             held = []
-            restore.open_checked_directory_chain(str(leaf), expected, held)
-            restore.close_guard_fds(held)
-            branch.rename(root / "branch-original")
-            branch.symlink_to(root / "branch-original", target_is_directory=True)
-            with self.assertRaises(OSError):
-                restore.open_checked_directory_chain(str(leaf), expected, [])
-        finally:
-            if branch.is_symlink():
-                branch.unlink()
-            if (root / "branch-original").exists():
-                (root / "branch-original" / "leaf").rmdir()
-                (root / "branch-original").rmdir()
-            root.rmdir()
+            try:
+                with self.assertRaises(restore.RestoreError):
+                    restore.open_checked_directory_chain(str(leaf), expected, [])
+                branch.chmod(0o0755)
+                restore.open_checked_directory_chain(str(leaf), expected, held)
+                restore.close_guard_fds(held)
+                held.clear()
+                branch.rename(root / "branch-original")
+                branch.symlink_to(root / "branch-original", target_is_directory=True)
+                with self.assertRaises(OSError):
+                    restore.open_checked_directory_chain(str(leaf), expected, [])
+            finally:
+                restore.close_guard_fds(held)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux no-follow file opens")
     def test_linux_fixed_executable_open_rejects_symlink_and_mode_changes(self):
