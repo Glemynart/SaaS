@@ -1,9 +1,11 @@
 # ADR-029 — Preparación fiscal explícita por línea de factura
 
-- **Estado:** Implementación parcial. La persistencia del borrador enlazado por
-  ambiente está integrada en `main` mediante PR #442. La sustitución/reapertura
-  y la semántica de tratamiento fiscal siguen pendientes de decisión de
-  Producto y Contabilidad.
+- **Estado:** Implementación parcial. La persistencia inicial del borrador
+  enlazado por ambiente está integrada en `main` mediante PR #442. Un candidato
+  local añade historial append-only y sustitución controlada de borradores
+  seguros; aún requiere CI, PostgreSQL/RLS y Browser E2E antes de integrarse.
+  La semántica fiscal y la fecha de aplicabilidad siguen pendientes de decisión
+  de Producto y Contabilidad.
 - **Fecha:** 2026-12-12.
 - **Goal:** GOAL-02, H2 — Facturación Electrónica.
 - **Depende de:** ADR-005 y ADR-028.
@@ -20,10 +22,22 @@ PR #442 integra en `main` la persistencia del borrador enlazado a la factura
 interna, separado por ambiente, con identidad única por tenant/factura/ambiente,
 snapshots comerciales inmutables y protección frente a numeración y transmisión.
 La creación/reutilización solo devuelve `INCOMPLETE` y `NOT_AUTHORIZED`; no
-resuelve `TAX_CLASSIFICATION`. `FiscalTaxTreatmentSnapshot` y el endpoint de
-aplicación existentes vinculan una decisión aprobada a una línea electrónica,
-pero esa captura no determina por sí sola qué fecha rige para la factura, no
-valida la semántica fiscal pendiente ni habilita buildability o emisión.
+resuelve `TAX_CLASSIFICATION`. El candidato de ciclo de vida sustituye la
+unicidad del documento por una revisión activa identificada mediante un
+puntero único por tenant/factura/ambiente y un historial append-only. La
+migración importa únicamente metadatos para borradores existentes y aborta si
+encuentra un borrador inseguro; no cambia los documentos ni sus snapshots. La
+sustitución exige actor ADMIN, motivo, identidad esperada, clave de idempotencia
+y CAS transaccional; solo permite documentos `BORRADOR` sin numeración,
+transiciones ni intentos/transmisiones. El nuevo borrador vuelve a construirse
+desde los snapshots inmutables de Billing. No copia tratamientos o referencias
+fiscales anteriores cuya evidencia y aplicabilidad no hayan sido verificadas.
+Este candidato no está integrado hasta aprobar sus controles.
+
+`FiscalTaxTreatmentSnapshot` y el endpoint de aplicación existentes vinculan
+una decisión aprobada a una línea electrónica, pero esa captura no determina
+por sí sola qué fecha rige para la factura, no valida la semántica fiscal
+pendiente ni habilita buildability o emisión.
 
 ADR-028 ya define la autoridad tributaria tenant-scoped. El rol global `ADMIN`
 no concede `APPLY_TREATMENT`; una aplicación requiere la capacidad tributaria
@@ -80,9 +94,13 @@ historial que requiere conciliación.
   mismo agregado; cambios de fuente o contexto generan conflicto y requieren
   conciliación. Los borradores etiquetados permanecen inmutables y en
   `BORRADOR`.
-- **Pendiente:** política de sustitución/reapertura, semántica de fecha
-  aplicable, significado de `TAX_CLASSIFICATION` y criterios fiscales para que
-  el tratamiento por línea contribuya a una preparación completa.
+- **Candidato no integrado:** sustitución acotada con historial inmutable,
+  puntero único, motivo, actor, idempotencia, control de concurrencia y
+  auditoría. No cubre reapertura de documentos que hayan alcanzado numeración,
+  intento/transmisión, resultado ambiguo, transición o estado terminal.
+- **Pendiente:** semántica de fecha aplicable, significado de
+  `TAX_CLASSIFICATION` y criterios fiscales para que el tratamiento por línea
+  contribuya a una preparación completa.
 
 ### C. Crear un agregado separado de preparación
 
@@ -95,15 +113,17 @@ Persistir propuestas y resoluciones por línea en un agregado distinto, y crear
 
 ## Estado de decisión
 
-La arquitectura persistente de la opción B se encuentra implementada por PR
-#442. Esta constatación de código no resuelve las decisiones de Producto y
-Contabilidad listadas abajo ni aprueba equivalencias o tratamientos fiscales.
-El ciclo de sustitución/reapertura continúa sin contrato. La aplicación de un
-tratamiento aprobado puede registrar únicamente la decisión, evidencia y fecha
-que un actor autorizado proporcione de forma explícita; esa captura no equivale
-a una regla general de fecha fiscal, no hace la línea aplicable de forma
-definitiva, no cambia el preflight `INCOMPLETE`/`NOT_BUILDABLE` y no autoriza
-numeración, serialización o transmisión.
+La arquitectura persistente inicial de la opción B se encuentra implementada
+por PR #442. El candidato de sustitución agrega revisiones históricas
+inmutables y exactamente un puntero activo por factura y ambiente, pero no está
+integrado ni verificado end-to-end. Estas constataciones de código no resuelven
+las decisiones de Producto y Contabilidad listadas abajo ni aprueban
+equivalencias o tratamientos fiscales. La aplicación de un tratamiento
+aprobado puede registrar únicamente la decisión, evidencia y fecha que un
+actor con capacidad tributaria vigente proporcione explícitamente; esa captura
+no equivale a una regla general de fecha fiscal, no hace la línea aplicable de
+forma definitiva, no cambia el preflight `INCOMPLETE`/`NOT_BUILDABLE` y no
+autoriza numeración, serialización o transmisión.
 
 ## Invariantes propuestos
 
@@ -129,6 +149,13 @@ numeración, serialización o transmisión.
 8. El estado de preparación y su autorización son distintos: una preparación
    completa no habilita emisión. MATIAS permanece NO-GO hasta una autorización
    y controles separados.
+9. La sustitución solo crea una revisión nueva cuando el documento activo no
+   tiene número, rango, CUFE, transición, intento ni transmisión; la revisión
+   previa y sus snapshots no se modifican ni borran. Motivo, actor, auditoría,
+   idempotencia y cambio CAS del puntero se confirman en una sola transacción.
+10. Reemplazar conserva la fuente comercial histórica de Billing, pero no
+    hereda tratamiento, clasificación o referencia fiscal no verificada; cada
+    decisión aplicable debe volver a seleccionarse con evidencia autorizada.
 
 ## Decisiones requeridas
 
@@ -136,21 +163,18 @@ Producto y Contabilidad deben confirmar:
 
 1. Si `TAX_CLASSIFICATION` representa el código DIAN de `TaxScheme/ID`, el
    tratamiento fiscal completo de la línea, o ambos como conceptos separados.
-2. La identidad por `(tenant, factura interna, ambiente)` y la recuperación
-   idempotente del borrador están implementadas por PR #442. Sigue pendiente
-   decidir qué estados permiten sustituir o reabrirlo sin borrar historia.
-3. Qué fecha determina la aplicabilidad del tratamiento aprobado cuando la
+2. Qué fecha determina la aplicabilidad del tratamiento aprobado cuando la
    factura interna y la preparación fiscal ocurren en fechas distintas. No se
    introduce `fiscalIssueInstant` ni se reserva numeración hasta que esa fecha
    se defina.
-4. Quién puede seleccionar/aplicar una decisión ya aprobada desde la UI y qué
+3. Quién puede seleccionar/aplicar una decisión ya aprobada desde la UI y qué
    evidencia es suficiente para casos gravados, exentos, excluidos, no sujetos
    o con varios tributos.
-5. Qué política se aplica a un borrador persistido cuya fuente o contexto haya
-   cambiado. Actualmente el sistema rechaza su reutilización; sustitución,
-   reapertura y conciliación automatizada siguen pendientes. Cualquier intento,
-   resultado ambiguo, transmisión o estado final debe conservar revisión y
-   conciliación explícitas.
+4. El candidato admite sustituir únicamente un borrador seguro cuando la
+   fuente/contexto requiere una nueva captura. Sigue pendiente cualquier
+   reapertura o conciliación automatizada después de numeración, intento,
+   transmisión, resultado ambiguo o estado final; tales casos permanecen
+   bloqueados y requieren conciliación explícita.
 
 ## Criterios de aceptación propuestos
 

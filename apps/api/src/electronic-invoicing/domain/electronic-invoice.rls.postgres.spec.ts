@@ -26,6 +26,7 @@ describe('electronic invoice PostgreSQL RLS', () => {
   const profileB = `rls-fe-profile-b-${suffix}`;
   const rangeA = `rls-fe-range-a-${suffix}`;
   const rangeB = `rls-fe-range-b-${suffix}`;
+  const preparationDraftA = `rls-fe-preparation-draft-a-${suffix}`;
   const tenantContext = new TenantContextService();
   const prisma = new PrismaService({
     get: (key: string) =>
@@ -55,6 +56,12 @@ describe('electronic invoice PostgreSQL RLS', () => {
     );
     await prisma.$executeRawUnsafe(
       `GRANT SELECT ON TABLE "invoices" TO "${role}"`,
+    );
+    await prisma.$executeRawUnsafe(
+      `GRANT SELECT, INSERT ON TABLE "electronic_invoice_preparation_revisions" TO "${role}"`,
+    );
+    await prisma.$executeRawUnsafe(
+      `GRANT SELECT, INSERT, UPDATE ON TABLE "electronic_invoice_preparation_currents" TO "${role}"`,
     );
 
     await prisma.tenant.createMany({
@@ -195,19 +202,104 @@ describe('electronic invoice PostgreSQL RLS', () => {
     ).rejects.toThrow();
   });
 
+  it('isolates lifecycle history by tenant and protects append-only revisions and the current pointer', async () => {
+    await createPreparationLifecycleDraft(preparationDraftA);
+
+    const tenantAState = await runAsTenant(tenantA, () =>
+      tenantPrisma.execute(async (client) => ({
+        currents: await client.electronicInvoicePreparationCurrent.findMany({
+          where: { billingInvoiceId: billingInvoiceA },
+        }),
+        revisions: await client.electronicInvoicePreparationRevision.findMany({
+          where: { billingInvoiceId: billingInvoiceA },
+        }),
+      })),
+    );
+    expect(tenantAState.currents).toMatchObject([
+      {
+        tenantId: tenantA,
+        billingInvoiceId: billingInvoiceA,
+        environment: 'PRODUCCION',
+        currentDraftId: preparationDraftA,
+        revision: 1,
+      },
+    ]);
+    expect(tenantAState.revisions).toMatchObject([
+      {
+        tenantId: tenantA,
+        billingInvoiceId: billingInvoiceA,
+        draftId: preparationDraftA,
+        action: 'BASELINE_IMPORTED',
+        actorId: null,
+      },
+    ]);
+
+    const tenantBState = await runAsTenant(tenantB, () =>
+      tenantPrisma.execute(async (client) => ({
+        currents: await client.electronicInvoicePreparationCurrent.findMany({
+          where: { billingInvoiceId: billingInvoiceA },
+        }),
+        revisions: await client.electronicInvoicePreparationRevision.findMany({
+          where: { billingInvoiceId: billingInvoiceA },
+        }),
+      })),
+    );
+    expect(tenantBState).toEqual({ currents: [], revisions: [] });
+    await expect(
+      runAsRlsRole(async (client) => ({
+        currents: await client.electronicInvoicePreparationCurrent.findMany(),
+        revisions: await client.electronicInvoicePreparationRevision.findMany(),
+      })),
+    ).resolves.toEqual({ currents: [], revisions: [] });
+
+    await expect(
+      runAsTenant(tenantA, () =>
+        tenantPrisma.execute((client) =>
+          client.electronicInvoicePreparationRevision.updateMany({
+            where: { tenantId: tenantA, draftId: preparationDraftA },
+            data: { reason: 'mutación de historial' },
+          }),
+        ),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      prisma.$executeRawUnsafe(
+        `UPDATE "electronic_invoice_preparation_revisions" SET "reason" = 'alteración histórica' WHERE "tenantId" = '${tenantA}' AND "draftId" = '${preparationDraftA}'`,
+      ),
+    ).rejects.toThrow(
+      'Electronic invoice preparation revisions are append-only',
+    );
+    await expect(
+      runAsTenant(tenantA, () =>
+        tenantPrisma.execute((client) =>
+          client.electronicInvoicePreparationCurrent.updateMany({
+            where: {
+              tenantId: tenantA,
+              billingInvoiceId: billingInvoiceA,
+              environment: 'PRODUCCION',
+              currentDraftId: preparationDraftA,
+            },
+            data: { version: 2 },
+          }),
+        ),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      prisma.$executeRawUnsafe(
+        `DELETE FROM "electronic_invoice_preparation_currents" WHERE "tenantId" = '${tenantA}' AND "billingInvoiceId" = '${billingInvoiceA}' AND "environment" = 'PRODUCCION'`,
+      ),
+    ).rejects.toThrow('The current preparation pointer cannot be deleted');
+  });
+
   it('restricts nullable fiscal units and immutable issuance state to tagged preparation drafts', async () => {
     const draftId = `rls-fe-draft-${suffix}`;
     const sourceHash = 'a'.repeat(64);
     const preparationHash = 'b'.repeat(64);
-    await runAsTenant(tenantA, () =>
-      tenantPrisma.execute(async (client) => {
-        await client.$executeRawUnsafe(
-          `INSERT INTO "facturas_electronicas" ("id", "createdAt", "updatedAt", "tenantId", "billingInvoiceId", "ambientePreparacion", "versionBorradorPreparacion", "hashOrigenPreparacion", "hashContextoPreparacion", "lineasBorradorEsperadas") VALUES ('${draftId}', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, '${tenantA}', '${billingInvoiceA}', 'PRODUCCION', 'electronic-invoice-preparation-draft/v3', '${sourceHash}', '${preparationHash}', 1)`,
-        );
-        await client.$executeRawUnsafe(
-          `INSERT INTO "lineas_facturas_electronicas" ("id", "createdAt", "tenantId", "facturaElectronicaId", "productoSnapshot", "descripcion", "unidad", "cantidad", "valorUnitario", "descuento", "subtotal", "impuestos", "total") VALUES ('rls-fe-draft-line-${suffix}', CURRENT_TIMESTAMP, '${tenantA}', '${draftId}', '{"source":"BILLING_FROZEN_LINE","sourceBillingLineId":"billing-line-a","sourceHash":"${sourceHash}"}'::jsonb, 'Borrador de preparación incompleto', NULL, 1, 100, 0, 100, 19, 119)`,
-        );
-      }),
+    await createPreparationLifecycleDraft(
+      draftId,
+      sourceHash,
+      preparationHash,
+      'HABILITACION',
     );
 
     await expect(
@@ -280,7 +372,7 @@ describe('electronic invoice PostgreSQL RLS', () => {
         ),
       ),
     ).rejects.toThrow(
-      'A persisted preparation draft must contain exactly its expected frozen Billing lines',
+      /A persisted preparation draft must contain exactly its expected frozen Billing lines|Every tagged preparation draft requires an immutable lifecycle event/,
     );
   });
 
@@ -473,6 +565,69 @@ describe('electronic invoice PostgreSQL RLS', () => {
       await client.$executeRawUnsafe(`SET LOCAL ROLE "${role}"`);
       return work(client);
     });
+  }
+
+  async function createPreparationLifecycleDraft(
+    draftId: string,
+    sourceHash = 'a'.repeat(64),
+    preparationHash = 'b'.repeat(64),
+    environment: 'HABILITACION' | 'PRODUCCION' = 'PRODUCCION',
+  ) {
+    const lineId = `${draftId}-line`;
+    await prisma.$transaction(async (tx) => {
+      await tx.facturaElectronica.create({
+        data: {
+          id: draftId,
+          tenantId: tenantA,
+          billingInvoiceId: billingInvoiceA,
+          ambientePreparacion: environment,
+          versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+          hashOrigenPreparacion: sourceHash,
+          hashContextoPreparacion: preparationHash,
+          lineasBorradorEsperadas: 1,
+          estado: 'BORRADOR',
+          lineas: {
+            create: {
+              productoSnapshot: {
+                source: 'BILLING_FROZEN_LINE',
+                sourceBillingLineId: 'billing-line-a',
+                sourceHash,
+              },
+              descripcion: 'Borrador de preparación sintético',
+              unidad: null,
+              cantidad: 1,
+              valorUnitario: 100,
+              descuento: 0,
+              subtotal: 100,
+              impuestos: 19,
+              total: 119,
+            },
+          },
+        },
+      });
+      await tx.electronicInvoicePreparationRevision.create({
+        data: {
+          id: `rls-fe-preparation-baseline-${draftId}`,
+          tenantId: tenantA,
+          billingInvoiceId: billingInvoiceA,
+          environment,
+          revision: 1,
+          draftId,
+          action: 'BASELINE_IMPORTED',
+        },
+      });
+      await tx.electronicInvoicePreparationCurrent.create({
+        data: {
+          tenantId: tenantA,
+          billingInvoiceId: billingInvoiceA,
+          environment,
+          currentDraftId: draftId,
+          revision: 1,
+          version: 1,
+        },
+      });
+    });
+    return lineId;
   }
 
   function runAsTenant<T>(

@@ -2,11 +2,13 @@ import { electronicInvoicePreparationDraftFixture } from '../test-fixtures/elect
 import {
   ElectronicInvoicePreparationApiError,
   electronicInvoicePreparationApiContract,
+  getElectronicInvoicePreparationDraftHistory,
   getPreIssueElectronicInvoicePaymentTerms,
   getElectronicInvoicePreparationDraft,
   getDraftTaxTreatmentStatus,
   applyDraftLineTaxTreatment,
   persistElectronicInvoicePreparationDraft,
+  replaceElectronicInvoicePreparationDraft,
   recordPreIssueElectronicInvoicePaymentTerms,
 } from './electronic-invoice-preparation-api';
 
@@ -93,6 +95,115 @@ describe('electronic invoice preparation API client', () => {
     await expect(
       persistElectronicInvoicePreparationDraft('invoice-a', 'HABILITACION'),
     ).rejects.toThrow('no confirma un borrador fiscal persistido válido');
+  });
+
+  it('reads a validated snapshot-free revision history for the selected environment', async () => {
+    const history = {
+      contractVersion: 'electronic-invoice-preparation-draft-history/v1',
+      billingInvoiceId: 'invoice/a',
+      environment: 'HABILITACION',
+      currentDraftId: 'draft-current',
+      currentRevision: 2,
+      canReplaceCurrent: true,
+      replacementBlockers: [],
+      revisions: [
+        {
+          revision: 1,
+          draftId: 'draft-old',
+          previousDraftId: null,
+          action: 'CREATED',
+          actorId: 'admin-a',
+          reason: null,
+          createdAt: '2026-12-13T10:00:00.000Z',
+          isCurrent: false,
+        },
+        {
+          revision: 2,
+          draftId: 'draft-current',
+          previousDraftId: 'draft-old',
+          action: 'REPLACED',
+          actorId: 'admin-a',
+          reason: 'Actualizar datos',
+          createdAt: '2026-12-13T10:10:00.000Z',
+          isCurrent: true,
+        },
+      ],
+    };
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => history,
+    } as Response);
+    const controller = new AbortController();
+
+    await expect(
+      getElectronicInvoicePreparationDraftHistory('invoice/a', 'HABILITACION', controller.signal),
+    ).resolves.toEqual(history);
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/electronic-invoicing/invoices/invoice%2Fa/preparation-draft/history?environment=HABILITACION',
+      { method: 'GET', cache: 'no-store', signal: controller.signal },
+    );
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ ...history, environment: 'PRODUCCION' }),
+    } as Response);
+    await expect(
+      getElectronicInvoicePreparationDraftHistory('invoice/a', 'HABILITACION'),
+    ).rejects.toThrow('no corresponde a la factura y ambiente');
+  });
+
+  it('submits an explicit compare-and-swap reason and idempotency key', async () => {
+    const input = {
+      expectedCurrentDraftId: 'draft-old',
+      reason: 'Actualizar contexto comercial capturado',
+      idempotencyKey: '02b0ba45-ea99-42ad-a4df-8b3e25ea3702',
+    };
+    const receipt = {
+      contractVersion: 'electronic-invoice-preparation-draft-replacement/v1',
+      billingInvoiceId: 'invoice-a',
+      environment: 'PRODUCCION',
+      id: 'draft-next',
+      replacedDraftId: 'draft-old',
+      revision: 2,
+      status: 'BORRADOR',
+      reason: input.reason,
+      createdAt: '2026-12-13T10:00:00.000Z',
+      persistence: 'CREATED',
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+      sideEffects: {
+        ledgerEntriesCreated: false,
+        numberingConsumed: false,
+        transmissionsCreated: false,
+        providerCalls: false,
+      },
+    };
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => receipt,
+    } as Response);
+
+    await expect(
+      replaceElectronicInvoicePreparationDraft('invoice-a', 'PRODUCCION', input),
+    ).resolves.toEqual(receipt);
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/electronic-invoicing/invoices/invoice-a/preparation-draft/replace?environment=PRODUCCION',
+      {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      },
+    );
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ ...receipt, replacedDraftId: 'another-draft' }),
+    } as Response);
+    await expect(
+      replaceElectronicInvoicePreparationDraft('invoice-a', 'PRODUCCION', input),
+    ).rejects.toThrow('no confirma la sustitución solicitada');
   });
 
   it('accepts nullable source decimals without converting them to a fabricated value', () => {

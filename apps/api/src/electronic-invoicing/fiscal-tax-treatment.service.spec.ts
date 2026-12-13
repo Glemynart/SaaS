@@ -193,6 +193,9 @@ describe('FiscalTaxTreatmentService', () => {
         }),
       },
       facturaElectronica: { findFirst: jest.fn() },
+      electronicInvoicePreparationCurrent: {
+        findUnique: jest.fn().mockResolvedValue({ currentDraftId: 'draft-a' }),
+      },
     };
     const tenantPrisma = {
       execute: jest.fn(
@@ -274,6 +277,35 @@ describe('FiscalTaxTreatmentService', () => {
       service.apply('actor-a', 'line-a', dto),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects treatment application from a superseded draft revision', async () => {
+    const { service, tx } = setup({
+      version: draftVersion,
+      environment: 'HABILITACION',
+      billingInvoiceId: 'billing-invoice-a',
+    });
+    tx.electronicInvoicePreparationCurrent.findUnique.mockResolvedValue({
+      currentDraftId: 'draft-newer',
+    });
+
+    await expect(service.apply('actor-a', 'line-a', dto)).rejects.toThrow(
+      'revisión fiscal actual',
+    );
+    expect(tx.invoice.findFirst).not.toHaveBeenCalled();
+    expect(
+      tx.electronicInvoicePreparationCurrent.findUnique,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          tenantId_billingInvoiceId_environment: {
+            tenantId: 'tenant-a',
+            billingInvoiceId: 'billing-invoice-a',
+            environment: 'HABILITACION',
+          },
+        },
+      }),
+    );
   });
 
   it('rejects source-line, invoice, and tenant identities that do not match Billing', () => {
@@ -403,6 +435,9 @@ describe('FiscalTaxTreatmentService', () => {
       hashOrigenPreparacion: sourceHash,
       lineasBorradorEsperadas: 1,
       lineas: [persistedBillingLine],
+    });
+    tx.electronicInvoicePreparationCurrent.findUnique.mockResolvedValue({
+      currentDraftId: 'draft-a',
     });
     tx.$queryRaw.mockResolvedValue([
       {

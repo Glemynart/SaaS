@@ -22,6 +22,8 @@ import {
   ElectronicInvoicePreparationApiError,
   recordElectronicInvoicePaymentTerms,
   persistElectronicInvoicePreparationDraft,
+  getElectronicInvoicePreparationDraftHistory,
+  replaceElectronicInvoicePreparationDraft,
   applyDraftLineTaxTreatment,
   getDraftTaxTreatmentStatus,
   type RecordFiscalPaymentTermsInput,
@@ -381,6 +383,40 @@ export function ElectronicInvoicePreparationWorkspace(props: {
             onClearPaymentTermsNotice={() => setPaymentTermsNotice(null)}
           />
           {environment && identity && (
+            <PreparationDraftHistoryPanel
+              key={`${identity.tenantId}:${identity.userId}:${props.invoiceId}:${environment}`}
+              invoiceId={props.invoiceId}
+              environment={environment}
+              tenantId={identity.tenantId}
+              userId={identity.userId}
+              onChanged={async () => {
+                await Promise.all([
+                  draftQuery.refetch(),
+                  queryClient.invalidateQueries({
+                    queryKey: [
+                      'electronic-invoicing',
+                      'preparation-draft-history',
+                      identity.tenantId,
+                      identity.userId,
+                      props.invoiceId,
+                      environment,
+                    ],
+                  }),
+                  queryClient.invalidateQueries({
+                    queryKey: [
+                      'electronic-invoicing',
+                      'draft-tax-treatment-status',
+                      identity.tenantId,
+                      identity.userId,
+                      props.invoiceId,
+                      environment,
+                    ],
+                  }),
+                ]);
+              }}
+            />
+          )}
+          {environment && identity && (
             <DraftTaxTreatmentPanel
               key={`${identity.tenantId}:${identity.userId}:${props.invoiceId}:${environment}`}
               invoiceId={props.invoiceId}
@@ -392,6 +428,171 @@ export function ElectronicInvoicePreparationWorkspace(props: {
         </>
       )}
     </main>
+  );
+}
+
+function PreparationDraftHistoryPanel({
+  invoiceId,
+  environment,
+  tenantId,
+  userId,
+  onChanged,
+}: {
+  invoiceId: string;
+  environment: PreparationEnvironment;
+  tenantId: string;
+  userId: string;
+  onChanged: () => Promise<void>;
+}) {
+  const [reason, setReason] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const historyKey = [
+    'electronic-invoicing',
+    'preparation-draft-history',
+    tenantId,
+    userId,
+    invoiceId,
+    environment,
+  ] as const;
+  const history = useQuery({
+    queryKey: historyKey,
+    queryFn: ({ signal }) =>
+      getElectronicInvoicePreparationDraftHistory(invoiceId, environment, signal),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+  const replace = useMutation({
+    mutationFn: async () => {
+      const current = history.data;
+      const currentDraftId = current?.currentDraftId;
+      if (!current || !currentDraftId || !current.canReplaceCurrent) {
+        throw new Error('El borrador actual no se puede sustituir. Actualice el historial.');
+      }
+      const idempotencyKey = globalThis.crypto.randomUUID();
+      return replaceElectronicInvoicePreparationDraft(invoiceId, environment, {
+        expectedCurrentDraftId: currentDraftId,
+        reason: reason.trim(),
+        idempotencyKey,
+      });
+    },
+    onSuccess: async (receipt) => {
+      setError(null);
+      setNotice(
+        `Borrador sustituido por la revisión ${receipt.revision}. La factura comercial y sus importes no cambiaron; no se asignó numeración ni se transmitió.`,
+      );
+      await Promise.all([history.refetch(), onChanged()]);
+    },
+    onError: (cause) => {
+      setNotice(null);
+      setError(
+        getUserFacingError(
+          cause,
+          'No se pudo sustituir el borrador. Actualice el historial antes de volver a intentarlo.',
+        ),
+      );
+      void queryClient.invalidateQueries({ queryKey: historyKey });
+    },
+  });
+
+  return (
+    <section className="space-y-3 rounded-lg border p-5" aria-labelledby="draft-history-title">
+      <div>
+        <h2 id="draft-history-title" className="font-semibold">
+          Historial de borradores fiscales
+        </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Las revisiones anteriores se conservan inmutables. La sustitución sólo cambia el puntero
+          actual y vuelve a preparar desde la factura comercial congelada.
+        </p>
+      </div>
+      {history.isLoading && <p role="status">Consultando historial…</p>}
+      {history.isError && (
+        <div role="alert" className="space-y-2">
+          <p>{getUserFacingError(history.error, 'No se pudo consultar el historial.')}</p>
+          <Button
+            variant="outline"
+            onClick={() => void history.refetch()}
+            disabled={history.isFetching}
+          >
+            {history.isFetching ? 'Actualizando…' : 'Actualizar historial'}
+          </Button>
+        </div>
+      )}
+      {history.data && (
+        <>
+          <p role="status" className="text-sm">
+            Revisión actual: {history.data.currentRevision || 'ninguna'} ·{' '}
+            {history.data.currentDraftId ?? 'sin borrador persistido'}
+          </p>
+          {history.data.revisions.length > 0 ? (
+            <ol className="space-y-2">
+              {history.data.revisions.map((revision) => (
+                <li key={revision.revision} className="rounded-md border p-3 text-sm">
+                  <p>
+                    Revisión {revision.revision} · {revision.action}
+                    {revision.isCurrent ? ' · actual' : ' · histórica'}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {new Date(revision.createdAt).toLocaleString()} · actor{' '}
+                    {revision.actorId ?? 'no identificado'}
+                  </p>
+                  {revision.reason && <p>Motivo: {revision.reason}</p>}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="text-sm text-muted-foreground">Todavía no hay revisiones persistidas.</p>
+          )}
+          {history.data.currentDraftId && (
+            <div className="space-y-2 rounded-md bg-muted/30 p-3">
+              <label htmlFor="draft-replacement-reason" className="block text-sm font-medium">
+                Motivo para sustituir el borrador actual
+              </label>
+              <textarea
+                id="draft-replacement-reason"
+                className="min-h-20 w-full rounded-md border bg-background p-2 text-sm"
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                maxLength={500}
+                disabled={replace.isPending || !history.data.canReplaceCurrent}
+              />
+              <p className="text-xs text-muted-foreground">Entre 10 y 500 caracteres.</p>
+              {!history.data.canReplaceCurrent && (
+                <p role="status" className="text-sm">
+                  No se puede sustituir: {history.data.replacementBlockers.join(', ')}.
+                </p>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                disabled={
+                  !history.data.canReplaceCurrent ||
+                  reason.trim().length < 10 ||
+                  replace.isPending ||
+                  history.isFetching
+                }
+                onClick={() => {
+                  setNotice(null);
+                  setError(null);
+                  replace.mutate();
+                }}
+              >
+                {replace.isPending ? 'Sustituyendo…' : 'Crear nueva revisión'}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

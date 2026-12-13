@@ -259,50 +259,74 @@ async function createPersistedPreparationLine(description: string) {
     ],
   } satisfies PreparationInvoiceSource;
   const sourceHash = computeBillingInvoiceSnapshotHash(tenantA, billingSource);
-  const electronicInvoice = await admin.facturaElectronica.create({
-    data: {
-      tenantId: tenantA,
-      billingInvoiceId,
-      ambientePreparacion: 'HABILITACION',
-      versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
-      hashOrigenPreparacion: sourceHash,
-      hashContextoPreparacion: 'c'.repeat(64),
-      lineasBorradorEsperadas: 1,
-      estado: 'BORRADOR',
-      moneda: 'COP',
-      subtotal: new Prisma.Decimal('100.00'),
-      impuestos: new Prisma.Decimal('19.00'),
-      total: new Prisma.Decimal('119.00'),
-      lineas: {
-        create: {
-          productServiceId: productA,
-          productoSnapshot: {
-            source: 'BILLING_FROZEN_LINE',
-            sourceBillingLineId: billingLine.id,
-            sourceHash,
-            commercialUnit: {
-              value: null,
-              source: 'NOT_CAPTURED_HISTORICALLY',
-              capturedAt: null,
+  const electronicInvoice = await admin.$transaction(async (tx) => {
+    const created = await tx.facturaElectronica.create({
+      data: {
+        tenantId: tenantA,
+        billingInvoiceId,
+        ambientePreparacion: 'HABILITACION',
+        versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+        hashOrigenPreparacion: sourceHash,
+        hashContextoPreparacion: 'c'.repeat(64),
+        lineasBorradorEsperadas: 1,
+        estado: 'BORRADOR',
+        moneda: 'COP',
+        subtotal: new Prisma.Decimal('100.00'),
+        impuestos: new Prisma.Decimal('19.00'),
+        total: new Prisma.Decimal('119.00'),
+        lineas: {
+          create: {
+            productServiceId: productA,
+            productoSnapshot: {
+              source: 'BILLING_FROZEN_LINE',
+              sourceBillingLineId: billingLine.id,
+              sourceHash,
+              commercialUnit: {
+                value: null,
+                source: 'NOT_CAPTURED_HISTORICALLY',
+                capturedAt: null,
+              },
+              fiscalUnitResolution: {
+                status: 'RESOLVED',
+                reference: { code: '94' },
+              },
             },
-            fiscalUnitResolution: {
-              status: 'RESOLVED',
-              reference: { code: '94' },
-            },
+            descripcion: description,
+            unidad: '94',
+            cantidad: new Prisma.Decimal('1.000'),
+            valorUnitario: new Prisma.Decimal('100.00'),
+            descuento: new Prisma.Decimal('0.00'),
+            porcentajeImpuesto: new Prisma.Decimal('19.00'),
+            subtotal: new Prisma.Decimal('100.00'),
+            impuestos: new Prisma.Decimal('19.00'),
+            total: new Prisma.Decimal('119.00'),
           },
-          descripcion: description,
-          unidad: '94',
-          cantidad: new Prisma.Decimal('1.000'),
-          valorUnitario: new Prisma.Decimal('100.00'),
-          descuento: new Prisma.Decimal('0.00'),
-          porcentajeImpuesto: new Prisma.Decimal('19.00'),
-          subtotal: new Prisma.Decimal('100.00'),
-          impuestos: new Prisma.Decimal('19.00'),
-          total: new Prisma.Decimal('119.00'),
         },
       },
-    },
-    select: { id: true, lineas: { select: { id: true } } },
+      select: { id: true, lineas: { select: { id: true } } },
+    });
+    await tx.electronicInvoicePreparationRevision.create({
+      data: {
+        id: `tax-treatment-baseline-${created.id}`,
+        tenantId: tenantA,
+        billingInvoiceId,
+        environment: 'HABILITACION',
+        revision: 1,
+        draftId: created.id,
+        action: 'BASELINE_IMPORTED',
+      },
+    });
+    await tx.electronicInvoicePreparationCurrent.create({
+      data: {
+        tenantId: tenantA,
+        billingInvoiceId,
+        environment: 'HABILITACION',
+        currentDraftId: created.id,
+        revision: 1,
+        version: 1,
+      },
+    });
+    return created;
   });
   const line = electronicInvoice.lineas[0];
   if (!line) throw new Error('Expected the synthetic V3 draft line.');

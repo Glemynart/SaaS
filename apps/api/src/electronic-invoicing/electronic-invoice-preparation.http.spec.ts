@@ -57,6 +57,33 @@ describe('ElectronicInvoicePreparationController HTTP', () => {
         finalIssuanceAuthorization: 'NOT_AUTHORIZED',
       });
     }),
+    readDraftHistory: jest.fn((invoiceId: string, environment?: string) =>
+      Promise.resolve({
+        contractVersion: 'electronic-invoice-preparation-draft-history/v1',
+        billingInvoiceId: invoiceId,
+        environment,
+        currentDraftId: 'draft-id',
+        currentRevision: 1,
+        canReplaceCurrent: true,
+        replacementBlockers: [],
+        revisions: [],
+      }),
+    ),
+    replaceDraft: jest.fn(
+      (invoiceId: string, environment?: string, input?: unknown) =>
+        Promise.resolve({
+          contractVersion:
+            'electronic-invoice-preparation-draft-replacement/v1',
+          billingInvoiceId: invoiceId,
+          environment,
+          id: 'draft-next',
+          replacedDraftId: 'draft-id',
+          revision: 2,
+          reason: (input as { reason?: string } | undefined)?.reason,
+          persistence: 'CREATED',
+          finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+        }),
+    ),
   };
   const authenticate = {
     canActivate(context: ExecutionContext) {
@@ -137,6 +164,67 @@ describe('ElectronicInvoicePreparationController HTTP', () => {
       preparationHash: 'b'.repeat(64),
       finalIssuanceAuthorization: 'NOT_AUTHORIZED',
     });
+  });
+
+  it('returns tenant-scoped lifecycle history only to ADMIN', async () => {
+    const response = await request(server)
+      .get(
+        '/electronic-invoicing/invoices/invoice-a/preparation-draft/history?environment=HABILITACION',
+      )
+      .expect(200);
+
+    expect(preparation.readDraftHistory).toHaveBeenCalledWith(
+      'invoice-a',
+      'HABILITACION',
+    );
+    expect(response.body).toMatchObject({
+      contractVersion: 'electronic-invoice-preparation-draft-history/v1',
+      currentDraftId: 'draft-id',
+      currentRevision: 1,
+    });
+
+    authenticatedUser = { ...authenticatedUser, rol: UserRole.OPERADOR };
+    await request(server)
+      .get(
+        '/electronic-invoicing/invoices/invoice-a/preparation-draft/history?environment=HABILITACION',
+      )
+      .expect(403);
+    expect(preparation.readDraftHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards reason and compare-and-swap identity for an ADMIN replacement', async () => {
+    const body = {
+      expectedCurrentDraftId: 'draft-id',
+      reason: 'Actualizar contexto capturado',
+      idempotencyKey: '02b0ba45-ea99-42ad-a4df-8b3e25ea3702',
+    };
+    const response = await request(server)
+      .post(
+        '/electronic-invoicing/invoices/invoice-a/preparation-draft/replace?environment=PRODUCCION',
+      )
+      .send(body)
+      .expect(201);
+
+    expect(preparation.replaceDraft).toHaveBeenCalledWith(
+      'invoice-a',
+      'PRODUCCION',
+      body,
+    );
+    expect(response.body).toMatchObject({
+      replacedDraftId: 'draft-id',
+      revision: 2,
+      reason: body.reason,
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+    });
+
+    authenticatedUser = { ...authenticatedUser, rol: UserRole.OPERADOR };
+    await request(server)
+      .post(
+        '/electronic-invoicing/invoices/invoice-a/preparation-draft/replace?environment=PRODUCCION',
+      )
+      .send(body)
+      .expect(403);
+    expect(preparation.replaceDraft).toHaveBeenCalledTimes(1);
   });
 
   it.each([undefined, 'UNKNOWN'])(

@@ -345,8 +345,22 @@ export class FiscalTaxTreatmentService {
         userId,
         TaxAuthorityCapability.CONSULT_PROPOSALS,
       );
+      const current = await tx.electronicInvoicePreparationCurrent.findUnique({
+        where: {
+          tenantId_billingInvoiceId_environment: {
+            tenantId: context.tenantId,
+            billingInvoiceId,
+            environment,
+          },
+        },
+        select: { currentDraftId: true },
+      });
+      if (!current) {
+        return { ...base, draftStatus: 'NOT_PERSISTED', lines: [] };
+      }
       const draft = await tx.facturaElectronica.findFirst({
         where: {
+          id: current.currentDraftId,
           tenantId: context.tenantId,
           billingInvoiceId,
           ambientePreparacion: environment,
@@ -529,6 +543,21 @@ export class FiscalTaxTreatmentService {
       ) {
         throw new ConflictException(
           'El tratamiento solo se puede capturar en un borrador de preparación persistido y etiquetado.',
+        );
+      }
+      const current = await tx.electronicInvoicePreparationCurrent.findUnique({
+        where: {
+          tenantId_billingInvoiceId_environment: {
+            tenantId: context.tenantId,
+            billingInvoiceId: line.facturaElectronica.billingInvoiceId,
+            environment: line.facturaElectronica.ambientePreparacion,
+          },
+        },
+        select: { currentDraftId: true },
+      });
+      if (current?.currentDraftId !== line.facturaElectronica.id) {
+        throw new ConflictException(
+          'El tratamiento sólo se puede consultar o aplicar en la revisión fiscal actual.',
         );
       }
       const billingInvoiceId = line.facturaElectronica.billingInvoiceId;

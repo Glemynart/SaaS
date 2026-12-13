@@ -258,7 +258,7 @@ async function readIssuerLocation(page: Page) {
   }>;
 }
 
-test('admin reviews a read-only fiscal preparation without changing Billing or creating fiscal effects', async ({
+test('admin views and replaces a safe fiscal preparation without changing Billing or creating fiscal effects', async ({
   page,
   browser,
 }) => {
@@ -569,6 +569,57 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
     });
     expect(updatedDraft.payment.means.declaration).not.toHaveProperty('technicalCode');
 
+    const persistDraftResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft` &&
+        response.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Guardar borrador incompleto' }).click();
+    const persistDraftResponse = await persistDraftResponsePromise;
+    expect(persistDraftResponse.status()).toBe(200);
+    await expect(
+      page.getByRole('heading', { name: 'Historial de borradores fiscales' }),
+    ).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Revisión actual: 1' })).toBeVisible();
+    await expect(page.getByText(/Revisión 1 · CREATED · actual/)).toBeVisible();
+
+    await page
+      .getByLabel('Motivo para sustituir el borrador actual')
+      .fill('Actualizar la preparación con el contexto fiscal vigente');
+    const replacementResponsePromise = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname ===
+          `/api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft/replace` &&
+        response.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Crear nueva revisión' }).click();
+    const replacementResponse = await replacementResponsePromise;
+    expect(replacementResponse.status()).toBe(200);
+    const replacement = (await replacementResponse.json()) as {
+      id: string;
+      replacedDraftId: string;
+      revision: number;
+      status: string;
+      finalIssuanceAuthorization: string;
+      sideEffects: Record<string, false>;
+    };
+    expect(replacement).toMatchObject({
+      revision: 2,
+      status: 'BORRADOR',
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+      sideEffects: {
+        ledgerEntriesCreated: false,
+        numberingConsumed: false,
+        transmissionsCreated: false,
+        providerCalls: false,
+      },
+    });
+    expect(replacement.id).not.toBe(replacement.replacedDraftId);
+    await expect(page.getByRole('status').filter({ hasText: 'Revisión actual: 2' })).toBeVisible();
+    await expect(page.getByText(/Revisión 1 · CREATED · histórica/)).toBeVisible();
+    await expect(page.getByText(/Revisión 2 · REPLACED · actual/)).toBeVisible();
+
     const crossTenantResponse = await page.evaluate(async (invoiceId) => {
       const response = await fetch(
         `/api/electronic-invoicing/invoices/${encodeURIComponent(invoiceId)}/preparation-draft?environment=HABILITACION`,
@@ -606,6 +657,8 @@ test('admin reviews a read-only fiscal preparation without changing Billing or c
     expect(after).toEqual(before);
     expect(fiscalMutations).toEqual([
       `POST /api/electronic-invoicing/invoices/${invoiceA.id}/payment-declaration`,
+      `POST /api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft`,
+      `POST /api/electronic-invoicing/invoices/${invoiceA.id}/preparation-draft/replace`,
     ]);
   } finally {
     if (pageB) await pageB.close();
