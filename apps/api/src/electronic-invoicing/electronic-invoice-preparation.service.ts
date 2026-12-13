@@ -92,18 +92,16 @@ export class ElectronicInvoicePreparationService {
             throw new NotFoundException('Factura origen no encontrada.');
           }
 
-          const identity = {
-            tenantId_billingInvoiceId_environment: {
-              tenantId: context.tenantId,
-              billingInvoiceId: invoiceId,
-              environment,
-            },
-          };
-          const current =
-            await prisma.electronicInvoicePreparationCurrent.findUnique({
-              where: identity,
-              select: { currentDraftId: true, revision: true },
-            });
+          const [current] = await prisma.$queryRaw<
+            { currentDraftId: string; revision: number; version: number }[]
+          >`
+            SELECT "currentDraftId", "revision", "version"
+              FROM "electronic_invoice_preparation_currents"
+             WHERE "tenantId" = ${context.tenantId}
+               AND "billingInvoiceId" = ${invoiceId}
+               AND "environment" = ${environment}::"AmbienteEmisorElectronico"
+             FOR UPDATE
+          `;
           const draft = await this.buildDraft(invoiceId, environment);
 
           if (current) {
@@ -208,7 +206,10 @@ export class ElectronicInvoicePreparationService {
             'CREATED',
           );
         },
-        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+        // The Billing row lock serializes persist/replacement. READ COMMITTED
+        // ensures a request that waited for that lock sees the pointer committed
+        // by the winner instead of reusing a superseded repeatable-read snapshot.
+        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
       );
     } catch (error) {
       if (!isUniqueConstraintError(error)) throw error;
@@ -1451,18 +1452,23 @@ export class ElectronicInvoicePreparationService {
             'Se requiere rol ADMIN para guardar el borrador fiscal.',
           );
         }
+        const [lockedInvoice] = await prisma.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "invoices"
+           WHERE "id" = ${invoiceId} AND "tenantId" = ${context.tenantId}
+           FOR UPDATE
+        `;
+        if (!lockedInvoice) {
+          throw new NotFoundException('Factura origen no encontrada.');
+        }
         const draft = await this.buildDraft(invoiceId, environment);
-        const current =
-          await prisma.electronicInvoicePreparationCurrent.findUnique({
-            where: {
-              tenantId_billingInvoiceId_environment: {
-                tenantId: context.tenantId,
-                billingInvoiceId: invoiceId,
-                environment,
-              },
-            },
-            select: { currentDraftId: true },
-          });
+        const [current] = await prisma.$queryRaw<{ currentDraftId: string }[]>`
+          SELECT "currentDraftId"
+            FROM "electronic_invoice_preparation_currents"
+           WHERE "tenantId" = ${context.tenantId}
+             AND "billingInvoiceId" = ${invoiceId}
+             AND "environment" = ${environment}::"AmbienteEmisorElectronico"
+           FOR UPDATE
+        `;
         const existing = current
           ? await prisma.facturaElectronica.findFirst({
               where: {
@@ -1485,7 +1491,7 @@ export class ElectronicInvoicePreparationService {
           environment,
         );
       },
-      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
     );
   }
   private reusePersistedDraft(

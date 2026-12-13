@@ -495,15 +495,77 @@ export class FiscalTaxTreatmentService {
         userId,
         TaxAuthorityCapability.APPLY_TREATMENT,
       );
-      const locked = await tx.$queryRaw<{ id: string }[]>`
-        SELECT line."id"
-        FROM "lineas_facturas_electronicas" AS line
-        JOIN "facturas_electronicas" AS invoice
-          ON invoice."id" = line."facturaElectronicaId" AND invoice."tenantId" = line."tenantId"
-        WHERE line."id" = ${lineId} AND line."tenantId" = ${context.tenantId}
-        FOR UPDATE OF line, invoice
+      const [candidate] = await tx.$queryRaw<
+        {
+          lineId: string;
+          draftId: string;
+          billingInvoiceId: string | null;
+          environment: string | null;
+        }[]
+      >`
+        SELECT line."id" AS "lineId", invoice."id" AS "draftId",
+               invoice."billingInvoiceId", invoice."ambientePreparacion" AS "environment"
+          FROM "lineas_facturas_electronicas" AS line
+          JOIN "facturas_electronicas" AS invoice
+            ON invoice."id" = line."facturaElectronicaId"
+           AND invoice."tenantId" = line."tenantId"
+         WHERE line."id" = ${lineId}
+           AND line."tenantId" = ${context.tenantId}
       `;
-      if (!locked[0])
+      if (!candidate)
+        throw new NotFoundException(
+          'La línea de factura electrónica no existe.',
+        );
+      if (
+        !candidate.billingInvoiceId ||
+        (candidate.environment !== 'HABILITACION' &&
+          candidate.environment !== 'PRODUCCION')
+      ) {
+        throw new ConflictException(
+          'El tratamiento solo se puede capturar en un borrador de preparación persistido y etiquetado.',
+        );
+      }
+
+      // Draft replacement uses the same Billing → current-pointer lock order.
+      // Taking both locks before the line/document prevents a concurrent
+      // replacement from superseding this draft between validation and insert.
+      const [lockedBillingInvoice] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "invoices"
+         WHERE "id" = ${candidate.billingInvoiceId}
+           AND "tenantId" = ${context.tenantId}
+         FOR UPDATE
+      `;
+      if (!lockedBillingInvoice) {
+        throw new NotFoundException('Factura origen no encontrada.');
+      }
+      const [current] = await tx.$queryRaw<{ currentDraftId: string }[]>`
+        SELECT "currentDraftId"
+          FROM "electronic_invoice_preparation_currents"
+         WHERE "tenantId" = ${context.tenantId}
+           AND "billingInvoiceId" = ${candidate.billingInvoiceId}
+           AND "environment" = ${candidate.environment}::"AmbienteEmisorElectronico"
+         FOR UPDATE
+      `;
+      if (current?.currentDraftId !== candidate.draftId) {
+        throw new ConflictException(
+          'El tratamiento sólo se puede consultar o aplicar en la revisión fiscal actual.',
+        );
+      }
+
+      const [lockedLine] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT line."id"
+          FROM "lineas_facturas_electronicas" AS line
+          JOIN "facturas_electronicas" AS invoice
+            ON invoice."id" = line."facturaElectronicaId"
+           AND invoice."tenantId" = line."tenantId"
+         WHERE line."id" = ${lineId}
+           AND line."tenantId" = ${context.tenantId}
+           AND invoice."id" = ${candidate.draftId}
+           AND invoice."billingInvoiceId" = ${candidate.billingInvoiceId}
+           AND invoice."ambientePreparacion" = ${candidate.environment}::"AmbienteEmisorElectronico"
+         FOR UPDATE OF line, invoice
+      `;
+      if (!lockedLine)
         throw new NotFoundException(
           'La línea de factura electrónica no existe.',
         );
@@ -529,6 +591,16 @@ export class FiscalTaxTreatmentService {
           'La línea de factura electrónica no existe.',
         );
       if (
+        line.facturaElectronica.id !== candidate.draftId ||
+        line.facturaElectronica.billingInvoiceId !==
+          candidate.billingInvoiceId ||
+        line.facturaElectronica.ambientePreparacion !== candidate.environment
+      ) {
+        throw new ConflictException(
+          'La identidad de la línea fiscal cambió durante la validación.',
+        );
+      }
+      if (
         line.facturaElectronica.estado !== EstadoFacturaElectronica.BORRADOR
       ) {
         throw new ConflictException(
@@ -543,21 +615,6 @@ export class FiscalTaxTreatmentService {
       ) {
         throw new ConflictException(
           'El tratamiento solo se puede capturar en un borrador de preparación persistido y etiquetado.',
-        );
-      }
-      const current = await tx.electronicInvoicePreparationCurrent.findUnique({
-        where: {
-          tenantId_billingInvoiceId_environment: {
-            tenantId: context.tenantId,
-            billingInvoiceId: line.facturaElectronica.billingInvoiceId,
-            environment: line.facturaElectronica.ambientePreparacion,
-          },
-        },
-        select: { currentDraftId: true },
-      });
-      if (current?.currentDraftId !== line.facturaElectronica.id) {
-        throw new ConflictException(
-          'El tratamiento sólo se puede consultar o aplicar en la revisión fiscal actual.',
         );
       }
       const billingInvoiceId = line.facturaElectronica.billingInvoiceId;

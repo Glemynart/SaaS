@@ -97,7 +97,16 @@ function makeFixture(
     metadata: Record<string, unknown>;
   } | null = null;
   const prisma = {
-    $queryRaw: jest.fn().mockResolvedValue([{ id: 'invoice-a' }]),
+    $queryRaw: jest.fn().mockImplementation((parts: TemplateStringsArray) => {
+      const query = parts.join('');
+      if (query.includes('FROM "invoices"')) {
+        return Promise.resolve([{ id: 'invoice-a' }]);
+      }
+      if (query.includes('FROM "electronic_invoice_preparation_currents"')) {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve([]);
+    }),
     electronicInvoicePreparationCurrent: {
       findUnique: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
@@ -315,7 +324,7 @@ describe('ElectronicInvoicePreparationService', () => {
 
     expect(f.getTransactionStarts()).toBe(1);
     expect(f.getTransactionOptions()).toEqual({
-      isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+      isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
     });
     const existingDraftQuery = f.getCapturedExistingDraftQuery();
     expect(existingDraftQuery).not.toBeNull();
@@ -777,12 +786,15 @@ describe('ElectronicInvoicePreparationService', () => {
   });
   it('reuses the same tagged draft idempotently and never creates a replacement', async () => {
     const f = makeFixture();
-    f.prisma.electronicInvoicePreparationCurrent.findUnique.mockResolvedValueOnce(
-      {
-        currentDraftId: 'persisted-draft-a',
-        revision: 1,
-      },
-    );
+    f.prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 'invoice-a' }])
+      .mockResolvedValueOnce([
+        {
+          currentDraftId: 'persisted-draft-a',
+          revision: 1,
+          version: 1,
+        },
+      ]);
     const preview = await f.service.buildDraft('invoice-a', 'HABILITACION');
     f.prisma.facturaElectronica.findFirst.mockResolvedValueOnce({
       id: 'persisted-draft-a',
@@ -809,17 +821,96 @@ describe('ElectronicInvoicePreparationService', () => {
     expect(f.audit.log).not.toHaveBeenCalled();
   });
 
+  it('reads the post-lock current pointer after a concurrent replacement wins the Billing lock', async () => {
+    const f = makeFixture();
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-13T15:00:00.000Z'));
+    try {
+      const preview = await f.service.buildDraft('invoice-a', 'PRODUCCION');
+      const pointerAtTransactionSnapshot = {
+        currentDraftId: 'draft-before-replacement',
+        revision: 1,
+        version: 1,
+      };
+      let committedPointer = pointerAtTransactionSnapshot;
+      const observedLockQueries: string[] = [];
+      f.prisma.$queryRaw.mockImplementation((parts: TemplateStringsArray) => {
+        const query = parts.join('');
+        observedLockQueries.push(query);
+        if (query.includes('FROM "invoices"')) {
+          // Model a replacement that held the Billing lock first and
+          // committed its pointer update before this request acquires it.
+          committedPointer = {
+            currentDraftId: 'draft-after-replacement',
+            revision: 2,
+            version: 2,
+          };
+          return Promise.resolve([{ id: 'invoice-a' }]);
+        }
+        if (query.includes('FROM "electronic_invoice_preparation_currents"')) {
+          return Promise.resolve([
+            f.getTransactionOptions()?.isolationLevel ===
+            Prisma.TransactionIsolationLevel.RepeatableRead
+              ? pointerAtTransactionSnapshot
+              : committedPointer,
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+      f.prisma.facturaElectronica.findFirst.mockImplementation(
+        (args: { where: { id: string } }) => ({
+          id: args.where.id,
+          estado: 'BORRADOR',
+          createdAt: new Date('2026-12-13T15:00:00.000Z'),
+          ambientePreparacion: 'PRODUCCION',
+          versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+          hashOrigenPreparacion: preview.context.billingSnapshotHash,
+          hashContextoPreparacion: preview.context.sourceHash,
+          lineasBorradorEsperadas: preview.lines.length,
+          lineas: preview.lines.map((line) =>
+            persistedDraftLine(
+              preview.context.billingSnapshotHash,
+              line.sourceBillingLineId,
+            ),
+          ),
+          transmisiones: [],
+        }),
+      );
+
+      const receipt = await f.service.persistDraft('invoice-a', 'PRODUCCION');
+
+      expect(receipt).toMatchObject({
+        id: 'draft-after-replacement',
+        persistence: 'REUSED',
+      });
+      expect(receipt.id).not.toBe(pointerAtTransactionSnapshot.currentDraftId);
+      expect(f.getTransactionOptions()).toEqual({
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+      });
+      expect(observedLockQueries[0]).toContain('FROM "invoices"');
+      expect(observedLockQueries[0]).toContain('FOR UPDATE');
+      expect(observedLockQueries[1]).toContain(
+        'FROM "electronic_invoice_preparation_currents"',
+      );
+      expect(observedLockQueries[1]).toContain('FOR UPDATE');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('refuses same-environment reuse when the real preparation context changes', async () => {
     const f = makeFixture();
     jest.useFakeTimers().setSystemTime(new Date('2026-12-12T15:00:00.000Z'));
     try {
       const original = await f.service.buildDraft('invoice-a', 'HABILITACION');
-      f.prisma.electronicInvoicePreparationCurrent.findUnique.mockResolvedValueOnce(
-        {
-          currentDraftId: 'persisted-draft-a',
-          revision: 1,
-        },
-      );
+      f.prisma.$queryRaw
+        .mockResolvedValueOnce([{ id: 'invoice-a' }])
+        .mockResolvedValueOnce([
+          {
+            currentDraftId: 'persisted-draft-a',
+            revision: 1,
+            version: 1,
+          },
+        ]);
       f.prisma.facturaElectronica.findFirst.mockResolvedValueOnce({
         id: 'persisted-draft-a',
         estado: 'BORRADOR',
@@ -911,12 +1002,15 @@ describe('ElectronicInvoicePreparationService', () => {
         expectedCount -= 1;
         break;
     }
-    f.prisma.electronicInvoicePreparationCurrent.findUnique.mockResolvedValueOnce(
-      {
-        currentDraftId: 'persisted-draft-a',
-        revision: 1,
-      },
-    );
+    f.prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 'invoice-a' }])
+      .mockResolvedValueOnce([
+        {
+          currentDraftId: 'persisted-draft-a',
+          revision: 1,
+          version: 1,
+        },
+      ]);
     f.prisma.facturaElectronica.findFirst.mockResolvedValueOnce({
       id: 'persisted-draft-a',
       estado: 'BORRADOR',
@@ -954,9 +1048,13 @@ describe('ElectronicInvoicePreparationService', () => {
       lineas: [persistedDraftLine(preview.context.billingSnapshotHash)],
       transmisiones: [],
     };
-    f.prisma.electronicInvoicePreparationCurrent.findUnique
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ currentDraftId: persisted.id, revision: 1 });
+    f.prisma.$queryRaw
+      .mockResolvedValueOnce([{ id: 'invoice-a' }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'invoice-a' }])
+      .mockResolvedValueOnce([
+        { currentDraftId: persisted.id, revision: 1, version: 1 },
+      ]);
     f.prisma.facturaElectronica.findFirst
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce(persisted);

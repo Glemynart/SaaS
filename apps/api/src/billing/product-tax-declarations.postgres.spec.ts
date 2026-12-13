@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   InvoiceStatus,
   Prisma,
@@ -335,6 +335,250 @@ async function createPersistedPreparationLine(description: string) {
     lineId: line.id,
     billingInvoiceId,
   };
+}
+
+function deferred() {
+  let resolveReached!: () => void;
+  let resolveRelease!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    resolveReached = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    resolveRelease = resolve;
+  });
+  return { reached, release: resolveRelease, wait: resolveReached, released };
+}
+
+async function replacePreparationDraftForRace(input: {
+  billingInvoiceId: string;
+  expectedCurrentDraftId: string;
+}) {
+  return inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+    admin.$transaction(async (tx) => {
+      const [lockedInvoice] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "invoices"
+         WHERE "id" = ${input.billingInvoiceId} AND "tenantId" = ${tenantA}
+         FOR UPDATE
+      `;
+      if (!lockedInvoice) throw new Error('Synthetic Billing invoice missing.');
+      const [current] = await tx.$queryRaw<
+        { currentDraftId: string; revision: number; version: number }[]
+      >`
+        SELECT "currentDraftId", "revision", "version"
+          FROM "electronic_invoice_preparation_currents"
+         WHERE "tenantId" = ${tenantA}
+           AND "billingInvoiceId" = ${input.billingInvoiceId}
+           AND "environment" = 'HABILITACION'::"AmbienteEmisorElectronico"
+         FOR UPDATE
+      `;
+      if (!current || current.currentDraftId !== input.expectedCurrentDraftId) {
+        throw new Error('Synthetic current draft changed unexpectedly.');
+      }
+      const previous = await tx.facturaElectronica.findUniqueOrThrow({
+        where: { id: current.currentDraftId },
+        select: {
+          hashOrigenPreparacion: true,
+          moneda: true,
+          subtotal: true,
+          impuestos: true,
+          total: true,
+          lineas: {
+            select: {
+              productServiceId: true,
+              productoSnapshot: true,
+              descripcion: true,
+              unidad: true,
+              cantidad: true,
+              valorUnitario: true,
+              descuento: true,
+              porcentajeImpuesto: true,
+              subtotal: true,
+              impuestos: true,
+              total: true,
+            },
+          },
+        },
+      });
+      const replacementId = randomUUID();
+      const idempotencyKey = randomUUID();
+      const requestHash = createHash('sha256')
+        .update(`test-only replacement:${replacementId}`)
+        .digest('hex');
+      const reason = 'Synthetic concurrency test replacement';
+      const created = await tx.facturaElectronica.create({
+        data: {
+          id: replacementId,
+          tenantId: tenantA,
+          billingInvoiceId: input.billingInvoiceId,
+          ambientePreparacion: 'HABILITACION',
+          versionBorradorPreparacion: 'electronic-invoice-preparation-draft/v3',
+          hashOrigenPreparacion: previous.hashOrigenPreparacion,
+          hashContextoPreparacion: createHash('sha256')
+            .update(`test-only context:${replacementId}`)
+            .digest('hex'),
+          lineasBorradorEsperadas: previous.lineas.length,
+          estado: 'BORRADOR',
+          moneda: previous.moneda,
+          subtotal: previous.subtotal,
+          impuestos: previous.impuestos,
+          total: previous.total,
+          lineas: {
+            create: previous.lineas.map((line) => ({
+              tenantId: tenantA,
+              productServiceId: line.productServiceId,
+              productoSnapshot: line.productoSnapshot ?? Prisma.JsonNull,
+              descripcion: line.descripcion,
+              unidad: line.unidad,
+              cantidad: line.cantidad,
+              valorUnitario: line.valorUnitario,
+              descuento: line.descuento,
+              porcentajeImpuesto: line.porcentajeImpuesto,
+              subtotal: line.subtotal,
+              impuestos: line.impuestos,
+              total: line.total,
+            })),
+          },
+        },
+        select: { id: true },
+      });
+      const auditEvent = await audit.log(
+        {
+          tenantId: tenantA,
+          userId: adminA,
+          action: 'ELECTRONIC_INVOICE_PREPARATION_DRAFT_REPLACED',
+          entityType: 'FacturaElectronica',
+          entityId: created.id,
+          idempotencyKey: `test-only-preparation-replacement:${idempotencyKey}`,
+          metadata: {
+            billingInvoiceId: input.billingInvoiceId,
+            environment: 'HABILITACION',
+            replacedDraftId: current.currentDraftId,
+            replacementDraftId: created.id,
+            revision: current.revision + 1,
+            reason,
+            numberingConsumed: false,
+            providerCall: false,
+          },
+        },
+        tx,
+      );
+      await tx.electronicInvoicePreparationRevision.create({
+        data: {
+          tenantId: tenantA,
+          billingInvoiceId: input.billingInvoiceId,
+          environment: 'HABILITACION',
+          revision: current.revision + 1,
+          draftId: created.id,
+          previousDraftId: current.currentDraftId,
+          action: 'REPLACED',
+          actorId: adminA,
+          reason,
+          idempotencyKey,
+          requestHash,
+          auditEventId: auditEvent.id,
+        },
+      });
+      const changed = await tx.electronicInvoicePreparationCurrent.updateMany({
+        where: {
+          tenantId: tenantA,
+          billingInvoiceId: input.billingInvoiceId,
+          environment: 'HABILITACION',
+          currentDraftId: current.currentDraftId,
+          revision: current.revision,
+          version: current.version,
+        },
+        data: {
+          currentDraftId: created.id,
+          revision: current.revision + 1,
+          version: current.version + 1,
+        },
+      });
+      if (changed.count !== 1) {
+        throw new Error('Synthetic lifecycle pointer compare-and-set failed.');
+      }
+      return created.id;
+    }),
+  );
+}
+
+function fiscalTreatmentServicePausedAt(
+  stage: 'candidate' | 'current-pointer',
+) {
+  const barrier = deferred();
+  let paused = false;
+  const gatedTenantPrisma = {
+    execute: (
+      work: (tx: Prisma.TransactionClient, context: never) => Promise<unknown>,
+      options?: { isolationLevel?: Prisma.TransactionIsolationLevel },
+    ) =>
+      tenantPrisma.execute((tx, context) => {
+        const raw = tx.$queryRaw.bind(tx) as (
+          ...args: unknown[]
+        ) => Promise<unknown>;
+        const wrapped = new Proxy(tx, {
+          get(target, property) {
+            if (property === '$queryRaw') {
+              return async (
+                strings: TemplateStringsArray,
+                ...values: unknown[]
+              ) => {
+                const result = await raw(strings, ...values);
+                const query = strings.join('');
+                const isCandidateRead =
+                  query.includes(
+                    'FROM "lineas_facturas_electronicas" AS line',
+                  ) && !query.includes('FOR UPDATE');
+                const isPointerLock =
+                  query.includes(
+                    'FROM "electronic_invoice_preparation_currents"',
+                  ) && query.includes('FOR UPDATE');
+                if (
+                  !paused &&
+                  ((stage === 'candidate' && isCandidateRead) ||
+                    (stage === 'current-pointer' && isPointerLock))
+                ) {
+                  paused = true;
+                  barrier.wait();
+                  await barrier.released;
+                }
+                return result;
+              };
+            }
+            const value = Reflect.get(target, property, target) as unknown;
+            return typeof value === 'function'
+              ? (value as (...args: never[]) => unknown).bind(target)
+              : value;
+          },
+        });
+        return work(wrapped, context as never);
+      }, options),
+  } as unknown as TenantPrismaService;
+  return {
+    service: new FiscalTaxTreatmentService(
+      gatedTenantPrisma,
+      capabilities,
+      audit,
+    ),
+    reached: barrier.reached,
+    release: barrier.release,
+  };
+}
+
+async function waitUntilInvoiceLockIsBlocked(): Promise<void> {
+  const timeoutAt = Date.now() + 5000;
+  while (Date.now() < timeoutAt) {
+    const [activity] = await admin.$queryRaw<{ waiting: number }[]>`
+      SELECT COUNT(*)::int AS waiting
+        FROM pg_catalog.pg_stat_activity
+       WHERE pid <> pg_backend_pid()
+         AND wait_event_type = 'Lock'
+         AND query ILIKE '%FROM "invoices"%'
+         AND query ILIKE '%FOR UPDATE%'
+    `;
+    if ((activity?.waiting ?? 0) > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('Replacement did not wait on the locked Billing invoice.');
 }
 
 const describeWithIsolatedRuntime = hasIsolatedRuntimeConfig
@@ -2229,6 +2473,147 @@ describeWithIsolatedRuntime(
         }),
       );
     });
+
+    it('rejects treatment when draft replacement wins between identity read and locks', async () => {
+      const declaration = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        service.create(adminA, productA, proposal(randomUUID(), 'RACE-03')),
+      );
+      const decision = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () =>
+          review.decide(reviewerA, productA, declaration.id, {
+            idempotencyKey: randomUUID(),
+            action: 'APPROVE',
+            reason: 'Synthetic approval for replacement race',
+            applicabilityEvidenceId,
+            validFrom: '2026-12-01',
+            validUntil: '2027-12-31',
+          }),
+      );
+      const line = await createPersistedPreparationLine(
+        'Synthetic treatment line where replacement wins',
+      );
+      const gated = fiscalTreatmentServicePausedAt('candidate');
+      const applying = inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+        gated.service.apply(reviewerA, line.lineId, {
+          decisionId: decision.id,
+          applicabilityEvidenceId,
+          applicableOn: '2026-12-05',
+        }),
+      );
+      let replacementDraftId: string;
+      try {
+        await gated.reached;
+        replacementDraftId = await replacePreparationDraftForRace({
+          billingInvoiceId: line.billingInvoiceId,
+          expectedCurrentDraftId: line.electronicInvoiceId,
+        });
+      } finally {
+        gated.release();
+      }
+
+      await expect(applying).rejects.toThrow('revisión fiscal actual');
+      expect(
+        await admin.fiscalTaxTreatmentSnapshot.count({
+          where: { tenantId: tenantA, electronicInvoiceLineId: line.lineId },
+        }),
+      ).toBe(0);
+      await expect(
+        admin.electronicInvoicePreparationCurrent.findUniqueOrThrow({
+          where: {
+            tenantId_billingInvoiceId_environment: {
+              tenantId: tenantA,
+              billingInvoiceId: line.billingInvoiceId,
+              environment: 'HABILITACION',
+            },
+          },
+          select: { currentDraftId: true },
+        }),
+      ).resolves.toMatchObject({ currentDraftId: replacementDraftId });
+    }, 15000);
+
+    it('holds Billing and current-pointer locks until treatment commits before replacement', async () => {
+      const declaration = await inTenant(tenantA, adminA, UserRole.ADMIN, () =>
+        service.create(adminA, productA, proposal(randomUUID(), 'RACE-04')),
+      );
+      const decision = await inTenant(
+        tenantA,
+        reviewerA,
+        UserRole.OPERADOR,
+        () =>
+          review.decide(reviewerA, productA, declaration.id, {
+            idempotencyKey: randomUUID(),
+            action: 'APPROVE',
+            reason: 'Synthetic approval for apply-first race',
+            applicabilityEvidenceId,
+            validFrom: '2026-12-01',
+            validUntil: '2027-12-31',
+          }),
+      );
+      const line = await createPersistedPreparationLine(
+        'Synthetic treatment line where apply wins',
+      );
+      const gated = fiscalTreatmentServicePausedAt('current-pointer');
+      const applying = inTenant(tenantA, reviewerA, UserRole.OPERADOR, () =>
+        gated.service.apply(reviewerA, line.lineId, {
+          decisionId: decision.id,
+          applicabilityEvidenceId,
+          applicableOn: '2026-12-05',
+        }),
+      );
+      let replacementFinished = false;
+      let replacing!: Promise<string>;
+      try {
+        await gated.reached;
+        replacing = replacePreparationDraftForRace({
+          billingInvoiceId: line.billingInvoiceId,
+          expectedCurrentDraftId: line.electronicInvoiceId,
+        }).finally(() => {
+          replacementFinished = true;
+        });
+        await waitUntilInvoiceLockIsBlocked();
+        expect(replacementFinished).toBe(false);
+      } finally {
+        gated.release();
+      }
+
+      const [snapshot, replacementDraftId] = await Promise.all([
+        applying,
+        replacing,
+      ]);
+      expect(snapshot.idempotentReplay).toBe(false);
+      expect(
+        await admin.fiscalTaxTreatmentSnapshot.count({
+          where: { tenantId: tenantA, electronicInvoiceLineId: line.lineId },
+        }),
+      ).toBe(1);
+      const current =
+        await admin.electronicInvoicePreparationCurrent.findUniqueOrThrow({
+          where: {
+            tenantId_billingInvoiceId_environment: {
+              tenantId: tenantA,
+              billingInvoiceId: line.billingInvoiceId,
+              environment: 'HABILITACION',
+            },
+          },
+          select: { currentDraftId: true },
+        });
+      expect(current.currentDraftId).toBe(replacementDraftId);
+      const replacement = await admin.facturaElectronica.findUniqueOrThrow({
+        where: { id: replacementDraftId },
+        select: { lineas: { select: { id: true } } },
+      });
+      expect(
+        await admin.fiscalTaxTreatmentSnapshot.count({
+          where: {
+            tenantId: tenantA,
+            electronicInvoiceLineId: replacement.lineas[0]?.id ?? '',
+          },
+        }),
+      ).toBe(0);
+    }, 15000);
 
     it('does not apply pending proposals retroactively or change Billing, Ledger, or numbering', async () => {
       const before = {

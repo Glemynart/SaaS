@@ -115,8 +115,39 @@ describe('FiscalTaxTreatmentService', () => {
     readonly billingInvoiceId: string | null;
     readonly lineSnapshot?: unknown;
   }) {
+    let currentDraftId = 'draft-a';
+    let productLockExists = true;
     const tx = {
-      $queryRaw: jest.fn().mockResolvedValue([{ id: 'line-a' }]),
+      $queryRaw: jest.fn().mockImplementation((parts: TemplateStringsArray) => {
+        const query = parts.join('');
+        if (
+          query.includes('FROM "lineas_facturas_electronicas" AS line') &&
+          query.includes('FOR UPDATE OF line, invoice')
+        ) {
+          return [{ id: 'line-a' }];
+        }
+        if (query.includes('FROM "lineas_facturas_electronicas" AS line')) {
+          return [
+            {
+              lineId: 'line-a',
+              draftId: 'draft-a',
+              billingInvoiceId: input.billingInvoiceId,
+              environment: input.environment,
+            },
+          ];
+        }
+        if (query.includes('FROM "invoices"')) {
+          return input.billingInvoiceId ? [{ id: input.billingInvoiceId }] : [];
+        }
+        if (query.includes('FROM "electronic_invoice_preparation_currents"')) {
+          return currentDraftId ? [{ currentDraftId }] : [];
+        }
+        if (query.includes('FROM "product_services"')) {
+          return productLockExists ? [{ id: 'product-a' }] : [];
+        }
+        if (query.includes('find_fiscal_treatment_snapshot')) return [];
+        return [];
+      }),
       lineaFacturaElectronica: {
         findFirst: jest.fn().mockResolvedValue({
           id: 'line-a',
@@ -217,7 +248,17 @@ describe('FiscalTaxTreatmentService', () => {
       capabilities as unknown as TaxAuthorityCapabilityService,
       audit as unknown as AuditService,
     );
-    return { service, tx, capabilities };
+    return {
+      service,
+      tx,
+      capabilities,
+      setCurrentDraftId: (draftId: string) => {
+        currentDraftId = draftId;
+      },
+      setProductLockExists: (exists: boolean) => {
+        productLockExists = exists;
+      },
+    };
   }
 
   it('rejects legacy BORRADOR lines without a persisted V3 preparation identity', async () => {
@@ -237,11 +278,7 @@ describe('FiscalTaxTreatmentService', () => {
       'actor-a',
       TaxAuthorityCapability.APPLY_TREATMENT,
     );
-    expect(tx.lineaFacturaElectronica.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'line-a', tenantId: 'tenant-a' },
-      }),
-    );
+    expect(tx.lineaFacturaElectronica.findFirst).not.toHaveBeenCalled();
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
   });
 
@@ -260,52 +297,36 @@ describe('FiscalTaxTreatmentService', () => {
     await expect(
       service.apply('actor-a', 'line-a', dto),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(4);
   });
 
   it('allows a tagged draft line through to tenant-scoped product validation', async () => {
-    const { service, tx } = setup({
+    const { service, tx, setProductLockExists } = setup({
       version: draftVersion,
       environment: 'PRODUCCION',
       billingInvoiceId: 'billing-invoice-a',
     });
-    tx.$queryRaw
-      .mockResolvedValueOnce([{ id: 'line-a' }])
-      .mockResolvedValueOnce([]);
+    setProductLockExists(false);
 
     await expect(
       service.apply('actor-a', 'line-a', dto),
     ).rejects.toBeInstanceOf(NotFoundException);
-    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(5);
   });
 
   it('rejects treatment application from a superseded draft revision', async () => {
-    const { service, tx } = setup({
+    const { service, tx, setCurrentDraftId } = setup({
       version: draftVersion,
       environment: 'HABILITACION',
       billingInvoiceId: 'billing-invoice-a',
     });
-    tx.electronicInvoicePreparationCurrent.findUnique.mockResolvedValue({
-      currentDraftId: 'draft-newer',
-    });
+    setCurrentDraftId('draft-newer');
 
     await expect(service.apply('actor-a', 'line-a', dto)).rejects.toThrow(
       'revisión fiscal actual',
     );
     expect(tx.invoice.findFirst).not.toHaveBeenCalled();
-    expect(
-      tx.electronicInvoicePreparationCurrent.findUnique,
-    ).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: {
-          tenantId_billingInvoiceId_environment: {
-            tenantId: 'tenant-a',
-            billingInvoiceId: 'billing-invoice-a',
-            environment: 'HABILITACION',
-          },
-        },
-      }),
-    );
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(3);
   });
 
   it('rejects source-line, invoice, and tenant identities that do not match Billing', () => {
