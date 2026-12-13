@@ -1,0 +1,1117 @@
+#!/usr/bin/python3
+"""Fixed-path streaming restore for dusema-restore-fab5f3fb.
+Writes data members directly to their assigned volumes; no data spool is used.
+"""
+import argparse
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import posixpath
+import re
+import stat
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+PROJECT = Path("/home/ubuntu/dusema-restore-fab5f3fb")
+BASE = Path("/var/lib/dusema-restore-fab5f3fb")
+HELPER_PATH = BASE / "safe_restore_stream.py"
+TARGET_SHA = "fab5f3fb97ce7f5ace03c2e53ea46b62f3d5e542"
+SOURCE_SHA = "44a38999e665bb7212f9e67f51305367a6877579"
+VOLUME_ROOT = "/var/lib/docker/volumes"
+LOCK_PATH = BASE / ".restore-stream.lock"
+EVIDENCE = BASE / "evidence"
+VOLUME_EVIDENCE = EVIDENCE / "volume-archive"
+CONFIG_EVIDENCE = EVIDENCE / "config-archive"
+CONFIG_PAYLOAD = CONFIG_EVIDENCE / "payload"
+
+VOLUMES = {
+    "dusema-dev-clean-demo-postgres-data/_data": {
+        "name": "dusema-restore-fab5f3fb-postgres-data", "logical": "postgres_data",
+        "count": 1975, "root_uid": 999, "root_gid": 999, "root_mode": 0o1777,
+    },
+    "dusema-dev-clean-demo-uploads/_data": {
+        "name": "dusema-restore-fab5f3fb-uploads", "logical": "uploads",
+        "count": 14, "root_uid": 1000, "root_gid": 1000, "root_mode": 0o0755,
+    },
+    "dusema-dev-clean-demo-api-secrets/_data": {
+        "name": "dusema-restore-fab5f3fb-api-secrets", "logical": "api_secrets",
+        "count": 6, "root_uid": 0, "root_gid": 1000, "root_mode": 0o0550,
+    },
+    "dusema-dev-clean-demo-audit-provisioner-secrets/_data": {
+        "name": "dusema-restore-fab5f3fb-audit-provisioner-secrets", "logical": "audit_provisioner_secrets",
+        "count": 3, "root_uid": 0, "root_gid": 1003, "root_mode": 0o0550,
+    },
+    "dusema-dev-clean-demo-db-bootstrap-secrets/_data": {
+        "name": "dusema-restore-fab5f3fb-db-bootstrap-secrets", "logical": "database_bootstrap_secrets",
+        "count": 4, "root_uid": 0, "root_gid": 1002, "root_mode": 0o0550,
+    },
+    "dusema-dev-clean-demo-db-maintenance-secrets/_data": {
+        "name": "dusema-restore-fab5f3fb-db-maintenance-secrets", "logical": "database_maintenance_secrets",
+        "count": 2, "root_uid": 0, "root_gid": 1007, "root_mode": 0o0550,
+    },
+    "dusema-dev-clean-demo-migrator-secrets/_data": {
+        "name": "dusema-restore-fab5f3fb-migrator-secrets", "logical": "migrator_secrets",
+        "count": 2, "root_uid": 0, "root_gid": 1001, "root_mode": 0o0550,
+    },
+    "dusema-dev-clean-demo-postgres-integration-secrets/_data": {
+        "name": "dusema-restore-fab5f3fb-postgres-integration-secrets", "logical": "postgres_integration_secrets",
+        "count": 3, "root_uid": 0, "root_gid": 1004, "root_mode": 0o0550,
+    },
+    "dusema-dev-clean-demo-postgres-secrets/_data": {
+        "name": "dusema-restore-fab5f3fb-postgres-secrets", "logical": "postgres_secrets",
+        "count": 2, "root_uid": 0, "root_gid": 999, "root_mode": 0o0550,
+    },
+}
+TOTAL_VOLUME_MEMBERS = 2012
+TOTAL_VOLUME_ROOT_MEMBERS = 2011
+MANIFEST_NAME = "backup-manifest.txt"
+MANIFEST_META = (2909, 1001, 1001, 0o0600)
+PGDATA_META = (999, 0, 0o0700)
+WAL_SIZE = 16 * 1024 * 1024
+WAL_NAME = re.compile(r"^[0-9A-F]{24}$")
+SHA256_NAME = re.compile(r"^[0-9a-fA-F]{64}$")
+CONFIG_FILES = {
+    "source/deploy/local-staging/compose.yaml": (23538, 1001, 1001, 0o0664),
+    "source/deploy/vps-dev/compose.demo.yaml": (9903, 1001, 1001, 0o0664),
+    "config/demo.env": (917, 1001, 1001, 0o0600),
+    "config/compose-preserve-resources.yaml": (1333, 1001, 1001, 0o0600),
+    "config-manifest.txt": (1169, 1001, 1001, 0o0600),
+}
+
+
+class RestoreError(Exception):
+    pass
+
+
+class HashingReader:
+    """Hash every byte read from the decrypted stream without storing it."""
+
+    def __init__(self, source):
+        self.source = source
+        self.digest = hashlib.sha256()
+        self.byte_count = 0
+        self.eof = False
+        self.member_end = None
+        self.tail_bytes = 0
+        self.tail_is_zero = True
+
+    def mark_member_end(self, end_offset):
+        if end_offset < self.byte_count:
+            fail("TAR parser read beyond the current member end before it was validated")
+        self.member_end = end_offset
+        self.tail_bytes = 0
+        self.tail_is_zero = True
+
+    def read(self, size=-1):
+        chunk = self.source.read(size)
+        if chunk:
+            start = self.byte_count
+            self.digest.update(chunk)
+            self.byte_count += len(chunk)
+            if self.member_end is not None and self.byte_count > self.member_end:
+                tail_start = max(0, self.member_end - start)
+                tail = chunk[tail_start:]
+                self.tail_bytes += len(tail)
+                if tail and any(tail):
+                    self.tail_is_zero = False
+        else:
+            self.eof = True
+        return chunk
+
+    def drain(self):
+        while self.read(1024 * 1024):
+            pass
+        return self.digest.hexdigest()
+
+
+def read_stream_digest_header(source):
+    header = source.readline(74)
+    prefix = b"SHA256="
+    if header.endswith(b"\r\n"):
+        digest_bytes = header[:-2]
+    elif header.endswith(b"\n"):
+        digest_bytes = header[:-1]
+    else:
+        fail("stream digest header is missing or malformed")
+    if len(digest_bytes) != len(prefix) + 64 or not digest_bytes.startswith(prefix):
+        fail("stream digest header is missing or malformed")
+    try:
+        digest = digest_bytes[len(prefix):].decode("ascii")
+    except UnicodeDecodeError:
+        fail("stream digest header is not ASCII")
+    if not SHA256_NAME.fullmatch(digest):
+        fail("stream digest header is not a SHA-256 value")
+    return digest.lower()
+
+
+def fail(message):
+    raise RestoreError(message)
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def json_bytes(value):
+    return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def write_new(path, data, mode=0o0600, uid=0, gid=0):
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        with os.fdopen(fd, "wb", closefd=False) as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(fd)
+        os.fchown(fd, uid, gid)
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_json(path, value):
+    temp = Path(str(path) + ".tmp")
+    write_new(temp, json_bytes(value), 0o0600, 0, 0)
+    os.replace(temp, path)
+    fd = os.open(str(path.parent), os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def safe_project():
+    if os.geteuid() != 0:
+        fail("root-owned launcher is required")
+    for path, expected_mode in ((Path("/var"), 0o0755), (Path("/var/lib"), 0o0755), (BASE, 0o0700)):
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            fail("fixed state path contains a non-directory or symlink")
+        if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0, expected_mode):
+            fail("fixed state path owner or mode changed")
+        if os.path.realpath(path) != str(path):
+            fail("fixed state path resolved elsewhere")
+    project_st = os.lstat(PROJECT)
+    if not stat.S_ISDIR(project_st.st_mode) or stat.S_ISLNK(project_st.st_mode):
+        fail("fixed project metadata path is not a real directory")
+    if (project_st.st_uid, project_st.st_gid, stat.S_IMODE(project_st.st_mode)) != (1000, 1000, 0o0750):
+        fail("fixed project metadata path owner or mode changed")
+    if os.path.realpath(PROJECT) != str(PROJECT):
+        fail("fixed project metadata path resolved elsewhere")
+    helper_st = os.lstat(HELPER_PATH)
+    if not stat.S_ISREG(helper_st.st_mode) or stat.S_ISLNK(helper_st.st_mode):
+        fail("privileged helper is not a regular file")
+    if (helper_st.st_uid, helper_st.st_gid, stat.S_IMODE(helper_st.st_mode)) != (0, 0, 0o0500):
+        fail("privileged helper owner or mode changed")
+    if os.path.realpath(HELPER_PATH) != str(HELPER_PATH):
+        fail("privileged helper path resolved elsewhere")
+
+
+def lock():
+    fd = os.open(str(LOCK_PATH), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o0600)
+    os.fchown(fd, 0, 0)
+    os.fchmod(fd, 0o0600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        fail("another restore operation is active")
+    return fd
+
+
+def markers(kind):
+    return {
+        "in_progress": BASE / (kind + "-restore-in-progress.json"),
+        "awaiting": BASE / (kind + "-restore-awaiting-owner-gpg-confirmation.json"),
+        "complete": BASE / (kind + "-restore-complete.json"),
+    }
+
+
+def refuse_existing_markers(kind):
+    if any(os.path.lexists(path) for path in markers(kind).values()):
+        fail("marker exists; partial restores cannot be retried or resumed")
+
+
+def ensure_protected_dir(path):
+    if os.path.lexists(path):
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            fail("protected destination is not a real directory")
+        if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0, 0o0700):
+            fail("protected directory owner or mode changed")
+    else:
+        os.mkdir(path, 0o0700)
+        os.chown(path, 0, 0)
+        os.chmod(path, 0o0700)
+
+
+def run_text(args):
+    env = {"PATH": "/usr/bin:/bin", "DOCKER_HOST": "unix:///var/run/docker.sock"}
+    result = subprocess.run(
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        check=False,
+        env=env,
+    )
+    if result.returncode != 0:
+        fail("Docker metadata query on the fixed local socket failed")
+    return result.stdout.strip()
+
+
+def volume_mountpoint(spec):
+    output = run_text([
+        "/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "volume", "inspect", "--format",
+        "{{json .Labels}}|{{.Mountpoint}}", spec["name"]
+    ])
+    if "|" not in output:
+        fail("volume metadata is incomplete")
+    raw_labels, mountpoint = output.split("|", 1)
+    try:
+        labels = json.loads(raw_labels)
+    except Exception:
+        fail("volume labels are unreadable")
+    expected = {
+        "com.dusema.owner": "dusema-restore-fab5f3fb",
+        "com.dusema.project": "dusema-restore-fab5f3fb",
+        "com.dusema.restore.owner-path": str(PROJECT),
+        "com.dusema.restore.source-sha": SOURCE_SHA,
+        "com.dusema.restore.target-sha": TARGET_SHA,
+        "com.dusema.restore.state": "empty-destination",
+        "com.dusema.volume": spec["logical"],
+    }
+    if any(labels.get(key) != value for key, value in expected.items()):
+        fail("target volume owner, logical name, or SHA labels changed")
+    if mountpoint != os.path.join(VOLUME_ROOT, spec["name"], "_data"):
+        fail("target volume mountpoint differs from its fixed destination")
+    st = os.lstat(mountpoint)
+    if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+        fail("target volume mountpoint is not a real directory")
+    if run_text(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", "ps", "-a", "-q", "--filter", "volume=" + spec["name"]]):
+        fail("target volume has a container consumer")
+    return mountpoint
+
+
+def verify_volume_set(expect_empty):
+    roots = {}
+    for archive_root, spec in VOLUMES.items():
+        mountpoint = volume_mountpoint(spec)
+        if expect_empty:
+            with os.scandir(mountpoint) as entries:
+                if next(entries, None) is not None:
+                    fail("target volume is not empty")
+        roots[archive_root] = mountpoint
+    return roots
+
+
+def safe_path(raw):
+    if not isinstance(raw, str) or not raw or "\x00" in raw or "\\" in raw or raw.startswith("/"):
+        fail("absolute or malformed archive path is rejected")
+    value = raw[:-1] if raw.endswith("/") else raw
+    parts = value.split("/")
+    if not value or any(part in ("", ".", "..") for part in parts) or ":" in parts[0]:
+        fail("traversal or ambiguous archive path is rejected")
+    return value, parts
+
+
+def classify_volume_name(raw):
+    normalized, _ = safe_path(raw)
+    if normalized == MANIFEST_NAME:
+        return ("manifest", None, MANIFEST_NAME)
+    for root in VOLUMES:
+        if normalized == root:
+            return ("volume", root, "")
+        if normalized.startswith(root + "/"):
+            relative = normalized[len(root) + 1:]
+            if not relative:
+                fail("empty volume-relative path is rejected")
+            return ("volume", root, relative)
+    fail("archive path is outside the nine fixed volume roots")
+
+
+def config_name(raw):
+    normalized, _ = safe_path(raw)
+    if normalized not in CONFIG_FILES:
+        fail("config path is outside the five-file allowlist")
+    return normalized
+
+
+def link_target(root, rel, kind, raw_target):
+    if not raw_target or "\x00" in raw_target or "\\" in raw_target or raw_target.startswith("/"):
+        fail("absolute or malformed link target is rejected")
+    if kind == "symlink":
+        normalized = posixpath.normpath(posixpath.join(posixpath.dirname(rel), raw_target))
+        if normalized in ("", ".", "..") or normalized.startswith("../"):
+            fail("symlink target escapes its assigned volume")
+        return normalized
+    target, _ = safe_path(raw_target)
+    prefix = root + "/"
+    if not target.startswith(prefix):
+        fail("hardlink target is outside its assigned volume")
+    relative = target[len(prefix):]
+    if not relative:
+        fail("hardlink cannot target a volume root")
+    return relative
+
+
+def reject_unpreserved_pax(ti):
+    # The fixed restore contract does not require PAX. These fields can
+    # override effective paths, sizes, ownership, permissions, and link names
+    # used below, so reject every effective PAX extension instead of keeping a
+    # partial denylist of extension namespaces.
+    if ti.pax_headers:
+        fail("archive contains unsupported PAX extension metadata")
+
+
+def ensure_supported_member_type(ti, kind):
+    if ti.isdir() or ti.isreg():
+        return
+    if kind == "volumes" and (ti.issym() or ti.islnk()):
+        return
+    fail("special archive member type is rejected")
+
+
+def mark_seen(seen, normalized, message="duplicate archive member"):
+    if normalized in seen:
+        fail(message)
+    seen.add(normalized)
+
+
+def make_dir(root_fd, parts, created, root_key):
+    if not parts:
+        return
+    fd = os.dup(root_fd)
+    try:
+        for index, component in enumerate(parts, 1):
+            rel = "/".join(parts[:index])
+            try:
+                os.mkdir(component, 0o0700, dir_fd=fd)
+                created.add((root_key, rel))
+            except FileExistsError:
+                pass
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=fd)
+            os.close(fd)
+            fd = child
+    finally:
+        os.close(fd)
+
+
+def open_parent(root_fd, parts, created=None, root_key=None):
+    if not parts:
+        fail("member path has no leaf")
+    if created is not None:
+        make_dir(root_fd, parts[:-1], created, root_key)
+    fd = os.dup(root_fd)
+    try:
+        for component in parts[:-1]:
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd, parts[-1]
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def stream_file(tf, ti, fd, digest=None):
+    source = tf.extractfile(ti)
+    if source is None:
+        fail("regular archive member has no data stream")
+    remaining = ti.size
+    try:
+        while remaining:
+            chunk = source.read(min(1024 * 1024, remaining))
+            if not chunk:
+                fail("archive member ended before declared size")
+            view = memoryview(chunk)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            if digest is not None:
+                digest.update(chunk)
+            remaining -= len(chunk)
+        if source.read(1):
+            fail("archive member exceeds declared size")
+    finally:
+        source.close()
+
+
+def write_regular(tf, ti, root_fd, parts, created, root_key, digest=None):
+    parent_fd, leaf = open_parent(root_fd, parts, created, root_key)
+    fd = None
+    try:
+        fd = os.open(
+            leaf,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o0600,
+            dir_fd=parent_fd,
+        )
+        stream_file(tf, ti, fd, digest)
+        os.fchown(fd, ti.uid, ti.gid)
+        os.fchmod(fd, ti.mode & 0o7777)
+        os.fsync(fd)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(parent_fd)
+
+
+def write_protected_regular(tf, ti, root_fd, parts, digest=None):
+    make_dir(root_fd, parts[:-1], set(), "protected")
+    parent_fd, leaf = open_parent(root_fd, parts)
+    fd = None
+    try:
+        fd = os.open(
+            leaf,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o0600,
+            dir_fd=parent_fd,
+        )
+        stream_file(tf, ti, fd, digest)
+        os.fchown(fd, ti.uid, ti.gid)
+        os.fchmod(fd, ti.mode & 0o7777)
+        os.fsync(fd)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(parent_fd)
+
+
+def add_row(inventory, archive_name, kind, uid, gid, mode, size, root=None, rel=None, link=None, resolved=None, sha256=None):
+    inventory.append({
+        "archive_name": archive_name,
+        "kind": kind,
+        "uid": uid,
+        "gid": gid,
+        "mode": mode & 0o7777,
+        "size": size,
+        "root": root,
+        "rel": rel,
+        "link": link,
+        "resolved_link": resolved,
+        "sha256": sha256,
+    })
+
+
+def apply_directory_metadata(root_fd, rows):
+    for rel, uid, gid, mode in sorted(rows, key=lambda item: item[0].count("/"), reverse=True):
+        parts = [] if rel == "" else rel.split("/")
+        fd = os.dup(root_fd)
+        try:
+            for part in parts:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=fd)
+                os.close(fd)
+                fd = child
+            os.fchown(fd, uid, gid)
+            os.fchmod(fd, mode & 0o7777)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def create_links(root_fd, deferred, all_types, created):
+    for root, rel, resolved, kind, uid, gid, mode, raw_link in deferred:
+        target_type = all_types.get((root, resolved))
+        if kind == "hardlink" and target_type != "regular":
+            fail("hardlink target is not a regular member in the same volume")
+        if kind == "symlink" and target_type not in ("regular", "directory"):
+            fail("symlink target is not a regular member or directory in the same volume")
+        if any(other_root == root and other_rel.startswith(rel + "/") for other_root, other_rel in all_types):
+            fail("link path is also an archive parent")
+        dest_parts = rel.split("/")
+        parent_fd, leaf = open_parent(root_fd, dest_parts, created, root)
+        try:
+            if kind == "symlink":
+                os.symlink(raw_link, leaf, dir_fd=parent_fd)
+                os.chown(leaf, uid, gid, dir_fd=parent_fd, follow_symlinks=False)
+            else:
+                target_parts = resolved.split("/")
+                target_parent, target_leaf = open_parent(root_fd, target_parts)
+                try:
+                    target_st = os.stat(target_leaf, dir_fd=target_parent, follow_symlinks=False)
+                    if not stat.S_ISREG(target_st.st_mode):
+                        fail("hardlink target is not a regular file")
+                    os.link(target_leaf, leaf, src_dir_fd=target_parent, dst_dir_fd=parent_fd, follow_symlinks=False)
+                finally:
+                    os.close(target_parent)
+        finally:
+            os.close(parent_fd)
+
+
+def expected_parents(rows):
+    result = {""}
+    for row in rows:
+        rel = row.get("rel")
+        if not rel:
+            continue
+        parts = rel.split("/")
+        for index in range(1, len(parts) + 1):
+            result.add("/".join(parts[:index]))
+    return result
+
+
+def scan_tree(root_path):
+    st = os.lstat(root_path)
+    if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+        fail("restore tree root is not a real directory")
+    found = {""}
+    stack = [(root_path, "")]
+    while stack:
+        path, parent = stack.pop()
+        with os.scandir(path) as entries:
+            for entry in entries:
+                rel = entry.name if not parent else parent + "/" + entry.name
+                if entry.name in (".", "..") or "\\" in entry.name or "/" in entry.name:
+                    fail("unexpected filesystem entry name")
+                found.add(rel)
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append((os.path.join(path, entry.name), rel))
+    return found
+
+
+def open_member(root_fd, rel):
+    parts = [] if not rel else rel.split("/")
+    fd = os.dup(root_fd)
+    try:
+        if not parts:
+            return fd, None
+        for component in parts[:-1]:
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=fd)
+            os.close(fd)
+            fd = child
+        name = parts[-1]
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return fd, (name, st)
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def actual_kind(st):
+    if stat.S_ISDIR(st.st_mode):
+        return "directory"
+    if stat.S_ISREG(st.st_mode):
+        return "regular"
+    if stat.S_ISLNK(st.st_mode):
+        return "symlink"
+    return "special"
+
+
+def verify_member(root_fd, row):
+    parent_fd, leaf_data = open_member(root_fd, row["rel"])
+    try:
+        if leaf_data is None:
+            st = os.fstat(parent_fd)
+            kind = "directory"
+            link_value = None
+        else:
+            leaf, st = leaf_data
+            kind = actual_kind(st)
+            link_value = os.readlink(leaf, dir_fd=parent_fd) if kind == "symlink" else None
+        expected_kind = "regular" if row["kind"] == "hardlink" else row["kind"]
+        if kind != expected_kind:
+            fail("restored member type differs from its metadata inventory")
+        if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (row["uid"], row["gid"], row["mode"]):
+            fail("restored member owner or mode differs from its metadata inventory")
+        if row["kind"] == "regular" and st.st_size != row["size"]:
+            fail("restored file size differs from its metadata inventory")
+        if row["kind"] == "symlink" and link_value != row["link"]:
+            fail("restored symlink differs from its metadata inventory")
+        if row["kind"] == "hardlink":
+            target_fd, target_data = open_member(root_fd, row["resolved_link"])
+            try:
+                if target_data is None:
+                    fail("hardlink target is missing")
+                target_st = target_data[1]
+                if not stat.S_ISREG(target_st.st_mode) or (st.st_dev, st.st_ino) != (target_st.st_dev, target_st.st_ino):
+                    fail("hardlink escaped or differs from its in-volume target")
+            finally:
+                os.close(target_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def stream_restore(kind):
+    safe_project()
+    lock_fd = lock()
+    marker = markers(kind)["in_progress"]
+    marker_written = False
+    roots_fds = {}
+    try:
+        refuse_existing_markers(kind)
+        if kind == "volumes":
+            mountpoints = verify_volume_set(True)
+            if os.path.lexists(VOLUME_EVIDENCE):
+                fail("protected volume evidence destination already exists")
+        else:
+            verify_volume_set(False)
+            mountpoints = {}
+            if os.path.lexists(CONFIG_EVIDENCE) or os.path.lexists(CONFIG_PAYLOAD):
+                fail("protected config archive destination already exists")
+        start = {
+            "kind": kind,
+            "state": "IN_PROGRESS",
+            "source_sha": SOURCE_SHA,
+            "target_sha": TARGET_SHA,
+            "started_utc": utc_now(),
+        }
+        write_new(marker, json_bytes(start), 0o0600, 0, 0)
+        marker_written = True
+        ensure_protected_dir(EVIDENCE)
+        if kind == "volumes":
+            os.mkdir(VOLUME_EVIDENCE, 0o0700)
+            os.chown(VOLUME_EVIDENCE, 0, 0)
+            os.chmod(VOLUME_EVIDENCE, 0o0700)
+            roots_fds = {
+                root: os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+                for root, path in mountpoints.items()
+            }
+            evidence_fd = os.open(VOLUME_EVIDENCE, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+        else:
+            ensure_protected_dir(CONFIG_EVIDENCE)
+            os.mkdir(CONFIG_PAYLOAD, 0o0700)
+            os.chown(CONFIG_PAYLOAD, 0, 0)
+            os.chmod(CONFIG_PAYLOAD, 0o0700)
+            roots_fds = {"config": os.open(CONFIG_PAYLOAD, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))}
+            evidence_fd = os.open(CONFIG_EVIDENCE, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+        inventory = []
+        counts = {root: 0 for root in VOLUMES} if kind == "volumes" else {}
+        seen = set()
+        created_dirs = set()
+        directories = {root: [] for root in roots_fds}
+        deferred = []
+        types = {}
+        wal_segments = []
+        manifest_hash = None
+        stream_sha256 = None
+        expected_stream_sha256 = read_stream_digest_header(sys.stdin.buffer)
+        stream_reader = HashingReader(sys.stdin.buffer)
+        try:
+            with tarfile.open(fileobj=stream_reader, mode="r|", bufsize=512) as tf:
+                for ti in tf:
+                    reject_unpreserved_pax(ti)
+                    ensure_supported_member_type(ti, kind)
+                    stream_reader.mark_member_end(ti.offset_data + ((ti.size + 511) // 512) * 512)
+                    if ti.mode & 0o6000:
+                        fail("setuid/setgid archive modes are rejected")
+                    content_hash = None
+                    if kind == "volumes":
+                        category, root, rel = classify_volume_name(ti.name)
+                        if category == "manifest":
+                            mark_seen(seen, MANIFEST_NAME, "duplicate backup manifest member")
+                            if not ti.isreg() or (ti.size, ti.uid, ti.gid, ti.mode & 0o7777) != MANIFEST_META:
+                                fail("backup manifest metadata differs from the authorized listing")
+                            digest = hashlib.sha256()
+                            write_regular(tf, ti, evidence_fd, [MANIFEST_NAME], set(), "evidence", digest)
+                            manifest_hash = digest.hexdigest()
+                            add_row(inventory, MANIFEST_NAME, "regular", ti.uid, ti.gid, ti.mode, ti.size, sha256=digest.hexdigest())
+                            continue
+                        counts[root] += 1
+                        normalized = root if rel == "" else root + "/" + rel
+                        key = (root, rel)
+                    else:
+                        normalized = config_name(ti.name)
+                        root = "config"
+                        rel = normalized
+                        key = (root, rel)
+                    mark_seen(seen, normalized)
+                    if kind == "volumes":
+                        spec = VOLUMES[root]
+                        if rel == "" and (
+                            not ti.isdir()
+                            or (ti.uid, ti.gid, ti.mode & 0o7777)
+                            != (spec["root_uid"], spec["root_gid"], spec["root_mode"])
+                        ):
+                            fail("volume root metadata differs from the authorized listing")
+                        if root == "dusema-dev-clean-demo-postgres-data/_data" and rel == "pgdata":
+                            if not ti.isdir() or (ti.uid, ti.gid, ti.mode & 0o7777) != PGDATA_META:
+                                fail("PGDATA owner or mode differs from the authorized listing")
+                        if root == "dusema-dev-clean-demo-postgres-data/_data" and rel.startswith("pgdata/pg_wal/"):
+                            leaf = rel.rsplit("/", 1)[-1]
+                            if "/" not in rel[len("pgdata/pg_wal/"):] and ti.isreg() and WAL_NAME.fullmatch(leaf):
+                                wal_segments.append((ti.size, rel))
+                    else:
+                        expected = CONFIG_FILES[normalized]
+                        if not ti.isreg() or (ti.size, ti.uid, ti.gid, ti.mode & 0o7777) != expected:
+                            fail("config member metadata differs from the authorized listing")
+                    if ti.isdir():
+                        if ti.size != 0:
+                            fail("directory member unexpectedly contains data")
+                        member_kind = "directory"
+                        if kind == "volumes":
+                            parts = [] if rel == "" else rel.split("/")
+                            if parts:
+                                make_dir(roots_fds[root], parts, created_dirs, root)
+                            created_dirs.add((root, rel))
+                            directories[root].append((rel, ti.uid, ti.gid, ti.mode))
+                        else:
+                            fail("directory is outside the exact five-file config allowlist")
+                    elif ti.isreg():
+                        member_kind = "regular"
+                        digest = hashlib.sha256()
+                        if kind == "volumes":
+                            write_regular(tf, ti, roots_fds[root], rel.split("/"), created_dirs, root, digest)
+                        else:
+                            write_regular(tf, ti, roots_fds["config"], rel.split("/"), created_dirs, "config", digest)
+                        content_hash = digest.hexdigest()
+                        if normalized == "config-manifest.txt":
+                            manifest_hash = content_hash
+                    elif ti.issym() or ti.islnk():
+                        if kind != "volumes":
+                            fail("links are not allowed in protected config evidence")
+                        member_kind = "symlink" if ti.issym() else "hardlink"
+                        resolved = link_target(root, rel, member_kind, ti.linkname)
+                        deferred.append((root, rel, resolved, member_kind, ti.uid, ti.gid, ti.mode, ti.linkname))
+                    else:
+                        fail("special archive member type is rejected")
+                    types[key] = member_kind
+                    add_row(
+                        inventory, normalized, member_kind, ti.uid, ti.gid, ti.mode, ti.size,
+                        root, rel,
+                        ti.linkname if member_kind in ("symlink", "hardlink") else None,
+                        resolved if member_kind in ("symlink", "hardlink") else None,
+                        content_hash,
+                    )
+            stream_sha256 = stream_reader.drain()
+            if (
+                not stream_reader.eof
+                or stream_reader.tail_bytes < 1024
+                or not stream_reader.tail_is_zero
+                or stream_sha256 != expected_stream_sha256
+            ):
+                fail("TAR end padding or complete decrypted stream SHA-256 validation failed")
+            if kind == "volumes":
+                if len(inventory) != TOTAL_VOLUME_MEMBERS or sum(counts.values()) != TOTAL_VOLUME_ROOT_MEMBERS:
+                    fail("volume archive total differs from the authorized listing")
+                for root, spec in VOLUMES.items():
+                    if counts[root] != spec["count"] or types.get((root, "")) != "directory":
+                        fail("volume root count or root directory differs from the allowlist")
+                explicit_dirs = {key for key, kind_value in types.items() if kind_value == "directory"}
+                if created_dirs - explicit_dirs:
+                    fail("volume archive omitted a parent directory member")
+                pg_root = "dusema-dev-clean-demo-postgres-data/_data"
+                for required, required_kind in {
+                    "pgdata": "directory",
+                    "pgdata/PG_VERSION": "regular",
+                    "pgdata/global/pg_control": "regular",
+                    "pgdata/base": "directory",
+                    "pgdata/pg_wal": "directory",
+                }.items():
+                    if types.get((pg_root, required)) != required_kind:
+                        fail("required PostgreSQL data path is missing or has the wrong type")
+                if len(wal_segments) != 2 or any(size != WAL_SIZE for size, _ in wal_segments):
+                    fail("WAL segment count or size differs from the authorized listing")
+                for root, rel, target, link_kind, uid, gid, mode, raw_link in deferred:
+                    target_kind = types.get((root, target))
+                    if link_kind == "hardlink":
+                        if target_kind != "regular":
+                            fail("hardlink target is not a regular member in the same volume")
+                        target_row = next(row for row in inventory if row.get("root") == root and row.get("rel") == target)
+                        if (uid, gid, mode & 0o7777) != (target_row["uid"], target_row["gid"], target_row["mode"]):
+                            fail("hardlink metadata differs from its target")
+                        hardlink_row = next(row for row in inventory if row.get("root") == root and row.get("rel") == rel)
+                        hardlink_row["sha256"] = target_row.get("sha256")
+                        if not hardlink_row["sha256"]:
+                            fail("hardlink target content hash is unavailable")
+                    elif target_kind not in ("regular", "directory"):
+                        fail("symlink target is not an archived file or directory in the same volume")
+                    if any(other_root == root and other_rel.startswith(rel + "/") for other_root, other_rel in types):
+                        fail("a link is also used as an archive parent")
+                    create_links(
+                        roots_fds[root],
+                        [(root, rel, target, link_kind, uid, gid, mode, raw_link)],
+                        types,
+                        created_dirs,
+                    )
+                for root, root_fd in roots_fds.items():
+                    apply_directory_metadata(root_fd, directories[root])
+                if manifest_hash is None or sum(1 for row in inventory if row["archive_name"] == MANIFEST_NAME) != 1:
+                    fail("backup manifest was not stored outside Docker volumes")
+            else:
+                if len(inventory) != len(CONFIG_FILES) or set(seen) != set(CONFIG_FILES):
+                    fail("config archive member set differs from the exact allowlist")
+                if manifest_hash is None:
+                    fail("config manifest was not stored in protected evidence")
+            inventory_path = (
+                VOLUME_EVIDENCE / "metadata-inventory.json"
+                if kind == "volumes"
+                else CONFIG_EVIDENCE / "metadata-inventory.json"
+            )
+            inventory_data = json_bytes(inventory)
+            write_new(inventory_path, inventory_data, 0o0600, 0, 0)
+            marker_value = {
+                "kind": kind,
+                "state": "AWAITING_OWNER_GPG_CONFIRMATION",
+                "source_sha": SOURCE_SHA,
+                "target_sha": TARGET_SHA,
+                "finished_stream_utc": utc_now(),
+                "member_count": len(inventory),
+                "inventory_sha256": hashlib.sha256(inventory_data).hexdigest(),
+                "manifest_sha256": manifest_hash,
+                "stream_sha256": stream_sha256,
+                "stream_bytes": stream_reader.byte_count,
+                "counts_by_root": counts if kind == "volumes" else {"config": len(inventory)},
+            }
+            atomic_json(marker, marker_value)
+            os.replace(marker, markers(kind)["awaiting"])
+            print("TAR member allowlist and metadata validated; awaiting owner GPG_OK confirmation. No services started.")
+        finally:
+            for fd in roots_fds.values():
+                os.close(fd)
+            os.close(evidence_fd)
+    except Exception:
+        # Setup can fail after the one-shot marker is written but before the
+        # archive-processing try block starts. Preserve that as incomplete so
+        # operators never mistake setup failure for an active restore.
+        if marker_written:
+            try:
+                atomic_json(marker, {
+                    "kind": kind,
+                    "state": "FAILED_INCOMPLETE",
+                    "source_sha": SOURCE_SHA,
+                    "target_sha": TARGET_SHA,
+                    "failed_utc": utc_now(),
+                })
+            except Exception:
+                pass
+        raise
+    finally:
+        os.close(lock_fd)
+
+
+def lstat_relative(root_fd, rel):
+    parts = [] if not rel else rel.split("/")
+    fd = os.dup(root_fd)
+    try:
+        if not parts:
+            return fd, None, os.fstat(fd)
+        for component in parts[:-1]:
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=fd)
+            os.close(fd)
+            fd = child
+        name = parts[-1]
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return fd, name, st
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def verify_row(root_fd, row):
+    parent_fd, leaf, st = lstat_relative(root_fd, row["rel"])
+    try:
+        actual = "directory" if leaf is None else (
+            "directory" if stat.S_ISDIR(st.st_mode) else
+            "regular" if stat.S_ISREG(st.st_mode) else
+            "symlink" if stat.S_ISLNK(st.st_mode) else "special"
+        )
+        expected = "regular" if row["kind"] == "hardlink" else row["kind"]
+        if actual != expected:
+            fail("restored member type differs from inventory")
+        if (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (row["uid"], row["gid"], row["mode"]):
+            fail("restored member owner or mode differs from inventory")
+        if row["kind"] == "regular" and st.st_size != row["size"]:
+            fail("restored member size differs from inventory")
+        if row["kind"] in ("regular", "hardlink"):
+            expected_hash = row.get("sha256")
+            if not expected_hash:
+                fail("restored file content hash is absent from inventory")
+            fd = os.open(leaf, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent_fd)
+            try:
+                digest = hashlib.sha256()
+                while True:
+                    chunk = os.read(fd, 1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+                if digest.hexdigest() != expected_hash:
+                    fail("restored file content differs from the stream inventory")
+            finally:
+                os.close(fd)
+        if row["kind"] == "symlink":
+            if os.readlink(leaf, dir_fd=parent_fd) != row["link"]:
+                fail("restored symlink differs from inventory")
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(row["rel"]), row["link"]))
+            if target in ("", ".", "..") or target.startswith("../"):
+                fail("restored symlink target escapes its volume")
+        if row["kind"] == "hardlink":
+            target_fd, target_leaf, target_st = lstat_relative(root_fd, row["resolved_link"])
+            try:
+                if target_leaf is None or not stat.S_ISREG(target_st.st_mode):
+                    fail("restored hardlink target is not a regular file")
+                if (st.st_dev, st.st_ino) != (target_st.st_dev, target_st.st_ino):
+                    fail("restored hardlink target differs from its same-volume member")
+            finally:
+                os.close(target_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def read_json(path):
+    with open(path, "rb") as stream:
+        return json.load(stream)
+
+
+def verify_volume_final(kind, marker, inventory):
+    roots = {}
+    for root, spec in VOLUMES.items():
+        roots[root] = volume_mountpoint(spec)
+    rows_by_root = {root: [] for root in VOLUMES}
+    for row in inventory:
+        if row.get("root") in rows_by_root:
+            rows_by_root[row["root"]].append(row)
+    counts = {}
+    for root, spec in VOLUMES.items():
+        rows = rows_by_root[root]
+        if len(rows) != spec["count"]:
+            fail("volume metadata inventory count changed")
+        expected = {row["rel"] for row in rows}
+        for row in rows:
+            if row["rel"]:
+                pieces = row["rel"].split("/")
+                for index in range(1, len(pieces)):
+                    expected.add("/".join(pieces[:index]))
+        expected.add("")
+        actual = scan_tree(roots[root])
+        if actual != expected:
+            fail("restored volume path set differs from the validated inventory")
+        root_fd = os.open(roots[root], os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            for row in rows:
+                verify_row(root_fd, row)
+        finally:
+            os.close(root_fd)
+        counts[spec["logical"]] = len(rows)
+    manifest = next((row for row in inventory if row["archive_name"] == MANIFEST_NAME), None)
+    if manifest is None:
+        fail("backup manifest inventory record is absent")
+    path = VOLUME_EVIDENCE / MANIFEST_NAME
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode) or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_size) != MANIFEST_META:
+        fail("protected backup manifest metadata changed")
+    if sha256_file(path) != marker.get("manifest_sha256"):
+        fail("protected backup manifest hash changed")
+    return counts
+
+
+def verify_config_final(inventory, marker):
+    root = CONFIG_PAYLOAD
+    st = os.lstat(root)
+    if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode) or (
+        st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+    ) != (0, 0, 0o0700):
+        fail("protected config archive directory owner or mode changed")
+    if len(inventory) != len(CONFIG_FILES) or {row["archive_name"] for row in inventory} != set(CONFIG_FILES):
+        fail("config inventory differs from exact allowlist")
+    expected = expected_parents(inventory)
+    if scan_tree(root) != expected:
+        fail("protected config archive path set differs from inventory")
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        for row in inventory:
+            verify_row(root_fd, row)
+    finally:
+        os.close(root_fd)
+    if sha256_file(root / "config-manifest.txt") != marker.get("manifest_sha256"):
+        fail("protected config manifest hash changed")
+    return {"config": len(inventory)}
+
+
+def finalize(kind, confirmed):
+    safe_project()
+    if not confirmed:
+        fail("explicit owner GPG_OK confirmation is required")
+    lock_fd = lock()
+    try:
+        paths = markers(kind)
+        if os.path.lexists(paths["complete"]):
+            fail("restore is already complete")
+        if os.path.lexists(paths["in_progress"]):
+            fail("in-progress marker remains; finalization is forbidden")
+        if not os.path.isfile(paths["awaiting"]):
+            fail("awaiting-owner-confirmation marker is missing")
+        marker = read_json(paths["awaiting"])
+        if (
+            marker.get("kind") != kind
+            or marker.get("state") != "AWAITING_OWNER_GPG_CONFIRMATION"
+            or marker.get("source_sha") != SOURCE_SHA
+            or marker.get("target_sha") != TARGET_SHA
+        ):
+            fail("awaiting marker identity differs from the fixed source/target")
+        inventory_path = (
+            VOLUME_EVIDENCE / "metadata-inventory.json"
+            if kind == "volumes"
+            else CONFIG_EVIDENCE / "metadata-inventory.json"
+        )
+        inventory_bytes = inventory_path.read_bytes()
+        if hashlib.sha256(inventory_bytes).hexdigest() != marker.get("inventory_sha256"):
+            fail("metadata inventory hash changed")
+        inventory = json.loads(inventory_bytes)
+        if kind == "volumes":
+            expected_counts = {root: spec["count"] for root, spec in VOLUMES.items()}
+            if marker.get("member_count") != TOTAL_VOLUME_MEMBERS:
+                fail("volume marker member count differs from the authorized archive")
+            if marker.get("counts_by_root") != expected_counts:
+                fail("volume marker per-root counts differ from the authorized archive")
+            if len(inventory) != TOTAL_VOLUME_MEMBERS:
+                fail("volume metadata inventory count differs from the authorized archive")
+            if sum(1 for row in inventory if row.get("archive_name") == MANIFEST_NAME) != 1:
+                fail("volume metadata inventory must contain exactly one protected manifest")
+        else:
+            if marker.get("member_count") != len(CONFIG_FILES):
+                fail("config marker member count differs from the exact allowlist")
+            if marker.get("counts_by_root") != {"config": len(CONFIG_FILES)}:
+                fail("config marker count differs from the exact allowlist")
+            if len(inventory) != len(CONFIG_FILES):
+                fail("config metadata inventory count differs from the exact allowlist")
+        counts = verify_volume_final(kind, marker, inventory) if kind == "volumes" else verify_config_final(inventory, marker)
+        complete = dict(marker)
+        complete.update({
+            "state": "COMPLETE",
+            "owner_confirmed_gpg_ok": True,
+            "finalized_utc": utc_now(),
+            "verified_counts": counts,
+        })
+        atomic_json(paths["complete"], complete)
+        os.unlink(paths["awaiting"])
+        print("Owner-confirmed restore finalization passed; complete marker written. No services started.")
+    finally:
+        os.close(lock_fd)
+
+
+def main():
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("kind", choices=("volumes", "config"))
+    parser.add_argument("action", choices=("stream", "finalize"))
+    parser.add_argument("--confirm-gpg-ok", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.action == "stream":
+            if args.confirm_gpg_ok:
+                fail("GPG confirmation flag is valid only for finalization")
+            stream_restore(args.kind)
+        else:
+            finalize(args.kind, args.confirm_gpg_ok)
+    except Exception as exc:
+        text = str(exc) if isinstance(exc, RestoreError) else "unexpected validation or filesystem failure"
+        sys.stderr.write("Restore refused or incomplete: " + text + ". No automatic retry; do not start services.\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
