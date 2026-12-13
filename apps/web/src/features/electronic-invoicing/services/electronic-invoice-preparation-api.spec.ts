@@ -454,6 +454,56 @@ describe('electronic invoice preparation API client', () => {
     ).toBe(false);
   });
 
+  it('validates frozen product references as company-entered and still unverified', () => {
+    const draft = structuredClone(electronicInvoicePreparationDraftFixture());
+    const schemeCandidate = {
+      status: 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN',
+      provenance: 'OFFICIAL_URL_BYTE_IDENTITY_VERIFIED',
+      catalogId: 'DIAN_FE_PRODUCT_SCHEME',
+      source: 'DIAN_FE_TOOLBOX',
+      catalogVersion: null,
+      validFrom: null,
+      sourceReleaseLabel: 'Caja de herramientas FE - V1.9 - (v2026-2)',
+      sourceArchiveSha256: 'a'.repeat(64),
+      sourceWorkbookPath: '13.3.5 Productos schemeID schemeName schemeAgencyID.xlsx',
+      sourceWorkbookSha256: 'b'.repeat(64),
+      worksheet: 'Hoja1',
+      sourceCell: 'B3',
+      sourceFields: [{ name: 'schemeAgencyID', sourceCell: 'D3', value: '10' }],
+      verifiedAt: '2026-12-04',
+      code: '001',
+      label: 'UNSPSC',
+    };
+    draft.lines[0].productServiceReference = {
+      selectionSource: 'PRODUCT_DEFAULT',
+      capturedAt: '2026-12-12T15:00:00.000Z',
+      selection: {
+        contractVersion: 'fiscal-product-service-reference-snapshot/v1',
+        references: [
+          {
+            schemeId: '001',
+            schemeName: 'UNSPSC',
+            schemeAgencyId: '10',
+            schemeCandidate,
+            schemeVersion: null,
+            schemeValidFrom: null,
+            code: '12345678',
+            codeSource: 'TENANT_ASSERTED',
+            codeCatalogVersion: null,
+            codeValidFrom: null,
+            codeValidation: 'UNSPSC_SHAPE_ONLY',
+          },
+        ],
+      },
+    };
+
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(draft)).toBe(true);
+
+    const invalid = structuredClone(draft);
+    invalid.lines[0].productServiceReference!.selection!.references[0].schemeAgencyId = '999';
+    expect(electronicInvoicePreparationApiContract.isPreparationDraft(invalid)).toBe(false);
+  });
+
   it('validates issuer responsibility candidate provenance without treating it as a verified RUT mapping', () => {
     const draft = electronicInvoicePreparationDraftFixture();
     const candidate = {

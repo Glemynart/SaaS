@@ -25,6 +25,27 @@ function trimOptionalString(value: unknown): unknown {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function trimString(value: unknown): unknown {
+  return typeof value === 'string' ? value.trim() : value;
+}
+
+export class FiscalProductServiceReferenceInputDto {
+  @IsIn(['001', '010', '020', '999'])
+  schemeId: '001' | '010' | '020' | '999';
+
+  @Transform(({ value }) => trimString(value))
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(512)
+  code: string;
+
+  @Transform(({ value }) => trimOptionalString(value))
+  @IsString()
+  @MaxLength(512)
+  @IsOptional()
+  schemeName?: string | null;
+}
+
 export enum CustomerStatus {
   ACTIVE = 'ACTIVE',
   INACTIVE = 'INACTIVE',
@@ -61,6 +82,13 @@ export class CreateProductDto {
   @MaxLength(32)
   @IsOptional()
   fiscalUnitCode?: string | null;
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => FiscalProductServiceReferenceInputDto)
+  fiscalProductReferences?: FiscalProductServiceReferenceInputDto[] | null;
   @IsNumber() @Min(0) precio: number;
   @IsIn([0, 5, 19]) impuesto: number;
 }
@@ -78,6 +106,13 @@ export class UpdateProductDto {
   @MaxLength(32)
   @IsOptional()
   fiscalUnitCode?: string | null;
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => FiscalProductServiceReferenceInputDto)
+  fiscalProductReferences?: FiscalProductServiceReferenceInputDto[] | null;
   @IsNumber() @Min(0) @IsOptional() precio?: number;
   @IsIn([0, 5, 19]) @IsOptional() impuesto?: number;
   @IsOptional() activo?: boolean;

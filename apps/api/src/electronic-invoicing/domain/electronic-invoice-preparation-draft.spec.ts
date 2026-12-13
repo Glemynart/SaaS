@@ -6,6 +6,7 @@ import {
   type BuildElectronicInvoicePreparationDraftInput,
 } from './electronic-invoice-preparation-draft';
 import { findFiscalCatalogCandidates } from './fiscal-catalog-registry-v2';
+import { createFiscalProductServiceReferenceSnapshot } from './fiscal-product-service-references';
 import { resolveFiscalUnitCandidate } from './fiscal-unit-candidates';
 
 const preflight: ElectronicInvoicePreflightResult = {
@@ -1436,5 +1437,120 @@ describe('electronic invoice preparation draft v2', () => {
       input({ preparedAt: new Date('2026-12-04T05:00:00.000Z') }),
     );
     expect(nextDay.context.sourceHash).not.toBe(first.context.sourceHash);
+  });
+
+  it('preserves historical source hashes when reference snapshot columns are null', () => {
+    const legacyInput = input();
+    const legacyLine = legacyInput.invoice.lines[0];
+    const withNullSnapshotColumns = input({
+      invoice: {
+        ...legacyInput.invoice,
+        lines: [
+          {
+            ...legacyLine,
+            productServiceReferenceSnapshot: null,
+            productServiceReferenceSelectionSource: null,
+            productServiceReferenceCapturedAt: null,
+          },
+        ],
+      },
+    });
+
+    const historicalDraft =
+      buildElectronicInvoicePreparationDraftV3(legacyInput);
+    const nullColumnsDraft = buildElectronicInvoicePreparationDraftV3(
+      withNullSnapshotColumns,
+    );
+
+    expect(nullColumnsDraft.context.sourceHash).toBe(
+      historicalDraft.context.sourceHash,
+    );
+    expect(nullColumnsDraft.lines[0].productServiceReference).toMatchObject({
+      selectionSource: 'NOT_CAPTURED_HISTORICALLY',
+      capturedAt: null,
+      selection: null,
+    });
+    expect(nullColumnsDraft.lines[0].references.productService.status).toBe(
+      'PENDING',
+    );
+  });
+
+  it('exposes frozen product references as unverified and keeps the DIAN mapping pending', () => {
+    const snapshot = createFiscalProductServiceReferenceSnapshot([
+      { schemeId: '001', code: '12345678' },
+      { schemeId: '010', code: '4006381333931' },
+      { schemeId: '020', code: '0101210000' },
+    ]);
+    expect(snapshot.status).toBe('VALID');
+    if (snapshot.status !== 'VALID') return;
+    const base = input();
+    const draft = buildElectronicInvoicePreparationDraftV3({
+      ...base,
+      invoice: {
+        ...base.invoice,
+        lines: [
+          {
+            ...base.invoice.lines[0],
+            productServiceReferenceSnapshot: snapshot.selection,
+            productServiceReferenceSelectionSource: 'PRODUCT_DEFAULT',
+            productServiceReferenceCapturedAt: new Date(
+              '2026-12-02T14:30:00.000Z',
+            ),
+          },
+        ],
+      },
+    });
+
+    expect(draft.lines[0].productServiceReference).toMatchObject({
+      selectionSource: 'PRODUCT_DEFAULT',
+      capturedAt: '2026-12-02T14:30:00.000Z',
+      selection: snapshot.selection,
+    });
+    expect(
+      draft.lines[0].productServiceReference?.selection?.references,
+    ).toHaveLength(3);
+    expect(draft.lines[0].references.productService.status).toBe('PENDING');
+    const pendingReference = draft.pendingRequirements.find(
+      (requirement) => requirement.code === 'PRODUCT_SERVICE_REFERENCE',
+    );
+    expect(pendingReference?.reason).toContain(
+      'catalog version, and effective date are unverified',
+    );
+  });
+
+  it('omits malformed snapshots from preparation while leaving the mapping pending', () => {
+    const base = input();
+    const draft = buildElectronicInvoicePreparationDraftV3({
+      ...base,
+      invoice: {
+        ...base.invoice,
+        lines: [
+          {
+            ...base.invoice.lines[0],
+            productServiceReferenceSnapshot: {
+              contractVersion: 'fiscal-product-service-reference-snapshot/v1',
+              references: [{ schemeId: '010', code: 'not-a-gtin' }],
+            },
+            productServiceReferenceSelectionSource: 'PRODUCT_DEFAULT',
+            productServiceReferenceCapturedAt: new Date(
+              '2026-12-02T14:30:00.000Z',
+            ),
+          },
+        ],
+      },
+    });
+
+    expect(draft.lines[0].productServiceReference).toMatchObject({
+      selectionSource: 'NOT_CAPTURED_HISTORICALLY',
+      capturedAt: null,
+      selection: null,
+    });
+    expect(draft.lines[0].references.productService.status).toBe('PENDING');
+    const pendingReference = draft.pendingRequirements.find(
+      (requirement) => requirement.code === 'PRODUCT_SERVICE_REFERENCE',
+    );
+    expect(pendingReference?.reason).toContain(
+      'snapshot is invalid or inconsistent',
+    );
   });
 });

@@ -1136,7 +1136,36 @@ function PreparationDraftDetails({
                   <td className="p-2 text-xs">
                     <ul className="space-y-1">
                       <li>Unidad: {resolutionLabel(line.references.unitOfMeasure)}</li>
-                      <li>Producto/servicio: {resolutionLabel(line.references.productService)}</li>
+                      <li>
+                        Producto/servicio: {resolutionLabel(line.references.productService)}
+                        {line.productServiceReference?.selection ? (
+                          <div className="mt-1 space-y-1">
+                            <p>Referencias congeladas en la línea:</p>
+                            <ul className="list-disc space-y-1 pl-4">
+                              {line.productServiceReference.selection.references.map(
+                                (reference, referenceIndex) => (
+                                  <li key={`${reference.schemeId}-${referenceIndex}`}>
+                                    Estándar {reference.schemeId} ({reference.schemeName}) · código{' '}
+                                    <code>{reference.code}</code> · agencia{' '}
+                                    {reference.schemeAgencyId ?? 'no aplica'}
+                                  </li>
+                                ),
+                              )}
+                            </ul>
+                            <p className="text-muted-foreground">
+                              Informadas por la empresa; pertenencia al catálogo y vigencia sin
+                              verificar. La fuente no aporta versión ni vigencia para estos esquemas
+                              o códigos.
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="mt-1 text-muted-foreground">
+                            {line.productServiceReference?.selectionSource === 'NOT_SELECTED'
+                              ? 'Sin referencia seleccionada al crear la línea; no se sustituye con el producto actual.'
+                              : 'Referencia no congelada históricamente; no se sustituye con el producto actual.'}
+                          </p>
+                        )}
+                      </li>
                       <li>Impuesto: {resolutionLabel(line.references.taxClassification)}</li>
                     </ul>
                   </td>

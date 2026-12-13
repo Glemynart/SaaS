@@ -4,6 +4,7 @@ import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { LedgerService } from '../accounting/ledger/ledger.service';
 import type { RegistrarComprobanteInput } from '../accounting/ledger/ledger.types';
 import { AuditService } from '../audit/audit.service';
+import { createFiscalProductServiceReferenceSnapshot } from '../electronic-invoicing/domain/fiscal-product-service-references';
 import { resolveFiscalUnitCandidate } from '../electronic-invoicing/domain/fiscal-unit-candidates';
 import { BillingService } from './billing.service';
 
@@ -12,6 +13,7 @@ describe('BillingService', () => {
   const ledgerMock = { registrarComprobante: jest.fn(), anular: jest.fn() };
   const auditMock = { log: jest.fn() };
   const createdInvoiceInputs: unknown[] = [];
+  const createdProductInputs: unknown[] = [];
   const createdCustomerInputs: unknown[] = [];
   const registeredVoucherInputs: Array<{
     input: RegistrarComprobanteInput;
@@ -57,6 +59,7 @@ describe('BillingService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     createdInvoiceInputs.length = 0;
+    createdProductInputs.length = 0;
     createdCustomerInputs.length = 0;
     registeredVoucherInputs.length = 0;
     invoiceUpdateInputs.length = 0;
@@ -100,14 +103,22 @@ describe('BillingService', () => {
         unidadComercial: null,
         fiscalUnitCode: null,
         fiscalUnitCandidateSnapshot: null,
+        fiscalProductReferenceSnapshot: null,
       },
     ]);
     txMock.productService.findFirst.mockResolvedValue({
       id: 'product-1',
       tenantId: 'tenant-1',
+      fiscalProductReferenceSnapshot: null,
     });
-    txMock.productService.create.mockResolvedValue({ id: 'product-1' });
-    txMock.productService.update.mockResolvedValue({ id: 'product-1' });
+    txMock.productService.create.mockImplementation((input: unknown) => {
+      createdProductInputs.push(input);
+      return Promise.resolve({ id: 'product-1' });
+    });
+    txMock.productService.update.mockResolvedValue({
+      id: 'product-1',
+      fiscalProductReferenceSnapshot: null,
+    });
     txMock.tercero.findFirst.mockResolvedValue(null);
     txMock.periodoContable.findFirst.mockResolvedValue(null);
     txMock.cuentaSistemaMap.findMany.mockResolvedValue([]);
@@ -269,6 +280,8 @@ describe('BillingService', () => {
         fiscalUnitCode: null,
         fiscalUnitCandidateSnapshot: Prisma.DbNull,
         fiscalUnitSelectedAt: null,
+        fiscalProductReferenceSnapshot: Prisma.DbNull,
+        fiscalProductReferenceSelectedAt: null,
         tenantId: 'tenant-1',
       },
     });
@@ -285,12 +298,146 @@ describe('BillingService', () => {
     });
     expect(txMock.productService.findFirst).toHaveBeenNthCalledWith(2, {
       where: { id: 'product-1', tenantId: 'tenant-1' },
-      select: { id: true, fiscalUnitCode: true },
+      select: {
+        id: true,
+        fiscalUnitCode: true,
+        fiscalProductReferenceSnapshot: true,
+      },
     });
     expect(txMock.productService.update).toHaveBeenCalledWith({
       where: { id: 'product-1' },
       data: { activo: false },
     });
+  });
+
+  it('persists explicit product references only inside the tenant-scoped product write', async () => {
+    const references = [
+      { schemeId: '001' as const, code: '12345678' },
+      { schemeId: '010' as const, code: '4006381333931' },
+      { schemeId: '020' as const, code: '0101210000' },
+    ];
+    const expected = createFiscalProductServiceReferenceSnapshot(references);
+    expect(expected.status).toBe('VALID');
+    if (expected.status !== 'VALID') return;
+
+    await service.createProduct('tenant-1', {
+      nombre: 'Servicio identificado',
+      precio: 100,
+      impuesto: 19,
+      fiscalProductReferences: references,
+    });
+
+    expect(tenantPrismaMock.execute).toHaveBeenCalledTimes(1);
+    const createInput = createdProductInputs[0] as {
+      data: Record<string, unknown>;
+    };
+    expect(createInput.data.tenantId).toBe('tenant-1');
+    expect(createInput.data.fiscalProductReferenceSnapshot).toEqual(
+      expected.selection,
+    );
+    expect(createInput.data.fiscalProductReferenceSelectedAt).toBeInstanceOf(
+      Date,
+    );
+    expect(expected.selection.references).toHaveLength(3);
+  });
+
+  it('rejects unsupported or malformed reference selections before product persistence', async () => {
+    await expect(
+      service.createProduct('tenant-1', {
+        nombre: 'Servicio inválido',
+        precio: 100,
+        impuesto: 19,
+        fiscalProductReferences: [{ schemeId: '010', code: '1234567890123' }],
+      }),
+    ).rejects.toThrow('GTIN debe tener');
+
+    expect(tenantPrismaMock.execute).not.toHaveBeenCalled();
+    expect(txMock.productService.create).not.toHaveBeenCalled();
+  });
+
+  it('freezes the exact 1–3 references read for a new invoice during a concurrent master edit', async () => {
+    const firstSelection = createFiscalProductServiceReferenceSnapshot([
+      { schemeId: '001', code: '12345678' },
+      { schemeId: '010', code: '4006381333931' },
+      { schemeId: '020', code: '0101210000' },
+    ]);
+    const editedSelection = createFiscalProductServiceReferenceSnapshot([
+      {
+        schemeId: '999',
+        code: 'TENANT-PRODUCT-7',
+        schemeName: 'Internal catalog',
+      },
+    ]);
+    expect(firstSelection.status).toBe('VALID');
+    expect(editedSelection.status).toBe('VALID');
+    if (firstSelection.status !== 'VALID' || editedSelection.status !== 'VALID')
+      return;
+
+    let currentMasterSnapshot = firstSelection.selection;
+    let signalReadStarted: () => void = () => undefined;
+    let releaseRead!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      signalReadStarted = resolve;
+    });
+    const readBarrier = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    txMock.productService.findMany.mockImplementationOnce(async () => {
+      const snapshotObservedByInvoice = currentMasterSnapshot;
+      signalReadStarted();
+      await readBarrier;
+      return [
+        {
+          id: 'product-1',
+          impuesto: new Prisma.Decimal(19),
+          unidadComercial: null,
+          fiscalUnitCode: null,
+          fiscalUnitCandidateSnapshot: null,
+          fiscalProductReferenceSnapshot: snapshotObservedByInvoice,
+        },
+      ];
+    });
+    txMock.productService.update.mockImplementationOnce(
+      ({ data }: { data: { fiscalProductReferenceSnapshot: unknown } }) => {
+        currentMasterSnapshot =
+          data.fiscalProductReferenceSnapshot as typeof currentMasterSnapshot;
+        return Promise.resolve({
+          id: 'product-1',
+          fiscalProductReferenceSnapshot: currentMasterSnapshot,
+        });
+      },
+    );
+
+    const invoiceWrite = service.createInvoice('tenant-1', invoiceDto);
+    await readStarted;
+    await service.updateProduct('tenant-1', 'product-1', {
+      fiscalProductReferences: [
+        {
+          schemeId: '999',
+          code: 'TENANT-PRODUCT-7',
+          schemeName: 'Internal catalog',
+        },
+      ],
+    });
+    expect(currentMasterSnapshot).toEqual(editedSelection.selection);
+    releaseRead();
+    await invoiceWrite;
+
+    const invoiceCreate = createdInvoiceInputs[
+      createdInvoiceInputs.length - 1
+    ] as {
+      data: { items: { create: Array<Record<string, unknown>> } };
+    };
+    expect(invoiceCreate.data.items.create[0]).toMatchObject({
+      productServiceReferenceSnapshot: firstSelection.selection,
+      productServiceReferenceSelectionSource: 'PRODUCT_DEFAULT',
+    });
+    expect(
+      invoiceCreate.data.items.create[0].productServiceReferenceCapturedAt,
+    ).toBeInstanceOf(Date);
+    expect(
+      invoiceCreate.data.items.create[0].productServiceReferenceSnapshot,
+    ).not.toEqual(currentMasterSnapshot);
   });
 
   it('does not update a product that is not visible to the active tenant', async () => {
@@ -323,6 +470,7 @@ describe('BillingService', () => {
         unidadComercial: true,
         fiscalUnitCode: true,
         fiscalUnitCandidateSnapshot: true,
+        fiscalProductReferenceSnapshot: true,
       },
     });
     expect(txMock.invoice.create).toHaveBeenCalledTimes(1);
@@ -367,6 +515,7 @@ describe('BillingService', () => {
         unidadComercial: null,
         fiscalUnitCode: null,
         fiscalUnitCandidateSnapshot: null,
+        fiscalProductReferenceSnapshot: null,
       },
     ]);
     await service.createInvoice('tenant-1', {
@@ -437,6 +586,7 @@ describe('BillingService', () => {
         unidadComercial: true,
         fiscalUnitCode: true,
         fiscalUnitCandidateSnapshot: true,
+        fiscalProductReferenceSnapshot: true,
       },
     });
   });
@@ -452,6 +602,7 @@ describe('BillingService', () => {
         unidadComercial: 'Caja de 6',
         fiscalUnitCode: 'HUR',
         fiscalUnitCandidateSnapshot: resolution.candidate,
+        fiscalProductReferenceSnapshot: null,
       },
     ]);
 

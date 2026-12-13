@@ -9,6 +9,7 @@ import type {
   FiscalCatalogCandidateV2,
   FiscalCatalogIdV2,
   FiscalCatalogResolutionV2,
+  FiscalProductServiceReferenceCaptureV1,
   FiscalPaymentDeclarationSourceV1,
   PreparationPendingCodeV2,
 } from '@saas/types';
@@ -71,6 +72,7 @@ const fiscalCatalogIds: readonly FiscalCatalogIdV2[] = [
   'DIAN_FE_PERSON_TYPE',
   'DIAN_FE_MUNICIPALITY',
   'DIAN_FE_UNIT_OF_MEASURE',
+  'DIAN_FE_PRODUCT_SCHEME',
   'DIAN_FE_PRODUCT_SERVICE',
   'DIAN_FE_TAX_RESPONSIBILITY',
   'DIAN_FE_PAYMENT_FORM',
@@ -160,6 +162,112 @@ function isCatalogResolution(value: unknown): value is FiscalCatalogResolutionV2
     return false;
   }
   return true;
+}
+
+function isProductServiceReferenceCapture(
+  value: unknown,
+): value is FiscalProductServiceReferenceCaptureV1 {
+  if (
+    !isRecord(value) ||
+    !isOneOf(value.selectionSource, [
+      'PRODUCT_DEFAULT',
+      'NOT_SELECTED',
+      'NOT_CAPTURED_HISTORICALLY',
+    ]) ||
+    !(value.capturedAt === null || isValidDateTime(value.capturedAt))
+  ) {
+    return false;
+  }
+  if (value.selection === null) {
+    return (
+      (value.selectionSource === 'NOT_SELECTED' && isValidDateTime(value.capturedAt)) ||
+      (value.selectionSource === 'NOT_CAPTURED_HISTORICALLY' && value.capturedAt === null)
+    );
+  }
+  return (
+    value.selectionSource === 'PRODUCT_DEFAULT' &&
+    isValidDateTime(value.capturedAt) &&
+    isProductServiceReferenceSnapshot(value.selection)
+  );
+}
+
+function isProductServiceReferenceSnapshot(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    value.contractVersion === 'fiscal-product-service-reference-snapshot/v1' &&
+    Array.isArray(value.references) &&
+    value.references.length >= 1 &&
+    value.references.length <= 3 &&
+    value.references.every(isProductServiceReferenceEntry)
+  );
+}
+
+function isProductServiceReferenceEntry(value: unknown): boolean {
+  if (
+    !isRecord(value) ||
+    !isOneOf(value.schemeId, ['001', '010', '020', '999']) ||
+    !isNonEmptyString(value.schemeName) ||
+    !(value.schemeAgencyId === null || isNonEmptyString(value.schemeAgencyId)) ||
+    !isFiscalCatalogCandidate(value.schemeCandidate) ||
+    value.schemeCandidate.catalogId !== 'DIAN_FE_PRODUCT_SCHEME' ||
+    value.schemeCandidate.code !== value.schemeId ||
+    value.schemeCandidate.status !== 'SOURCE_ARCHIVE_VALUE_VERIFIED_EFFECTIVE_DATE_UNKNOWN' ||
+    value.schemeCandidate.catalogVersion !== null ||
+    value.schemeCandidate.validFrom !== null ||
+    value.schemeVersion !== null ||
+    value.schemeValidFrom !== null ||
+    !isNonEmptyString(value.code) ||
+    value.codeSource !== 'TENANT_ASSERTED' ||
+    value.codeCatalogVersion !== null ||
+    value.codeValidFrom !== null
+  ) {
+    return false;
+  }
+  const expected = {
+    '001': { label: 'UNSPSC', agency: '10', validation: 'UNSPSC_SHAPE_ONLY' },
+    '010': { label: 'GTIN', agency: '9', validation: 'GTIN_CHECK_DIGIT_VALIDATED' },
+    '020': {
+      label: 'Partida Arancelarias',
+      agency: '195',
+      validation: 'TARIFF_POSITION_SHAPE_ONLY',
+    },
+    '999': {
+      label: 'Estándar de adopción del contribuyente',
+      agency: null,
+      validation: 'TAXPAYER_ASSERTED',
+    },
+  }[value.schemeId];
+  const agencyField = Array.isArray(value.schemeCandidate.sourceFields)
+    ? value.schemeCandidate.sourceFields.find(
+        (field) => isRecord(field) && field.name === 'schemeAgencyID',
+      )
+    : undefined;
+  if (!isRecord(agencyField)) return false;
+  const sourceAgency = agencyField.value;
+  if (
+    value.schemeCandidate.label !== expected.label ||
+    value.schemeAgencyId !== expected.agency ||
+    sourceAgency !== expected.agency ||
+    value.codeValidation !== expected.validation
+  ) {
+    return false;
+  }
+  if (value.schemeId === '001') return /^\d{8}$/.test(value.code);
+  if (value.schemeId === '010') return isValidGtin(value.code);
+  if (value.schemeId === '020') return /^\d{10}$/.test(value.code);
+  return isNonEmptyString(value.code);
+}
+
+function isValidGtin(value: string): boolean {
+  if (!/^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(value)) return false;
+  const digits = [...value].map(Number);
+  const checkDigit = digits.pop();
+  if (checkDigit === undefined) return false;
+  const weightedSum = digits.reduce((sum, digit, index) => {
+    const distanceFromRight = digits.length - index;
+    return sum + digit * (distanceFromRight % 2 === 1 ? 3 : 1);
+  }, 0);
+  return (10 - (weightedSum % 10)) % 10 === checkDigit;
 }
 
 export function isFiscalCatalogCandidate(value: unknown): value is FiscalCatalogCandidateV2 {
@@ -369,6 +477,8 @@ function isPreparationDraft(value: unknown): value is ElectronicInvoicePreparati
         isNullableString(line.productServiceId) &&
         isString(line.description) &&
         isUnitSnapshots(line.unitSnapshots) &&
+        (line.productServiceReference === undefined ||
+          isProductServiceReferenceCapture(line.productServiceReference)) &&
         isNullableFiscalDecimal(line.quantity) &&
         isNullableFiscalDecimal(line.unitPrice) &&
         isRecord(line.commercialAmounts) &&

@@ -4098,3 +4098,53 @@ aplicabilidad, y autoridad/evidencia de aplicación por línea. Hasta resolverlo
 no se implementa una escritura parcial ni se elimina el bloqueo de
 clasificación. No hay backfill, modificación de Billing/Ledger, numeración,
 XML, MATIAS ni transmisión a DIAN.
+
+### H2 — Identificación fiscal de producto/servicio (2026-12-12)
+
+ProductService conserva una selección explícita por ADMIN, separada del UUID
+interno del SaaS y de cualquier SKU comercial. La selección contiene entre una
+y tres referencias estándar por producto; cada nueva línea Billing copia esa
+selección como snapshot inmutable con procedencia `PRODUCT_DEFAULT`, o registra
+`NOT_SELECTED`. Líneas manuales sin producto quedan sin selección; las líneas
+históricas conservan los tres campos nuevos en NULL y no se rellenan. La
+preparación fiscal proyecta únicamente el snapshot de InvoiceItem, muestra
+estándar, código y agencia como valores informados por la empresa y mantiene
+`PRODUCT_SERVICE_REFERENCE` pendiente. No consulta el ProductService actual ni
+convierte una selección en una resolución fiscal.
+
+El Anexo Técnico FEV 1.9 tabla 13.3.5 identifica los esquemas 001 (UNSPSC,
+agencia 10), 010 (GTIN, agencia 9), 020 (Partida Arancelarias, agencia 195) y
+999 (estándar del contribuyente; requiere nombre declarado y no usa agencia).
+La regla CAZ09 permite hasta tres codificaciones estándar por artículo. Para
+la captura se valida forma según la evidencia disponible: UNSPSC con 8 dígitos,
+GTIN con 8/12/13/14 dígitos y dígito de control, y subpartida nacional con 10
+dígitos. Estas comprobaciones no verifican que el código exista, pertenezca al
+artículo, esté vigente o resulte aplicable a una operación. Para 999 no se
+infiere una forma de código.
+
+La fila del esquema DIAN y el código de producto son datos diferentes. El
+snapshot conserva agencia y candidato del esquema por separado del código
+informado. Ni el esquema ni el catálogo del código tienen `schemeVersion`,
+`codeCatalogVersion` o `validFrom`: la fila 13.3.5 del snapshot Toolbox no
+registra versión/fecha y el catálogo de códigos no se verificó. La guía CCE
+consultada fundamenta únicamente la forma UNSPSC; no se usa el archivo descargable
+para afirmar membresía o vigencia de códigos. `codeSource` queda como
+`TENANT_ASSERTED`.
+
+La documentación MATIAS describe `lines[].code` como código del ítem y
+`type_item_identifications_id` como un ID de tabla de su API, con valor por
+defecto 4. No se encontró un mapeo contractual entre esos IDs del proveedor y
+los `schemeID` DIAN de producto; ambos conceptos permanecen separados. No se
+preparan payloads, no se llama a MATIAS ni a DIAN y no se habilita emisión. La
+clasificación/tratamiento tributario por línea continúa bajo H2 anterior y
+ADR-029; las referencias de producto no la sustituyen.
+
+Fuentes primarias consultadas: [Anexo Técnico DIAN FEV 1.9, CAZ09–CAZ13 y tabla
+13.3.5](https://www.dian.gov.co/impuestos/factura-electronica/Documents/Anexo-Tecnico-Factura-Electronica-de-Venta-vr-1-9.pdf#page=526),
+[DIAN FAQ sobre subpartida arancelaria de 10 dígitos](https://www.dian.gov.co/atencionciudadano/Paginas/Tramites-y-Servicios-bkup.aspx),
+[DIAN, Formulario 500 de 2026](https://www.dian.gov.co/atencionciudadano/formulariosinstructivos/Formularios/2026/Formulario_500_2026.pdf#page=3),
+[preguntas frecuentes DIAN de trámites aduaneros](https://www.dian.gov.co/tramitesservicios/tramites-y-servicios/Paginas/tramites-aduaneros.aspx),
+[guía CCE sobre estructura UNSPSC](https://www.colombiacompra.gov.co/wp-content/uploads/2025/05/Guia-de-Codificacion-ByS-V3-2026-Final.pdf#page=2),
+[GS1 sobre formatos GTIN](https://support.gs1.org/support/solutions/articles/43000734355-what-is-the-required-format-of-gtin-in-gs1-edi-standards-),
+[MATIAS campos de facturación](https://docs.matias-api.com/docs/billing-fields/) y
+[MATIAS tablas públicas DIAN](https://docs.matias-api.com/docs/endpoints/public-dian/).

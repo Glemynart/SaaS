@@ -1922,6 +1922,8 @@ model ProductService {
   fiscalUnitCode              String? @db.VarChar(32)
   fiscalUnitCandidateSnapshot Json?
   fiscalUnitSelectedAt        DateTime?
+  fiscalProductReferenceSnapshot Json?
+  fiscalProductReferenceSelectedAt DateTime?
   precio      Decimal @db.Decimal(12, 2)
   impuesto    Decimal @default(19) @db.Decimal(5, 2)
   activo      Boolean @default(true)
@@ -2277,6 +2279,9 @@ model InvoiceItem {
   fiscalUnitCandidateSnapshot Json?
   fiscalUnitSelectionSource   String?   @db.VarChar(32)
   fiscalUnitCapturedAt        DateTime?
+  productServiceReferenceSnapshot Json?
+  productServiceReferenceSelectionSource String? @db.VarChar(32)
+  productServiceReferenceCapturedAt DateTime?
   cantidad         Decimal @db.Decimal(10, 3)
   valorUnitario    Decimal @db.Decimal(12, 2)
   subtotal         Decimal @db.Decimal(12, 2)
