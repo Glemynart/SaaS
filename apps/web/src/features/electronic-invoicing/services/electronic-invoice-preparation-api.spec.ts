@@ -4,6 +4,8 @@ import {
   electronicInvoicePreparationApiContract,
   getPreIssueElectronicInvoicePaymentTerms,
   getElectronicInvoicePreparationDraft,
+  getDraftTaxTreatmentStatus,
+  applyDraftLineTaxTreatment,
   persistElectronicInvoicePreparationDraft,
   recordPreIssueElectronicInvoicePaymentTerms,
 } from './electronic-invoice-preparation-api';
@@ -732,6 +734,61 @@ describe('electronic invoice preparation API client', () => {
     ).rejects.toThrow('no confirma una captura previa válida');
     expect(fetch).toHaveBeenCalledWith(
       '/api/electronic-invoicing/invoices/invoice-synthetic-1/payment-declaration/pre-issue',
+      {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      },
+    );
+  });
+
+  it('reads only the requested persisted tax-treatment status without caching', async () => {
+    const status = {
+      contractVersion: 'electronic-invoice-preparation-line-tax-treatment/v1',
+      billingInvoiceId: 'invoice-synthetic-1',
+      environment: 'HABILITACION',
+      draftStatus: 'PERSISTED',
+      preparationStatus: 'INCOMPLETE',
+      finalIssuanceAuthorization: 'NOT_AUTHORIZED',
+      access: { canConsult: true, canApply: true },
+      lines: [],
+    };
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => status,
+    } as Response);
+
+    await expect(
+      getDraftTaxTreatmentStatus('invoice-synthetic-1', 'HABILITACION'),
+    ).resolves.toEqual(status);
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/electronic-invoicing/invoices/invoice-synthetic-1/preparation-draft/tax-treatment-status?environment=HABILITACION',
+      { method: 'GET', cache: 'no-store' },
+    );
+  });
+
+  it('submits an explicit decision, evidence and date and validates the receipt', async () => {
+    const input = {
+      decisionId: 'decision-synthetic-1',
+      applicabilityEvidenceId: 'evidence-synthetic-1',
+      applicableOn: '2026-12-10',
+    };
+    const receipt = {
+      id: 'snapshot-synthetic-1',
+      snapshotHash: 'f'.repeat(64),
+      idempotentReplay: false,
+    };
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => receipt,
+    } as Response);
+
+    await expect(applyDraftLineTaxTreatment('line-synthetic-1', input)).resolves.toEqual(receipt);
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/electronic-invoicing/lines/line-synthetic-1/tax-treatment-snapshot',
       {
         method: 'POST',
         cache: 'no-store',

@@ -1,28 +1,35 @@
 # ADR-029 — Preparación fiscal explícita por línea de factura
 
-- **Estado:** Propuesta pendiente de decisión de Producto y Contabilidad.
+- **Estado:** Implementación parcial. La persistencia del borrador enlazado por
+  ambiente está integrada en `main` mediante PR #442. La sustitución/reapertura
+  y la semántica de tratamiento fiscal siguen pendientes de decisión de
+  Producto y Contabilidad.
 - **Fecha:** 2026-12-12.
 - **Goal:** GOAL-02, H2 — Facturación Electrónica.
 - **Depende de:** ADR-005 y ADR-028.
 
 ## Contexto
 
-El borrador V3 de preparación fiscal se construye como una lectura de una
-factura interna. Para cada línea conserva cantidades, importes, tasa e
-impuesto comercial, pero mantiene pendiente `TAX_CLASSIFICATION`. El propio
-dominio advierte que una tasa almacenada o un importe cero no constituyen una
-clasificación fiscal. Las líneas de Billing no congelan una decisión fiscal
-versionada.
+El borrador V3 de preparación fiscal se construye desde una factura interna.
+Para cada línea conserva cantidades, importes, tasa e impuesto comercial,
+pero mantiene pendiente `TAX_CLASSIFICATION`. El dominio advierte que una tasa
+almacenada o un importe cero no constituyen una clasificación fiscal. Las
+líneas de Billing no congelan una decisión fiscal versionada.
 
-El modelo ya dispone de `FiscalTaxTreatmentSnapshot` inmutable, vinculado a una
-línea de factura electrónica persistida, y ADR-028 aprobó la autoridad
-tributaria por tenant, la evidencia de aplicabilidad y el snapshot por línea.
-Sin embargo, el borrador V3 no crea ni enlaza esas líneas. `billingInvoiceId`
-en `FacturaElectronica` es opcional y no tiene una restricción que identifique
-un borrador activo por factura y ambiente. Además, el preflight trata estados
-`BORRADOR` y `LISTA_PARA_EMITIR` como historial que requiere revisión. Crear un
-borrador persistente sin resolver estas interacciones podría bloquear su
-propia preparación o permitir documentos duplicados.
+PR #442 integra en `main` la persistencia del borrador enlazado a la factura
+interna, separado por ambiente, con identidad única por tenant/factura/ambiente,
+snapshots comerciales inmutables y protección frente a numeración y transmisión.
+La creación/reutilización solo devuelve `INCOMPLETE` y `NOT_AUTHORIZED`; no
+resuelve `TAX_CLASSIFICATION`. `FiscalTaxTreatmentSnapshot` y el endpoint de
+aplicación existentes vinculan una decisión aprobada a una línea electrónica,
+pero esa captura no determina por sí sola qué fecha rige para la factura, no
+valida la semántica fiscal pendiente ni habilita buildability o emisión.
+
+ADR-028 ya define la autoridad tributaria tenant-scoped. El rol global `ADMIN`
+no concede `APPLY_TREATMENT`; una aplicación requiere la capacidad tributaria
+vigente, decisión aprobada, evidencia y fecha explícitas. La visualización para
+la UI debe seguir utilizando una proyección estrecha y autorizada: el runtime no
+debe recibir `SELECT` general sobre `fiscal_tax_treatment_snapshots`.
 
 La fuente oficial DIAN FEV 1.9 §13.2.7.2 indica que
 `cac:TaxScheme/ID` y `cac:TaxScheme/Name` se toman de la tabla 13.2.2,
@@ -58,7 +65,7 @@ documentos ni tratamiento por línea.
   snapshot aprobado existente no tiene una línea fiscal enlazada que lo
   conserve.
 
-### B. Persistir un borrador fiscal enlazado por ambiente
+### B. Persistir un borrador fiscal enlazado por ambiente — implementado
 
 Una acción autenticada, autorizada por tenant e idempotente crea o recupera un
 borrador electrónico no numerado desde una factura interna. Copia sus datos
@@ -67,10 +74,15 @@ aplicar una decisión aprobada con su evidencia, vigencia y actor. El preflight
 distingue un borrador editable sin intentos de transmisión de un documento con
 historial que requiere conciliación.
 
-- **Ventaja:** reutiliza el agregado fiscal, las líneas y el snapshot inmutable
-  existentes; habilita una preparación progresiva con evidencia.
-- **Desventaja:** requiere definir unicidad/idempotencia, reemplazo de borradores,
-  semántica de fecha aplicable y compatibilidad con transiciones y preflight.
+- **Implementación integrada:** PR #442 persiste un borrador no numerado desde
+  snapshots de Billing y establece identidad única por
+  `(tenant, factura interna, ambiente)`. Los reintentos con la misma fuente/contexto recuperan el
+  mismo agregado; cambios de fuente o contexto generan conflicto y requieren
+  conciliación. Los borradores etiquetados permanecen inmutables y en
+  `BORRADOR`.
+- **Pendiente:** política de sustitución/reapertura, semántica de fecha
+  aplicable, significado de `TAX_CLASSIFICATION` y criterios fiscales para que
+  el tratamiento por línea contribuya a una preparación completa.
 
 ### C. Crear un agregado separado de preparación
 
@@ -81,11 +93,17 @@ Persistir propuestas y resoluciones por línea en un agregado distinto, y crear
 - **Desventaja:** duplica ciclo de vida, permisos, auditoría y snapshots que ya
   existen en el agregado electrónico.
 
-## Recomendación propuesta
+## Estado de decisión
 
-Preferir la opción B, sujeta a las decisiones pendientes de esta ADR. Reutiliza
-la autoridad de ADR-028 y mantiene una sola representación persistida del
-borrador fiscal. La propuesta no autoriza aún implementación ni transmisión.
+La arquitectura persistente de la opción B se encuentra implementada por PR
+#442. Esta constatación de código no resuelve las decisiones de Producto y
+Contabilidad listadas abajo ni aprueba equivalencias o tratamientos fiscales.
+El ciclo de sustitución/reapertura continúa sin contrato. La aplicación de un
+tratamiento aprobado puede registrar únicamente la decisión, evidencia y fecha
+que un actor autorizado proporcione de forma explícita; esa captura no equivale
+a una regla general de fecha fiscal, no hace la línea aplicable de forma
+definitiva, no cambia el preflight `INCOMPLETE`/`NOT_BUILDABLE` y no autoriza
+numeración, serialización o transmisión.
 
 ## Invariantes propuestos
 
@@ -118,9 +136,9 @@ Producto y Contabilidad deben confirmar:
 
 1. Si `TAX_CLASSIFICATION` representa el código DIAN de `TaxScheme/ID`, el
    tratamiento fiscal completo de la línea, o ambos como conceptos separados.
-2. Si se aprueba la opción B; en ese caso, si el borrador tiene identidad única
-   por `(tenant, factura interna, ambiente)` y qué estados permiten recuperar,
-   sustituir o reabrirlo sin borrar historia.
+2. La identidad por `(tenant, factura interna, ambiente)` y la recuperación
+   idempotente del borrador están implementadas por PR #442. Sigue pendiente
+   decidir qué estados permiten sustituir o reabrirlo sin borrar historia.
 3. Qué fecha determina la aplicabilidad del tratamiento aprobado cuando la
    factura interna y la preparación fiscal ocurren en fechas distintas. No se
    introduce `fiscalIssueInstant` ni se reserva numeración hasta que esa fecha
@@ -128,10 +146,11 @@ Producto y Contabilidad deben confirmar:
 4. Quién puede seleccionar/aplicar una decisión ya aprobada desde la UI y qué
    evidencia es suficiente para casos gravados, exentos, excluidos, no sujetos
    o con varios tributos.
-5. Si un borrador vinculado sin intentos de transmisión deja de ser un bloqueo
-   de historial para el mismo flujo de preparación; cualquier resultado
-   ambiguo, transmisión o estado final debe conservar controles de revisión y
-   conciliación.
+5. Qué política se aplica a un borrador persistido cuya fuente o contexto haya
+   cambiado. Actualmente el sistema rechaza su reutilización; sustitución,
+   reapertura y conciliación automatizada siguen pendientes. Cualquier intento,
+   resultado ambiguo, transmisión o estado final debe conservar revisión y
+   conciliación explícitas.
 
 ## Criterios de aceptación propuestos
 
@@ -141,8 +160,9 @@ Producto y Contabilidad deben confirmar:
   cero no eliminan una decisión pendiente.
 - Snapshot o evidencia ausente, referencia desconocida o vigencia incompatible
   mantienen la línea pendiente.
-- Un borrador recuperado idempotentemente conserva líneas y snapshots; las
-  solicitudes concurrentes no crean duplicados.
+- El create-or-get por tenant/factura/ambiente conserva exactamente líneas y
+  snapshots comerciales; solicitudes concurrentes no crean duplicados. El
+  tratamiento fiscal capturado se conserva append-only y no puede reemplazarse.
 - El preflight distingue el borrador editable propio de un intento de emisión,
   resultado ambiguo o historial final.
 - Los importes de Billing y Ledger permanecen idénticos antes y después.

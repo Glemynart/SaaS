@@ -1,6 +1,8 @@
 import { FISCAL_PAYMENT_MEANS_DECLARATION_VALUES } from '@saas/types';
 import type {
   ElectronicInvoicePreparationDraftV3,
+  ElectronicInvoicePreparationLineTaxTreatmentStatusV1,
+  FiscalTaxTreatmentApplicationReceiptV1,
   PersistedElectronicInvoicePreparationDraftV1,
   FiscalDecimalV2,
   FiscalPaymentCaptureStageV1,
@@ -12,6 +14,12 @@ import type {
 } from '@saas/types';
 
 export type PreparationEnvironment = 'HABILITACION' | 'PRODUCCION';
+
+export interface ApplyFiscalTaxTreatmentInput {
+  readonly decisionId: string;
+  readonly applicabilityEvidenceId: string;
+  readonly applicableOn: string;
+}
 
 export class ElectronicInvoicePreparationApiError extends Error {
   constructor(
@@ -1057,3 +1065,120 @@ export const electronicInvoicePreparationApiContract = {
   isPreparationDraft,
   isPersistedPreparationDraftReceipt,
 };
+
+function isTaxTreatmentStatus(
+  value: unknown,
+): value is ElectronicInvoicePreparationLineTaxTreatmentStatusV1 {
+  if (
+    !isRecord(value) ||
+    value.contractVersion !== 'electronic-invoice-preparation-line-tax-treatment/v1' ||
+    !isString(value.billingInvoiceId) ||
+    !isOneOf(value.environment, ['HABILITACION', 'PRODUCCION'] as const) ||
+    !isOneOf(value.draftStatus, ['PERSISTED', 'NOT_PERSISTED', 'NOT_AVAILABLE'] as const) ||
+    value.preparationStatus !== 'INCOMPLETE' ||
+    value.finalIssuanceAuthorization !== 'NOT_AUTHORIZED' ||
+    !isRecord(value.access) ||
+    typeof value.access.canConsult !== 'boolean' ||
+    typeof value.access.canApply !== 'boolean' ||
+    !Array.isArray(value.lines)
+  ) {
+    return false;
+  }
+  return value.lines.every(
+    (line) =>
+      isRecord(line) &&
+      isString(line.electronicInvoiceLineId) &&
+      isNullableString(line.sourceBillingLineId) &&
+      isNullableString(line.productServiceId) &&
+      isRecord(line.treatment) &&
+      (line.treatment.status === 'NOT_CAPTURED' ||
+        (line.treatment.status === 'CAPTURED' &&
+          isString(line.treatment.decisionId) &&
+          isString(line.treatment.declarationId) &&
+          Number.isInteger(line.treatment.declarationVersion) &&
+          typeof line.treatment.declarationHash === 'string' &&
+          /^[a-f0-9]{64}$/.test(line.treatment.declarationHash) &&
+          isIsoDate(line.treatment.applicableOn) &&
+          typeof line.treatment.snapshotHash === 'string' &&
+          /^[a-f0-9]{64}$/.test(line.treatment.snapshotHash))),
+  );
+}
+
+export async function getDraftTaxTreatmentStatus(
+  invoiceId: string,
+  environment: PreparationEnvironment,
+): Promise<ElectronicInvoicePreparationLineTaxTreatmentStatusV1> {
+  const response = await fetch(
+    `/api/electronic-invoicing/invoices/${encodeURIComponent(invoiceId)}/preparation-draft/tax-treatment-status?environment=${environment}`,
+    { method: 'GET', cache: 'no-store' },
+  );
+  if (!response.ok) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      safeMessageForStatus(response.status),
+    );
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'La respuesta de tratamientos fiscales no tiene un formato válido.',
+    );
+  }
+  if (
+    !isTaxTreatmentStatus(body) ||
+    body.billingInvoiceId !== invoiceId ||
+    body.environment !== environment
+  ) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'La respuesta de tratamientos fiscales no coincide con la factura y ambiente solicitados.',
+    );
+  }
+  return body;
+}
+
+export async function applyDraftLineTaxTreatment(
+  lineId: string,
+  input: ApplyFiscalTaxTreatmentInput,
+): Promise<FiscalTaxTreatmentApplicationReceiptV1> {
+  const response = await fetch(
+    `/api/electronic-invoicing/lines/${encodeURIComponent(lineId)}/tax-treatment-snapshot`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+  );
+  if (!response.ok) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      safeMessageForStatus(response.status),
+    );
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'La respuesta de aplicación fiscal no tiene un formato válido.',
+    );
+  }
+  if (
+    !isRecord(body) ||
+    !isString(body.id) ||
+    typeof body.snapshotHash !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(body.snapshotHash) ||
+    typeof body.idempotentReplay !== 'boolean'
+  ) {
+    throw new ElectronicInvoicePreparationApiError(
+      response.status,
+      'La aplicación no devolvió un comprobante válido.',
+    );
+  }
+  return body as unknown as FiscalTaxTreatmentApplicationReceiptV1;
+}
