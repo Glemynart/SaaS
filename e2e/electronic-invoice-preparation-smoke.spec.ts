@@ -577,7 +577,14 @@ test('admin views and replaces a safe fiscal preparation without changing Billin
     );
     await page.getByRole('button', { name: 'Guardar borrador incompleto' }).click();
     const persistDraftResponse = await persistDraftResponsePromise;
-    expect(persistDraftResponse.status()).toBe(200);
+    const persistDraftResponseBody = (await persistDraftResponse.json()) as {
+      message?: unknown;
+    };
+    const persistDraftResponseMessage =
+      typeof persistDraftResponseBody.message === 'string'
+        ? persistDraftResponseBody.message
+        : 'No se recibió un mensaje de error seguro en la respuesta.';
+    expect(persistDraftResponse.status(), persistDraftResponseMessage).toBe(200);
     await expect(
       page.getByRole('heading', { name: 'Historial de borradores fiscales' }),
     ).toBeVisible();

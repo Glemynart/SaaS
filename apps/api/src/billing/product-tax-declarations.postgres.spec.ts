@@ -425,7 +425,6 @@ async function replacePreparationDraftForRace(input: {
           total: previous.total,
           lineas: {
             create: previous.lineas.map((line) => ({
-              tenantId: tenantA,
               productServiceId: line.productServiceId,
               productoSnapshot: line.productoSnapshot ?? Prisma.JsonNull,
               descripcion: line.descripcion,
