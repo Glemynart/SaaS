@@ -59,6 +59,8 @@ jobs:
           bash -n deploy/postgres-backup/backup-set.sh
           bash -n deploy/postgres-backup/restore-backup-set.sh
           bash -n deploy/postgres-backup/test-uploads-backup-restore-roundtrip.sh
+          bash -n deploy/postgres-backup/restore-lab-fab5f3fb/dusema-restore-fab5f3fb-volumes-preflight.sh
+          bash -n deploy/postgres-backup/restore-lab-fab5f3fb/dusema-restore-fab5f3fb-config-preflight.sh
           python3 -c "import ast, pathlib; [ast.parse(pathlib.Path(path).read_text(encoding='utf-8')) for path in ('deploy/postgres-backup/uploads-archive.py', 'deploy/postgres-backup/backup-set-manifest.py', 'deploy/postgres-backup/test-backup-set-manifest.py', 'deploy/postgres-backup/test-backup-set.py')]"
 
       - name: Run mocked backup checks
