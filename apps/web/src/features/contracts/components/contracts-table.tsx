@@ -3,6 +3,7 @@ import { formatNombreCompleto } from '@saas/types';
 import Link from 'next/link';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { StatusBadge, type StatusOf } from '@/components/ui/status-badge';
 
 const TIPO_LABELS: Record<string, string> = {
   TERMINO_FIJO: 'Término Fijo',
@@ -12,18 +13,15 @@ const TIPO_LABELS: Record<string, string> = {
   PRESTACION_SERVICIOS: 'Prestación Servicios',
 };
 
-function estadoBadge(estado: string) {
-  const map: Record<string, string> = {
-    VIGENTE: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-    VENCIDO: 'bg-red-50 text-red-700 border-red-200',
-    TERMINADO: 'bg-gray-100 text-gray-600 border-gray-200',
-    RENOVADO: 'bg-blue-50 text-blue-700 border-blue-200',
-  };
-  return map[estado] ?? '';
+const CONTRACT_STATUSES = ['VIGENTE', 'VENCIDO', 'TERMINADO', 'RENOVADO'] as const;
+
+function isContractStatus(estado: string): estado is StatusOf<'contrato'> {
+  return (CONTRACT_STATUSES as readonly string[]).includes(estado);
 }
 
 function formatDate(d: string): string {
   return new Date(d).toLocaleDateString('es-CO', {
+    timeZone: 'UTC',
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -64,7 +62,7 @@ export function ContractsTable({
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-border bg-white">
+    <div className="overflow-hidden rounded-xl border border-border bg-surface">
       <table className="w-full text-left text-sm">
         <thead className="border-b border-border bg-surface/50 text-muted-foreground">
           <tr>
@@ -92,7 +90,11 @@ export function ContractsTable({
               </td>
               <td className="px-6 py-3 text-muted-foreground">{TIPO_LABELS[c.tipo] ?? c.tipo}</td>
               <td className="px-6 py-3">
-                <Badge className={estadoBadge(c.estado)}>{c.estado}</Badge>
+                {isContractStatus(c.estado) ? (
+                  <StatusBadge domain="contrato" estado={c.estado} />
+                ) : (
+                  <Badge>{c.estado}</Badge>
+                )}
               </td>
               <td className="px-6 py-3 text-muted-foreground">{c.cargo}</td>
               <td className="px-6 py-3 text-muted-foreground">{cop(c.salario)}</td>
