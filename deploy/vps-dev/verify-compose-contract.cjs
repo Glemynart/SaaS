@@ -358,26 +358,41 @@ function assertStandaloneDeliveryPreflight(
       /^[0-9a-f]{40}$/u.test(sourceSha) &&
       image === `dusema-dev-clean-api:${sourceSha}` &&
       service.platform === 'linux/arm64' &&
-      service.user === '1000:1000' &&
-      service.entrypoint?.join(' ') === 'node apps/api/dist/src/ops/delivery-preflight-cli.js' &&
-      !service.command &&
-      service.restart === 'no' &&
+      service.user === '1000:1000',
+    `${serviceName} image, source SHA, platform, or user identity is invalid.`,
+  );
+  assert(
+    service.entrypoint?.join(' ') === 'node apps/api/dist/src/ops/delivery-preflight-cli.js' &&
+      !service.command,
+    `${serviceName} must run the fixed CLI without a default operation.`,
+  );
+  assert(
+    service.restart === 'no' &&
       service.read_only === true &&
       service.security_opt?.includes('no-new-privileges:true') &&
       service.cap_drop?.includes('ALL') &&
-      service.mem_limit === '128m' &&
+      !service.privileged,
+    `${serviceName} restart, filesystem, or privilege restriction is invalid.`,
+  );
+  assert(
+    service.mem_limit === '128m' &&
       Number(service.cpus) === 0.2 &&
-      service.tmpfs?.includes('/tmp:size=16m,mode=1777') &&
-      serviceNetworkNames(service).join(',') === 'external_egress' &&
+      service.tmpfs?.includes('/tmp:size=16m,mode=1777'),
+    `${serviceName} memory, CPU, or tmpfs limit does not match the contract.`,
+  );
+  assert(
+    serviceNetworkNames(service).join(',') === 'external_egress' &&
       !(service.ports ?? []).length &&
       !(service.volumes ?? []).length &&
       Object.keys(service.depends_on ?? {}).length === 0 &&
-      !service.privileged &&
-      !service.build &&
-      service.logging?.driver === 'json-file' &&
+      !service.build,
+    `${serviceName} network, port, volume, dependency, or build isolation is invalid.`,
+  );
+  assert(
+    service.logging?.driver === 'json-file' &&
       service.logging?.options?.['max-size'] === '10m' &&
       service.logging?.options?.['max-file'] === '3',
-    `${serviceName} must be a restricted, isolated, one-shot ARM64 runner.`,
+    `${serviceName} logging bounds are invalid.`,
   );
   assert(
     Object.keys(env).sort().join(',') === expectedEnvironmentKeys.join(',') &&
