@@ -1,10 +1,15 @@
+import { escapeHtml } from './escape-html';
+
 export function baseLayout(params: {
   title: string;
   preheader: string;
   body: string;
   fromName: string;
 }): string {
-  const { title, preheader, body, fromName } = params;
+  const title = escapeHtml(params.title);
+  const preheader = escapeHtml(params.preheader);
+  const fromName = escapeHtml(params.fromName);
+  const { body } = params;
 
   return `<!DOCTYPE html>
 <html lang="es">

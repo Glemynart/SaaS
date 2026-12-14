@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { createTransport, type Transporter } from 'nodemailer';
 import { AuditService } from '../audit/audit.service';
 import { AuditActor } from '../audit/audit-actor';
+import { UnsafeEmailLinkError } from './templates/escape-html';
 import { passwordResetTemplate } from './templates/password-reset.template';
 import { userInvitationTemplate } from './templates/user-invitation.template';
 
@@ -10,6 +11,7 @@ export type EmailType = 'password-reset' | 'user-invitation';
 export type EmailDeliveryStatus = 'sent' | 'degraded' | 'failed';
 
 const SMTP_SEND_FAILURE_CATEGORY = 'SMTP_SEND_FAILED';
+const REDACTED_EMAIL_RECIPIENT = '[redacted-recipient]';
 
 export interface EmailReadiness {
   status: 'up' | 'degraded';
@@ -137,13 +139,39 @@ export class EmailService implements OnModuleInit {
     const { type, to, payload, auditContext } = params;
 
     const subject = this.resolveSubject(type);
-    const html = this.buildHtml(type, payload);
 
     if (this.degraded || !this.transporter) {
       this.logger.log(
         `[EMAIL DEGRADADO] type=${type} to=${this.obfuscate(to)} subject="${subject}"`,
       );
       return 'degraded';
+    }
+
+    let html: string;
+    try {
+      html = this.buildHtml(type, payload);
+    } catch (error) {
+      if (!(error instanceof UnsafeEmailLinkError)) throw error;
+
+      this.logger.error(
+        `EMAIL_FAILED type=${type} to=${this.obfuscate(to)} category=EMAIL_LINK_INVALID`,
+      );
+      await this.audit
+        .log({
+          tenantId: auditContext.tenantId,
+          ...('actor' in auditContext && auditContext.actor
+            ? { actor: auditContext.actor }
+            : { userId: auditContext.userId }),
+          action: 'EMAIL_FAILED',
+          entityType: 'Email',
+          metadata: {
+            type,
+            to: this.obfuscate(to),
+            category: 'EMAIL_LINK_INVALID',
+          },
+        })
+        .catch(() => {});
+      return 'failed';
     }
 
     try {
@@ -221,6 +249,16 @@ export class EmailService implements OnModuleInit {
   }
 
   private obfuscate(email: string): string {
+    const separator = email.indexOf('@');
+    if (
+      separator <= 0 ||
+      separator === email.length - 1 ||
+      separator !== email.lastIndexOf('@') ||
+      /\s/u.test(email)
+    ) {
+      return REDACTED_EMAIL_RECIPIENT;
+    }
+
     return email.replace(/^(.).*?(@.*)$/, '$1***$2');
   }
 }

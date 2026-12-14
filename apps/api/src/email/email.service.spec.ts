@@ -171,6 +171,81 @@ describe('EmailService', () => {
     expect(logs).not.toContain(token);
   });
 
+  it('escapes user-controlled and configured values in password reset HTML', async () => {
+    const sendMail = jest
+      .fn<Promise<void>, [SentMailInput]>()
+      .mockResolvedValue(undefined);
+    mockTransport(sendMail);
+    const service = createService({
+      ...smtpConfig(),
+      'email.fromName': '<b>Sender</b>',
+    });
+    const params = passwordResetParams();
+    params.payload.userName = '<img src=x onerror=alert(1)>';
+    params.payload.resetUrl =
+      'https://app.example.invalid/reset?x="/><img src=x onerror=alert(1)>';
+
+    service.onModuleInit();
+    await expect(service.send(params)).resolves.toBe('sent');
+
+    const html = sendMail.mock.calls[0]?.[0].html ?? '';
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(html).toContain('&lt;b&gt;Sender&lt;/b&gt;');
+    expect(html).not.toContain('<img src=x onerror=alert(1)>');
+    expect(html).not.toContain('<b>Sender</b>');
+    expect(html).toContain('%22/%3E%3Cimg%20src=x');
+  });
+
+  it('does not send or expose a reset link with an unsafe URL scheme', async () => {
+    const sendMail = jest
+      .fn<Promise<void>, [SentMailInput]>()
+      .mockResolvedValue(undefined);
+    mockTransport(sendMail);
+    const audit = { log: jest.fn().mockResolvedValue(undefined) };
+    const service = createService(smtpConfig(), audit);
+    const logger = { log: jest.fn(), error: jest.fn() };
+    Object.defineProperty(service, 'logger', { value: logger });
+    const params = passwordResetParams();
+    params.payload.resetUrl = 'javascript:alert(1)';
+
+    service.onModuleInit();
+    await expect(service.send(params)).resolves.toBe('failed');
+
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining('category=EMAIL_LINK_INVALID'),
+    );
+    expect(
+      JSON.stringify([logger.error.mock.calls, audit.log.mock.calls]),
+    ).not.toContain('javascript:alert(1)');
+    expect(JSON.stringify(audit.log.mock.calls)).toContain(
+      '"category":"EMAIL_LINK_INVALID"',
+    );
+  });
+
+  it('redacts malformed recipients from unsafe-link failure logs and audit', async () => {
+    const recipientCanary = 'SMTP_ERROR_SENTINEL';
+    const audit = { log: jest.fn().mockResolvedValue(undefined) };
+    const service = createService(smtpConfig(), audit);
+    const logger = { log: jest.fn(), error: jest.fn() };
+    Object.defineProperty(service, 'logger', { value: logger });
+    const params = passwordResetParams();
+    params.to = recipientCanary;
+    params.payload.resetUrl = 'javascript:alert(1)';
+
+    service.onModuleInit();
+    await expect(service.send(params)).resolves.toBe('failed');
+
+    const recordedOutput = JSON.stringify([
+      logger.log.mock.calls,
+      logger.error.mock.calls,
+      audit.log.mock.calls,
+    ]);
+    expect(recordedOutput).toContain('[redacted-recipient]');
+    expect(recordedOutput).not.toContain(recipientCanary);
+    expect(recordedOutput).not.toContain('javascript:alert(1)');
+  });
+
   it('does not log recovery URLs or complete recipients in degraded mode', async () => {
     const recipient = 'recovery-user@example.invalid';
     const resetUrl =
