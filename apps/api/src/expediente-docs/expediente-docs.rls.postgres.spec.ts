@@ -574,7 +574,7 @@ describe('ExpedienteDoc PostgreSQL RLS', () => {
       vigente: true,
       storageKey: `${tenantId}/expediente/${employeeId}/OTRO/${id}.pdf`,
       mimeType: 'application/pdf',
-      tamanoBytes: 8,
+      tamanoBytes: Buffer.byteLength('PDF bytes'),
     };
   }
 

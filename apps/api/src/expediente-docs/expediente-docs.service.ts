@@ -10,7 +10,10 @@ import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { AuditActor } from '../audit/audit-actor';
 import { StorageService } from '../storage/storage.service';
-import { StorageObjectNotFoundError } from '../storage/storage.types';
+import {
+  assertStorageObjectSize,
+  StorageObjectNotFoundError,
+} from '../storage/storage.types';
 import type { StorageObjectMetadata } from '../storage/storage.types';
 import type { PdfMaterializationResult } from '../generated-documents/generated-documents.service';
 import { getCanonicalGeneratedDocumentStorageKey } from '../generated-documents/generated-document-storage-key';
@@ -174,6 +177,7 @@ export class ExpedienteDocsService {
           familiaId: true,
           version: true,
           categoria: true,
+          tamanoBytes: true,
           generatedDocumentId: true,
           servicePremiumLineId: true,
           contratoId: true,
@@ -204,6 +208,8 @@ export class ExpedienteDocsService {
       }
       throw error;
     }
+
+    assertStorageObjectSize(body, document.tamanoBytes);
 
     await this.tenantPrisma.execute((tx) =>
       this.auditService.log(
