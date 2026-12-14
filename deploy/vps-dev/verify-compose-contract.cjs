@@ -375,10 +375,16 @@ function assertStandaloneDeliveryPreflight(
     `${serviceName} restart, filesystem, or privilege restriction is invalid.`,
   );
   assert(
-    service.mem_limit === '128m' &&
-      Number(service.cpus) === 0.2 &&
-      service.tmpfs?.includes('/tmp:size=16m,mode=1777'),
-    `${serviceName} memory, CPU, or tmpfs limit does not match the contract.`,
+    service.mem_limit === '128m',
+    `${serviceName} memory limit is not 128m (normalized value: ${JSON.stringify(service.mem_limit)}).`,
+  );
+  assert(
+    Number(service.cpus) === 0.2,
+    `${serviceName} CPU limit is not 0.20 (normalized value: ${JSON.stringify(service.cpus)}).`,
+  );
+  assert(
+    service.tmpfs?.includes('/tmp:size=16m,mode=1777'),
+    `${serviceName} tmpfs is not the expected 16 MiB mount (normalized value: ${JSON.stringify(service.tmpfs)}).`,
   );
   assert(
     serviceNetworkNames(service).join(',') === 'external_egress' &&
