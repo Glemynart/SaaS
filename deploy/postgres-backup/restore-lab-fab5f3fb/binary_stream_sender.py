@@ -28,6 +28,7 @@ TARGET_SHA = "fab5f3fb97ce7f5ace03c2e53ea46b62f3d5e542"
 CHUNK_SIZE = 1024 * 1024
 SYNTHETIC_BYTES = 2 * 1024 * 1024 + 137
 SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
+MAX_PLAINTEXT_BYTES = 512 * 1024 * 1024
 
 STREAMS = {
     "volumes": {
@@ -547,6 +548,58 @@ def io_bytes(data: bytes) -> BinaryIO:
     return io.BytesIO(data)
 
 
+def prepare_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha256: str,
+                   gpg_executable: str, timeout: float = 300) -> bytearray:
+    """Validate and decrypt locally with a fixed memory limit, before any SSH process."""
+    with ciphertext_path.open("rb") as ciphertext:
+        if not hmac.compare_digest(sha256_file(ciphertext), ciphertext_sha256):
+            raise SenderError("ciphertext SHA-256 mismatch; GPG and SSH were not started")
+        ciphertext.seek(0)
+        try:
+            child = subprocess.Popen([gpg_executable, "--output", "-", "--decrypt", "-"],
+                                     stdin=ciphertext, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        except OSError as exc:
+            raise SenderError("GPG could not be started; SSH was not started") from exc
+        diagnostics = BoundedPipeCapture(child.stderr)
+        diagnostics.start()
+        result = bytearray()
+        digest = hashlib.sha256()
+        errors: list[str] = []
+
+        def read_plaintext() -> None:
+            try:
+                assert child.stdout is not None
+                while True:
+                    block = child.stdout.read(CHUNK_SIZE)
+                    if not block:
+                        break
+                    if len(result) + len(block) > MAX_PLAINTEXT_BYTES:
+                        errors.append("plaintext exceeds memory limit")
+                        child.kill()
+                        break
+                    result.extend(block)
+                    digest.update(block)
+            except Exception:
+                errors.append("plaintext read failed")
+
+        reader = threading.Thread(target=read_plaintext, daemon=True)
+        reader.start()
+        try:
+            code = child.wait(timeout=timeout)
+        except BaseException:
+            child.kill()
+            child.wait()
+            reader.join(timeout=10)
+            raise
+        reader.join(timeout=10)
+        if reader.is_alive():
+            raise SenderError("GPG output reader did not finish; SSH was not started")
+        category = classify_diagnostic("gpg", diagnostics.finish())
+        if errors or code != 0 or not result or not hmac.compare_digest(digest.hexdigest(), plaintext_sha256):
+            raise SenderError(f"local preparation failed (gpg_exit={code}, gpg_error={category}); SSH was not started")
+        return result
+
+
 def send_to_remote_stream(
     *,
     ssh_executable: str,
@@ -685,32 +738,21 @@ def send_to_remote_stream(
 
 
 def send_restore(kind: str, key_path: Path, gpg_executable: str) -> dict[str, object]:
-    config = STREAMS[kind]
-    ssh_executable = shutil.which("ssh")
-    if not ssh_executable:
-        raise SenderError("OpenSSH client was not found")
-    run_preflight(ssh_executable, key_path, kind)
-    return send_to_remote_stream(
-        ssh_executable=ssh_executable,
-        key_path=key_path,
-        remote_command=f"sudo -n {config['stream']}",
-        ciphertext_path=config["ciphertext"],
-        expected_ciphertext_sha256=config["ciphertext_sha256"],
-        expected_plaintext_sha256=config["plaintext_sha256"],
-        gpg_executable=gpg_executable,
-    )
+    raise SenderError("remote restore disabled pending validated decoupled transfer; do not retry")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("synthetic-ssh-test", "synthetic-gpg-ssh-test", "send-volumes", "send-config")
+        "action", choices=("synthetic-ssh-test", "synthetic-gpg-ssh-test", "measure-volumes", "measure-config", "send-volumes", "send-config")
     )
-    parser.add_argument("--ssh-key", required=True, type=Path)
+    parser.add_argument("--ssh-key", type=Path)
     parser.add_argument("--gpg", default=shutil.which("gpg") or "gpg")
     args = parser.parse_args(argv)
     try:
         if args.action in ("synthetic-ssh-test", "synthetic-gpg-ssh-test"):
+            if args.ssh_key is None:
+                raise SenderError("SSH key is required for synthetic SSH tests")
             ssh_executable = shutil.which("ssh")
             if not ssh_executable:
                 raise SenderError("OpenSSH client was not found")
@@ -718,6 +760,12 @@ def main(argv: list[str] | None = None) -> int:
                 result = run_synthetic_gpg_ssh_test(ssh_executable, args.ssh_key, args.gpg)
             else:
                 result = run_synthetic_ssh_test(ssh_executable, args.ssh_key)
+        elif args.action.startswith("measure-"):
+            kind = args.action.removeprefix("measure-")
+            config = STREAMS[kind]
+            prepared = prepare_backup(config["ciphertext"], config["ciphertext_sha256"], config["plaintext_sha256"], args.gpg)
+            result = {"state": "LOCAL_PREPARATION_VERIFIED", "plaintext_bytes": len(prepared), "sha256_verified": True}
+            del prepared
         else:
             kind = "volumes" if args.action == "send-volumes" else "config"
             result = send_restore(kind, args.ssh_key, args.gpg)

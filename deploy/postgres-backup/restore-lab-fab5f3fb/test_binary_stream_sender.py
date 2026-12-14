@@ -19,6 +19,40 @@ import binary_stream_sender as sender  # noqa: E402
 
 
 class BinaryStreamSenderTests(unittest.TestCase):
+    def test_remote_restore_is_disabled_before_any_process(self):
+        with mock.patch.object(sender.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(sender.SenderError, "remote restore disabled"):
+                sender.send_restore("volumes", Path("key"), "gpg")
+            popen.assert_not_called()
+
+    def test_local_preparation_rejects_invalid_gpg_results_without_ssh(self):
+        class FakeGPG:
+            def __init__(self, output, code):
+                self.stdout = io.BytesIO(output)
+                self.stderr = io.BytesIO()
+                self.code = code
+
+            def wait(self, timeout=None):
+                return self.code
+
+            def kill(self):
+                self.code = 1
+
+        with tempfile.TemporaryDirectory() as directory:
+            ciphertext = Path(directory) / "synthetic.gpg"
+            ciphertext.write_bytes(b"cipher")
+            digest = hashlib.sha256(b"cipher").hexdigest()
+            for output, code, expected in ((b"data", 1, hashlib.sha256(b"data").hexdigest()),
+                                           (b"", 0, hashlib.sha256(b"").hexdigest()),
+                                           (b"data", 0, "0" * 64)):
+                with self.subTest(output=output, code=code), mock.patch.object(
+                    sender.subprocess, "Popen", return_value=FakeGPG(output, code)
+                ) as popen:
+                    with self.assertRaises(sender.SenderError):
+                        sender.prepare_backup(ciphertext, digest, expected, "gpg")
+                    self.assertEqual(popen.call_count, 1)
+                    self.assertEqual(popen.call_args.args[0][0], "gpg")
+
     def test_digest_header_is_exact_ascii_lf_frame(self):
         digest = "0123456789abcdef" * 4
         self.assertEqual(sender.digest_header(digest), b"SHA256=" + digest.encode("ascii") + b"\n")
