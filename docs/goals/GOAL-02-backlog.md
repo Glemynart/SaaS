@@ -1,8 +1,28 @@
 # Backlog de GOAL-02 — Evolución Financiera y Cumplimiento Electrónico
 
-Actualizado: 2026-12-09. GOAL-02 es el único Goal activo; GOAL-01 está pausado,
+Actualizado: 2026-12-14. GOAL-02 es el único Goal activo; GOAL-01 está pausado,
 no cerrado. Este backlog conserva el resultado completo de GOAL-02 y prioriza
 primero flujos financieros internos que puedan mostrarse a futuros clientes.
+
+## Consolidación financiera laboral — 2026-12-14
+
+- Revisión de N2D.4 no encontró defectos reproducibles en las reglas actuales de
+  obligaciones, desembolsos, cobertura salarial, permisos, aislamiento ni
+  correspondencia con Ledger. No se añadió una contabilización de desembolsos:
+  ADR-027 mantiene pendiente esa decisión.
+- El contrato API acepta hasta dos decimales para desembolsos y reversos; la
+  interfaz ahora conserva esos centavos al mostrar importes sin forzar ceros en
+  valores enteros.
+- La carrera E2E previa de dos recaudos dependía del orden natural de solicitudes.
+  El escenario candidato mantiene una fila de factura bloqueada en una
+  transacción de prueba hasta observar las dos solicitudes esperando el mismo
+  lock; al liberarlo, solo una aplicación que excedería conjuntamente el saldo
+  debe persistir. La prueba usa el PostgreSQL descartable del workflow, no
+  instrumenta la aplicación.
+- Queda pendiente que CI ejecute el escenario con PostgreSQL/Browser E2E. Las
+  suites existentes de desembolsos ya cubren RLS multiempresa, reserva
+  concurrente, verificación, cobertura parcial y reversos; esta entrega no
+  declara certificación operativa ni comercial.
 
 ## Aislamiento financiero — actualización 2026-11-14
 

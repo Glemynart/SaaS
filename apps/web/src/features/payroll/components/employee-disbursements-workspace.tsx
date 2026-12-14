@@ -42,6 +42,7 @@ import {
 } from './employee-disbursement-attempt-storage';
 import { executeEmployeeDisbursementCreate } from './employee-disbursement-create-attempt';
 import { takeSelectedSupportFile } from './employee-disbursement-file-input';
+import { formatEmployeeDisbursementMoney } from './employee-disbursement-formatters';
 import type {
   DisbursementObligation,
   EmployeeDisbursement,
@@ -67,14 +68,6 @@ const statusLabels: Record<EmployeeDisbursement['status'], string> = {
   VERIFIED: 'Verificado administrativamente',
   CANCELLED: 'Cancelado',
 };
-
-function money(value: string | number | null | undefined) {
-  return new Intl.NumberFormat('es-CO', {
-    style: 'currency',
-    currency: 'COP',
-    maximumFractionDigits: 0,
-  }).format(Number(value ?? 0));
-}
 
 function dateLabel(value: string | null | undefined) {
   if (!value) return '—';
@@ -506,7 +499,7 @@ export function EmployeeDisbursementsWorkspace() {
             </h2>
             <p className="mt-1 text-sm text-muted-foreground">
               {createAttempt.sourceType === 'PAYROLL_RUN' ? 'Nómina' : 'Liquidación'}{' '}
-              {createAttempt.sourceId} · {money(createAttempt.amount)} ·{' '}
+              {createAttempt.sourceId} · {formatEmployeeDisbursementMoney(createAttempt.amount)} ·{' '}
               {dateLabel(createAttempt.paidAt)}. Se conservan el payload y la misma clave en esta
               pestaña. No registres otra operación ni cambies la clave hasta resolver este intento.
             </p>
@@ -626,7 +619,7 @@ export function EmployeeDisbursementsWorkspace() {
                           </p>
                         </div>
                         <span className="shrink-0 text-sm font-semibold text-foreground">
-                          {money(item.amountDue)}
+                          {formatEmployeeDisbursementMoney(item.amountDue)}
                         </span>
                       </div>
                     </button>
@@ -925,7 +918,9 @@ function AmountCard({
       className={`rounded-lg border p-3 ${emphasis ? 'border-primary/40 bg-primary/5' : 'border-border bg-background'}`}
     >
       <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="mt-1 break-words text-sm font-semibold text-foreground">{money(value)}</p>
+      <p className="mt-1 break-words text-sm font-semibold text-foreground">
+        {formatEmployeeDisbursementMoney(value)}
+      </p>
     </div>
   );
 }
@@ -972,7 +967,7 @@ function PaymentHistoryCard({
         <div className="space-y-1.5">
           <StatusPill status={payment.status} />
           <p className="text-sm font-semibold text-foreground">
-            {money(payment.amount)} · {dateLabel(payment.paidAt)}
+            {formatEmployeeDisbursementMoney(payment.amount)} · {dateLabel(payment.paidAt)}
           </p>
           <p className="text-xs text-muted-foreground">
             {methodLabels[payment.method]}
@@ -1090,7 +1085,9 @@ function PaymentHistoryCard({
 
       {reverseOpen && (
         <div className="mt-4 space-y-3 rounded-md border border-border bg-background p-3">
-          <p className="text-sm font-medium">Reversar hasta {money(reverseRemaining)}</p>
+          <p className="text-sm font-medium">
+            Reversar hasta {formatEmployeeDisbursementMoney(reverseRemaining)}
+          </p>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor={`reverse-amount-${payment.id}`}>Importe (COP)</Label>
@@ -1143,7 +1140,8 @@ function PaymentHistoryCard({
       {payment.reversals.length > 0 && (
         <details className="mt-4 rounded-md bg-muted/40 p-3">
           <summary className="min-h-8 cursor-pointer text-xs font-medium text-foreground">
-            Ver {payment.reversals.length} reverso(s) · {money(payment.reversedAmount)}
+            Ver {payment.reversals.length} reverso(s) ·{' '}
+            {formatEmployeeDisbursementMoney(payment.reversedAmount)}
           </summary>
           <ul className="mt-3 space-y-2">
             {payment.reversals.map((reversal) => (
@@ -1151,8 +1149,8 @@ function PaymentHistoryCard({
                 key={reversal.id}
                 className="border-t border-border pt-2 text-xs text-muted-foreground"
               >
-                {money(reversal.amount)} · {dateLabel(reversal.createdAt)} · {reversal.reason} ·
-                registró {reversal.createdByUserId}
+                {formatEmployeeDisbursementMoney(reversal.amount)} · {dateLabel(reversal.createdAt)}{' '}
+                · {reversal.reason} · registró {reversal.createdByUserId}
               </li>
             ))}
           </ul>
@@ -1180,7 +1178,7 @@ function PendingCard({
           {dateLabel(payment.periodEnd)}
         </p>
         <p className="mt-1 text-sm font-medium text-foreground">
-          {money(payment.amount)} · {dateLabel(payment.paidAt)}
+          {formatEmployeeDisbursementMoney(payment.amount)} · {dateLabel(payment.paidAt)}
         </p>
         <p className="mt-1 text-xs text-warning">
           Soporte pendiente de verificación administrativa
