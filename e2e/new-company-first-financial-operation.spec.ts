@@ -154,8 +154,10 @@ test('onboards an empty company through its first internal invoice and receipt w
     // the E2E does not pre-seed tenant accounting data.
     await page.goto('/contabilidad/periodos');
     await page.getByRole('button', { name: 'Nuevo período' }).click();
-    await page.getByLabel('Año', { exact: true }).fill(String(year));
-    await page.getByLabel('Mes', { exact: true }).selectOption(String(month));
+    // These FormField labels include a visual required marker. Query their
+    // accessible control names instead of matching the label's rendered text.
+    await page.getByRole('spinbutton', { name: 'Año' }).fill(String(year));
+    await page.getByRole('combobox', { name: 'Mes' }).selectOption(String(month));
     const periodResponsePromise = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === '/api/accounting/periodos-contables' &&
@@ -171,7 +173,7 @@ test('onboards an empty company through its first internal invoice and receipt w
     await page.getByLabel('Número de documento').fill(customerNit);
     await page.getByLabel('Dígito de verificación').fill('1');
     await page.getByLabel('Tipo de persona').selectOption('JURIDICA');
-    await page.getByLabel('Razón social', { exact: true }).fill(customerName);
+    await page.getByRole('textbox', { name: 'Razón social' }).fill(customerName);
     await page.getByLabel('Es cliente').check();
     const thirdPartyResponsePromise = page.waitForResponse(
       (response) =>
