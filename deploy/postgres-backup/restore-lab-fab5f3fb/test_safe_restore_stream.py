@@ -1350,31 +1350,34 @@ class RestoreStreamHardeningTests(unittest.TestCase):
                     return real_os_open(os.devnull, os.O_RDONLY)
                 return real_os_open(path, flags, *args, **kwargs)
 
-            with (
-                mock.patch.object(restore, "BASE", base),
-                mock.patch.object(restore, "EVIDENCE", evidence),
-                mock.patch.object(restore, "VOLUME_EVIDENCE", volume_evidence),
-                mock.patch.object(restore, "safe_project", return_value=None),
-                mock.patch.object(restore, "lock", side_effect=fake_lock),
-                mock.patch.object(restore, "verify_attempt_transition", return_value=None),
-                mock.patch.object(restore, "verify_volume_set", return_value={}),
-                mock.patch.object(restore, "pin_volume_roots", return_value=({}, [])),
-                mock.patch.object(restore, "verify_pinned_volume_roots", return_value=None),
-                mock.patch.object(restore, "volume_stream_byte_limit", return_value=1 << 30),
-                mock.patch.object(restore, "write_new", side_effect=fake_write_new),
-                mock.patch.object(restore, "atomic_json", side_effect=fake_atomic_json),
-                mock.patch.object(restore, "ensure_protected_dir", side_effect=fake_ensure),
-                mock.patch.object(restore.tarfile, "open", side_effect=tarfile.ReadError("synthetic")),
-                mock.patch.object(
-                    restore.sys,
-                    "stdin",
-                    types.SimpleNamespace(buffer=io.BytesIO(b"SHA256=" + b"0" * 64 + b"\n")),
-                ),
-                mock.patch.object(restore.os, "open", side_effect=fake_os_open),
-                mock.patch.object(restore.os, "O_DIRECTORY", 0, create=True),
-                mock.patch.object(restore.os, "chown", return_value=None, create=True),
-                mock.patch.object(restore.os, "chmod", return_value=None),
-            ):
+            with ExitStack() as stack:
+                patches = (
+                    mock.patch.object(restore, "BASE", base),
+                    mock.patch.object(restore, "EVIDENCE", evidence),
+                    mock.patch.object(restore, "VOLUME_EVIDENCE", volume_evidence),
+                    mock.patch.object(restore, "safe_project", return_value=None),
+                    mock.patch.object(restore, "lock", side_effect=fake_lock),
+                    mock.patch.object(restore, "verify_attempt_transition", return_value=None),
+                    mock.patch.object(restore, "verify_volume_set", return_value={}),
+                    mock.patch.object(restore, "pin_volume_roots", return_value=({}, [])),
+                    mock.patch.object(restore, "verify_pinned_volume_roots", return_value=None),
+                    mock.patch.object(restore, "volume_stream_byte_limit", return_value=1 << 30),
+                    mock.patch.object(restore, "write_new", side_effect=fake_write_new),
+                    mock.patch.object(restore, "atomic_json", side_effect=fake_atomic_json),
+                    mock.patch.object(restore, "ensure_protected_dir", side_effect=fake_ensure),
+                    mock.patch.object(restore.tarfile, "open", side_effect=tarfile.ReadError("synthetic")),
+                    mock.patch.object(
+                        restore.sys,
+                        "stdin",
+                        types.SimpleNamespace(buffer=io.BytesIO(b"SHA256=" + b"0" * 64 + b"\n")),
+                    ),
+                    mock.patch.object(restore.os, "open", side_effect=fake_os_open),
+                    mock.patch.object(restore.os, "O_DIRECTORY", 0, create=True),
+                    mock.patch.object(restore.os, "chown", return_value=None, create=True),
+                    mock.patch.object(restore.os, "chmod", return_value=None),
+                )
+                for patch_context in patches:
+                    stack.enter_context(patch_context)
                 with self.assertRaises(tarfile.TarError):
                     restore.stream_restore("volumes")
                 marker = restore.markers("volumes")["in_progress"]
