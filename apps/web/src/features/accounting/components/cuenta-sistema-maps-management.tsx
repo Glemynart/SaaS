@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { AlertTriangle, GitBranch, Plus } from 'lucide-react';
 import { useMe } from '@/features/auth/hooks/use-auth';
 import { Alert } from '@/components/ui/alert';
@@ -25,7 +26,12 @@ export function CuentaSistemaMapsManagement() {
   const { data: user } = useMe();
   const canManage = user?.user.rol === 'ADMIN';
   const { data: maps, isLoading, isError, refetch } = useCuentaSistemaMaps();
-  const { data: cuentas, isLoading: isLoadingCuentas } = useCuentasContables({ imputable: true });
+  const {
+    data: cuentas,
+    isLoading: isLoadingCuentas,
+    isError: isAccountsError,
+    refetch: refetchAccounts,
+  } = useCuentasContables({ imputable: true });
   const createMutation = useCreateCuentaSistemaMap();
   const updateMutation = useUpdateCuentaSistemaMap();
   const openCreate = () => {
@@ -68,6 +74,7 @@ export function CuentaSistemaMapsManagement() {
     );
   };
   const mutationError = (editing ? updateMutation : createMutation).error;
+  const hasAccounts = (cuentas?.length ?? 0) > 0;
 
   return (
     <div className="space-y-6">
@@ -78,20 +85,27 @@ export function CuentaSistemaMapsManagement() {
             Relaciona cada evento del sistema con su cuenta contable.
           </p>
         </div>
-        {canManage && (
+        {canManage && hasAccounts && (
           <Button size="sm" onClick={openCreate}>
             <Plus className="size-4" aria-hidden="true" />
             Nuevo mapeo
           </Button>
         )}
       </div>
-      {isError ? (
+      {isError || isAccountsError ? (
         <EmptyState
           icon={AlertTriangle}
           title="No pudimos cargar los mapeos."
-          description="Revisa tu conexión e inténtalo nuevamente."
+          description="No pudimos cargar las cuentas o sus mapeos. Revisa tu conexión e inténtalo nuevamente."
           action={
-            <Button variant="outline" size="sm" onClick={() => refetch()}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void refetch();
+                void refetchAccounts();
+              }}
+            >
               Reintentar
             </Button>
           }
@@ -106,14 +120,27 @@ export function CuentaSistemaMapsManagement() {
           empty={
             <EmptyState
               icon={GitBranch}
-              title="Aún no hay mapeos configurados."
-              description="Crea un mapeo para asociar un evento del sistema a una cuenta imputable."
+              title={
+                hasAccounts ? 'Aún no hay mapeos configurados.' : 'Aún no hay cuentas para mapear.'
+              }
+              description={
+                hasAccounts
+                  ? 'Crea un mapeo para asociar un evento del sistema a una cuenta imputable.'
+                  : 'Prepara primero el plan de cuentas de esta empresa para disponer de cuentas imputables.'
+              }
               action={
-                canManage ? (
+                canManage && hasAccounts ? (
                   <Button size="sm" onClick={openCreate}>
                     <Plus className="size-4" aria-hidden="true" />
                     Nuevo mapeo
                   </Button>
+                ) : canManage ? (
+                  <Link
+                    href="/contabilidad/plan-cuentas"
+                    className="text-sm font-medium text-primary underline underline-offset-4"
+                  >
+                    Ir al plan de cuentas
+                  </Link>
                 ) : undefined
               }
             />
