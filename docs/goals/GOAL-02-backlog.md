@@ -4204,3 +4204,56 @@ siguen pendientes; MATIAS permanece NO-GO y no se transmite a DIAN.
   comprobación del entorno y destinatario.
 - Esta preparación no autoriza contratación, ampliación de planes ni cambios
   remotos de R2, OCI o DNS.
+
+### Estado comprobado para preparación del piloto — 2026-12-14
+
+- **Correo — código preparado, operación OCI pendiente:** el runtime ya usa un
+  transporte SMTP configurable (`EMAIL_SMTP_HOST`, `EMAIL_SMTP_PORT`, remitente,
+  autenticación y TLS); exige TLS implícito o STARTTLS obligatorio en producción
+  y fija TLS 1.2 mínimo. `ops:delivery-preflight` valida endpoint regional OCI,
+  conexión y autenticación sin enviar mensajes. PR #458 (`10a65a52`) corrigió
+  escape HTML de nombres/texto/enlaces en recuperación e invitaciones y rechaza
+  enlaces que no sean HTTP(S) absolutos sin credenciales. Pasaron las pruebas
+  focalizadas y CI/Browser E2E del PR y del merge. `auth-smoke.spec.ts` ya cubre
+  recuperación con SMTP aislado; no se duplicó. No se usaron credenciales OCI ni
+  se envió correo externo. Antes de activarlo aún se requieren endpoint de región
+  y remitente aprobados, secretos en la custodia del entorno, SPF/DKIM/DMARC,
+  verificación SMTP TLS y una entrega real controlada con resultado de rebote y
+  recuperación comprobado. Mail Sink sigue siendo el destino de pruebas.
+- **Archivos privados — código con guardas; R2 real pendiente:** PR #459
+  (`4278ee1f`) impide servir un objeto cuando su longitud difiere de los bytes
+  registrados para el documento, antes de registrar la descarga. La consulta y
+  autorización tenant-scoped se conservan; los PDFs históricos sin tamaño
+  conocido siguen siendo compatibles. El CI ejecutó las pruebas API y
+  PostgreSQL/RLS, el Browser E2E y Vercel Preview. Esto detecta truncamiento por
+  longitud, no corrupción de igual tamaño, y no acredita un bucket R2 real ni
+  su aislamiento. El preflight R2 existente hace un round-trip sintético con
+  hash y borrado; sus pruebas usan mocks y no se ejecutó con credenciales. Antes
+  de activar R2 se deben verificar bucket privado por entorno, credencial mínima
+  limitada al bucket/operaciones y namespace de documentos, descargas cruzadas
+  denegadas, upload/read/checksum/delete/recuperación reales y limpieza
+  comprobada. El mecanismo actual de credenciales temporales limita prefijos
+  para exportaciones de PILA y desembolsos; no acredita un permiso equivalente
+  para documentos generales. Además, `GeneratedDocumentsService.remove` elimina
+  el registro pero no el objeto: definir retención y tratamiento de objetos
+  huérfanos antes de cambiar el almacenamiento o la semántica de borrado. No
+  migrar los archivos existentes en esta etapa.
+- **Onboarding y soporte — recorrido sintético demostrado:** la aceptación
+  integrada previa de empresa nueva hasta primera operación financiera y la
+  recuperación de acceso mediante SMTP aislado ya están cubiertas por CI. PR
+  #460 (`1bb1fc4c`) corrigió el acceso directo a `/usuarios`: solo un ADMIN
+  verificado habilita consultas y acciones administrativas; un OPERADOR recibe
+  orientación de permiso y una identidad con error no reutiliza datos ADMIN
+  cacheados. Pasaron las pruebas focalizadas (3 casos), CI, Browser E2E, Preview
+  y checks posteriores al merge. Esto no implementa registro comercial público,
+  pagos o suscripciones, ni demuestra operación con clientes reales. El
+  administrador de la nueva empresa todavía debe completar la configuración
+  requerida por los flujos contables antes de su primera operación; no se
+  establecen valores contables o fiscales automáticos.
+- **Criterio del piloto:** estos resultados acreditan código y recorridos
+  sintéticos en CI, no aprobación del piloto comercial. El piloto seguirá
+  pendiente hasta verificar la configuración externa autorizada, aislamiento y
+  recuperación de archivos, entrega real de correo, onboarding de una empresa
+  piloto con sus parámetros revisados, y procedimientos de soporte y
+  recuperación. No se activa R2/OCI, no se migra almacenamiento y no se cambia
+  el estado de MATIAS, que permanece NO-GO.
