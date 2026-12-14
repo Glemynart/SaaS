@@ -4257,3 +4257,42 @@ siguen pendientes; MATIAS permanece NO-GO y no se transmite a DIAN.
   piloto con sus parámetros revisados, y procedimientos de soporte y
   recuperación. No se activa R2/OCI, no se migra almacenamiento y no se cambia
   el estado de MATIAS, que permanece NO-GO.
+
+### Candidato local de integridad y activación — 2026-12-14
+
+- **Integridad documental:** el candidato `codex/goal02-storage-oci-hardening-20261214`
+  agrega checksums SHA-256 opcionales para documentos generales. Comprueba hash
+  y tamaño antes de entregar bytes; la corrupción con longitud idéntica ya no
+  pasa inadvertida. Los documentos anteriores sin checksum quedan
+  `UNVERIFIED`, sin hash inventado ni backfill; las respuestas públicas exponen
+  el estado, no el digest. La prueba PostgreSQL/RLS de persistencia e
+  invisibilidad entre tenants está añadida al candidato y pendiente de CI.
+- **Claves y acceso R2:** el candidato rechaza keys no canónicas antes del SDK;
+  los accesos ordinarios de documentos continúan tenant-scoped y validados por
+  el servidor. Las credenciales temporales R2 existentes siguen limitadas a
+  exportaciones PILA y desembolsos, no a documentos generales. No hay prueba de
+  proveedor R2 real ni migración de objetos.
+- **Preflight de entrega:** el código del CLI candidato resuelve credenciales
+  `*_FILE` en memoria y no copia su contenido a `process.env`. Sin embargo, el
+  Compose remoto canónico todavía usa variables directas, no monta archivos ni
+  define `APP_ENVIRONMENT=staging`; la imagen runtime tampoco incluye el script
+  TS del preflight. Falta un candidato separado de configuración y runner
+  aislado antes de que esa operación pueda ejecutarse en el entorno remoto.
+  `local-staging` continúa con almacenamiento local y Mail Sink.
+- **Retención propuesta, pendiente de Producto/Legal:** mantener la eliminación
+  física desactivada. La acción actual puede borrar una fila y dejar el objeto
+  almacenado; una referencia de expediente puede quedar desacoplada. Antes de
+  automatizar cambios, definir periodos por clase documental, solicitudes de
+  eliminación y legal hold. Reconciliar huérfanos primero en modo de solo
+  lectura; cualquier tombstone, purga o reparación debe preservar auditoría y
+  referencias publicadas y requerirá reglas aprobadas. No se implementa una
+  política comercial de retención por inferencia.
+- **Activación externa finita:** requiere (1) autorización del entorno y gasto
+  dentro de USD 5 sin contratar servicios; (2) configuración aislada con
+  secretos por archivo y runner versionado; (3) bucket R2 privado por entorno,
+  token mínimo y revisión del namespace/permisos de documentos; (4) identidad
+  OCI SMTP dedicada, región/remitente aprobados y SPF/DKIM/DMARC; (5) preflight
+  R2 sintético con limpieza comprobada, autenticación SMTP TLS y una entrega
+  controlada autorizada; y (6) pruebas de recuperación, aislamiento, logs y
+  gasto antes de declarar el piloto habilitado. Ninguna activación ocurrió en
+  este candidato.

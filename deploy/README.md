@@ -591,10 +591,18 @@ El archivo `.env` se creará allí, solo con autorización operativa, a partir d
 R2 como almacenamiento obligatorio y no monta directorios locales de uploads;
 no conectes rutas locales compartidas con el servicio existente o producción.
 
-Variables mínimas para staging:
+Contrato objetivo de configuración (todavía no conectado al Compose remoto):
+
+`deploy/docker-compose.staging.yml` y `deploy/staging.env.example` conservan
+el contrato anterior de credenciales directas. El Compose canónico no define
+`APP_ENVIRONMENT=staging`, no monta archivos secretos y no consume las
+variables `*_FILE` que admite el código del preflight. El bloque siguiente es
+referencia para una configuración futura; no puede aplicarse copiándolo al
+`.env` actual.
 
 ```env
 API_IMAGE=ghcr.io/OWNER/REPOSITORY/api:sha-COMMIT_SHA
+APP_ENVIRONMENT=staging
 NODE_ENV=production
 PORT=4000
 DATABASE_URL=postgresql://REPLACE_WITH_STAGING_RUNTIME_ROLE:<password>@postgres:5432/REPLACE_WITH_APPROVED_STAGING_DATABASE?schema=public
@@ -618,10 +626,13 @@ EMAIL_FROM_NAME=<display-name>
 REQUIRE_REAL_EMAIL=true
 ```
 
-El Compose versionado fija `STORAGE_PROVIDER=r2`, requiere las cuatro variables
-R2 anteriores y fija `REQUIRE_REAL_EMAIL=true`. El bucket debe ser privado y
-dedicado a staging. Las claves de R2 y las credenciales SMTP de OCI deben
-existir únicamente en el `.env` privado del VPS; no deben entrar en Git.
+El Compose canónico fija `STORAGE_PROVIDER=r2`, requiere valores directos de
+R2 y fija `REQUIRE_REAL_EMAIL=true`; el ejemplo canónico también declara
+credenciales SMTP directas. Esto no satisface el contrato futuro con archivos
+secretos montados. No activar R2/OCI con la configuración actual ni copiar
+credenciales reales a `.env`, Git, argumentos o logs. Una entrega de
+configuración separada debe cambiar y probar ese contrato antes de cualquier
+uso externo.
 
 ### Preflight manual de R2 y SMTP
 
@@ -667,15 +678,47 @@ staging en `--confirm-r2-bucket`; no uses una expansión automática de
 `EMAIL_SMTP_PASSWORD_FILE`: resuelve esos archivos en memoria sin copiar las
 credenciales a `process.env` ni imprimirlas. En `APP_ENVIRONMENT=staging`, usa
 únicamente archivos de secretos montados bajo `/run/secrets` con los
-propietarios, grupo y modo exigidos por `secret-files.ts`. Ejecuta el CLI desde
-un proceso aislado que pueda leer esos montajes. No exportes valores secretos
-en comandos ni los pongas en `.env`.
+propietarios, grupo y modo exigidos por `secret-files.ts`. El runtime de
+`deploy/Dockerfile.api` no incluye `apps/api/scripts/delivery-preflight.ts` ni
+un entrypoint compilado del preflight, así que hoy no hay un comando
+`docker compose exec api ...` válido para esta operación. Una entrega posterior debe añadir y probar un runner de
+una sola ejecución, desde el mismo SHA y con acceso de solo lectura a esos
+archivos secretos. No exportes valores secretos en comandos ni los pongas en
+`.env`.
 
-El Compose de staging mantiene R2 desactivado (`STORAGE_PROVIDER=local`). Antes
-de una futura activación, una entrega de configuración separada debe montar los
-dos archivos R2 como secretos de solo lectura en el API y definir las variables
-`*_FILE`; no añadas esos mounts ni cambies el proveedor hasta aprobar y probar
-ese candidato. Mail Sink permanece como destino de pruebas.
+`deploy/local-staging/compose.yaml` es el Compose aislado de validación: usa
+`STORAGE_PROVIDER=local` y Mail Sink. `deploy/docker-compose.staging.yml` es el
+Compose remoto canónico y fija `STORAGE_PROVIDER=r2` con credenciales directas.
+Ninguno de esos hechos demuestra una activación R2 remota segura. Antes de
+activar, una entrega separada debe montar secretos de solo lectura, definir
+`APP_ENVIRONMENT=staging` y las variables `*_FILE`, limitar el consumo de
+credenciales al API y añadir el runner aislado. No cambiar el proveedor ni
+ejecutar preflights externos antes de integrar y validar ese candidato. Mail
+Sink permanece como destino de pruebas.
+
+### Estado de preparación de este candidato
+
+- **Integridad documental:** se agregan SHA-256 opcionales para documentos
+  generales nuevos y verificación de tamaño y hash al descargar. La corrupción
+  de igual longitud queda cubierta. Documentos históricos sin checksum siguen
+  como `UNVERIFIED`; no se inventan hashes ni se modifican archivos existentes.
+  El hash no se devuelve en los DTO. La prueba PostgreSQL/RLS de la migración
+  debe completarse en CI antes de integrar.
+- **Claves R2:** el provider rechaza keys ambiguas —barra inicial, `\\`,
+  segmentos vacíos, `.` y `..`— antes de llamar al SDK. Los productores y
+  prefijos de listado conocidos usan la forma canónica. No se probó un bucket
+  real ni su aislamiento.
+- **Alcance de credenciales:** las credenciales temporales por prefijo siguen
+  restringidas a exportaciones de PILA y desembolsos. Documentos generales se
+  leen server-side después de autorización y consulta tenant-scoped; todavía
+  no tienen un permiso temporal equivalente. No se cambiaron keys ni se
+  migraron objetos.
+- **Retención:** `GeneratedDocumentsService.remove` puede borrar una fila sin
+  borrar el objeto y puede desacoplar una referencia de expediente por
+  `ON DELETE SET NULL`. No se cambió esa semántica ni se borraron objetos.
+  Producto/Legal debe definir conservación por clase documental, tombstone,
+  documentos publicados, legal hold, auditoría y reconciliación antes de
+  automatizar borrados o purgas de huérfanos.
 
 ### Secuencia única de activación externa (no ejecutar todavía)
 
@@ -695,8 +738,10 @@ ese candidato. Mail Sink permanece como destino de pruebas.
    aprobado y configuración de SPF/DKIM; para SMTP exige cifrado TLS
    ([pasos de envío](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-Begin_sending_email.htm),
    [conexión SMTP](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-Configure_the_SMTP_connection.htm)).
-4. En el candidato aislado, habilitar solo su configuración versionada y correr
-   primero `ops:delivery-preflight` con el bucket confirmado y una sola
+4. Integrar primero un candidato separado que conecte el Compose remoto con
+   `*_FILE`, `APP_ENVIRONMENT=staging` y un runner reproducible del CLI. En el
+   entorno aislado autorizado, ejecutar después `ops:delivery-preflight` con el
+   bucket confirmado y una sola
    autenticación SMTP TLS. R2 debe completar put/get/hash/head/delete y confirmar
    ausencia; SMTP preflight autentica pero no envía mensajes. Si falla la
    limpieza de R2, detener la activación y retirar manualmente la key informada.
