@@ -333,7 +333,7 @@ export class ExpedienteDocsService {
     const sha256 = calculateStorageObjectSha256(file.buffer);
 
     try {
-      return await this.tenantPrisma.execute(async (tx) => {
+      const document = await this.tenantPrisma.execute(async (tx) => {
         if (!family) {
           await tx.expedienteDocFamily.create({
             data: {
@@ -394,6 +394,7 @@ export class ExpedienteDocsService {
 
         return document;
       });
+      return this.withIntegrityStatus(document);
     } catch (error) {
       await this.storage.deleteObject(storageKey).catch((cleanupError) => {
         this.logger.warn(

@@ -31,7 +31,7 @@ type TenantExecute = (
 type ExpedienteCreateInput = { data: Record<string, unknown> };
 type ExpedienteCreate = (
   args: ExpedienteCreateInput,
-) => Promise<{ id: string }>;
+) => Promise<{ id: string; sha256?: string | null }>;
 type FamilyFindFirst = (args: unknown) => Promise<{
   id: string;
   categoria: ExpedienteCategoria;
@@ -72,7 +72,10 @@ describe('ExpedienteDocsService.uploadManual', () => {
     employeeFindFirst = jest.fn() as jest.MockedFunction<EmployeeFindFirst>;
     employeeFindFirst.mockResolvedValue({ id: employeeId });
     expedienteDocCreate = jest.fn() as jest.MockedFunction<ExpedienteCreate>;
-    expedienteDocCreate.mockResolvedValue({ id: 'doc-001' });
+    expedienteDocCreate.mockResolvedValue({
+      id: 'doc-001',
+      sha256: calculateStorageObjectSha256(file.buffer),
+    });
     expedienteDocFamilyCreate =
       jest.fn() as jest.MockedFunction<ExpedienteCreate>;
     expedienteDocFamilyCreate.mockResolvedValue({ id: 'family-001' });
@@ -122,16 +125,20 @@ describe('ExpedienteDocsService.uploadManual', () => {
   });
 
   it('stores, indexes and audits a manual document within the tenant', async () => {
-    await expect(
-      service.uploadManual(
-        tenantId,
-        userId,
-        'admin@example.test',
-        employeeId,
-        ExpedienteCategoria.DOCUMENTO_PERSONAL,
-        file,
-      ),
-    ).resolves.toEqual({ id: 'doc-001' });
+    const result = await service.uploadManual(
+      tenantId,
+      userId,
+      'admin@example.test',
+      employeeId,
+      ExpedienteCategoria.DOCUMENTO_PERSONAL,
+      file,
+    );
+
+    expect(result).toMatchObject({
+      id: 'doc-001',
+      integrityStatus: 'CHECKSUM_RECORDED',
+    });
+    expect(result).not.toHaveProperty('sha256');
 
     expect(employeeFindFirst).toHaveBeenCalledWith({
       where: { id: employeeId, tenantId, deletedAt: null },
@@ -214,19 +221,26 @@ describe('ExpedienteDocsService.uploadManual', () => {
       version: 1,
       generatedDocumentId: null,
     });
-    expedienteDocCreate.mockResolvedValue({ id: 'doc-002' });
+    expedienteDocCreate.mockResolvedValue({
+      id: 'doc-002',
+      sha256: calculateStorageObjectSha256(file.buffer),
+    });
 
-    await expect(
-      service.uploadManual(
-        tenantId,
-        userId,
-        'admin@example.test',
-        employeeId,
-        ExpedienteCategoria.DOCUMENTO_PERSONAL,
-        { ...file, originalname: 'cedula-actualizada.pdf' },
-        familyId,
-      ),
-    ).resolves.toEqual({ id: 'doc-002' });
+    const result = await service.uploadManual(
+      tenantId,
+      userId,
+      'admin@example.test',
+      employeeId,
+      ExpedienteCategoria.DOCUMENTO_PERSONAL,
+      { ...file, originalname: 'cedula-actualizada.pdf' },
+      familyId,
+    );
+
+    expect(result).toMatchObject({
+      id: 'doc-002',
+      integrityStatus: 'CHECKSUM_RECORDED',
+    });
+    expect(result).not.toHaveProperty('sha256');
 
     expect(putObject.mock.calls[0]?.[0].key).toMatch(
       new RegExp(
