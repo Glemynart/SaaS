@@ -5,7 +5,10 @@ import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { StorageService } from '../storage/storage.service';
-import { StorageObjectIntegrityError } from '../storage/storage.types';
+import {
+  calculateStorageObjectSha256,
+  StorageObjectIntegrityError,
+} from '../storage/storage.types';
 import { ExpedienteDocsService } from './expediente-docs.service';
 
 describe('ExpedienteDocsService generated document indexing', () => {
@@ -45,6 +48,7 @@ describe('ExpedienteDocsService generated document indexing', () => {
       tipo: 'CONTRACT',
       pdfStorageKey: 'pdfs/tenant-001-generated-document-001.pdf',
       pdfSizeBytes: 1234,
+      pdfSha256: null,
       pdfUrl: '/uploads/pdfs/tenant-001-generated-document-001.pdf',
       ...overrides,
     };
@@ -55,6 +59,7 @@ describe('ExpedienteDocsService generated document indexing', () => {
       id: generatedDocumentId,
       pdfStorageKey: 'pdfs/tenant-001-generated-document-001.pdf',
       pdfSizeBytes: 1234,
+      pdfSha256: null,
       pdfUrl: '/uploads/pdfs/tenant-001-generated-document-001.pdf',
       materialized: false,
       ...overrides,
@@ -138,6 +143,33 @@ describe('ExpedienteDocsService generated document indexing', () => {
     expect(mockExpedienteDocDelete).not.toHaveBeenCalled();
   });
 
+  it('expone el estado de integridad sin exponer el checksum persistido', async () => {
+    const checksum = calculateStorageObjectSha256(Buffer.from('PDF'));
+    mockExpedienteDocFindFirst.mockResolvedValue({
+      id: 'expediente-001',
+      sha256: checksum,
+      generatedDocument: null,
+    });
+
+    const result = await service.findOne(tenantId, 'expediente-001');
+
+    expect(result).toMatchObject({ integrityStatus: 'CHECKSUM_RECORDED' });
+    expect(result).not.toHaveProperty('sha256');
+  });
+
+  it('identifica un documento histórico sin checksum como no verificado', async () => {
+    mockExpedienteDocFindFirst.mockResolvedValue({
+      id: 'expediente-historico',
+      sha256: null,
+      generatedDocument: null,
+    });
+
+    const result = await service.findOne(tenantId, 'expediente-historico');
+
+    expect(result).toMatchObject({ integrityStatus: 'UNVERIFIED' });
+    expect(result).not.toHaveProperty('sha256');
+  });
+
   it('impide eliminar un documento manual publicado', async () => {
     mockExpedienteDocFindFirst.mockResolvedValue({
       id: 'expediente-001',
@@ -160,6 +192,7 @@ describe('ExpedienteDocsService generated document indexing', () => {
       storageKey:
         'tenant-001/expediente/employee-001/OTRO/family_v1_document-001.pdf',
       tamanoBytes: Buffer.byteLength('PDF'),
+      sha256: calculateStorageObjectSha256(Buffer.from('PDF')),
       familiaId: 'family-001',
       version: 1,
       categoria: 'OTRO',
@@ -256,12 +289,39 @@ describe('ExpedienteDocsService generated document indexing', () => {
     expect(mockAuditLog).not.toHaveBeenCalled();
   });
 
+  it('rechaza corrupción de contenido del expediente que conserva el tamaño', async () => {
+    const original = Buffer.from('ORIGINAL');
+    mockExpedienteDocFindFirst.mockResolvedValue({
+      id: 'expediente-001',
+      empleadoId: 'employee-001',
+      nombre: 'documento.pdf',
+      mimeType: 'application/pdf',
+      storageKey:
+        'tenant-001/expediente/employee-001/OTRO/family_v1_document-001.pdf',
+      tamanoBytes: original.length,
+      sha256: calculateStorageObjectSha256(original),
+      familiaId: 'family-001',
+      version: 1,
+      categoria: 'OTRO',
+      generatedDocumentId: null,
+      servicePremiumLineId: null,
+      contratoId: null,
+    });
+    mockStorageGetObject.mockResolvedValue(Buffer.from('TAMPERED'));
+
+    await expect(
+      service.download(tenantId, userId, 'expediente-001'),
+    ).rejects.toBeInstanceOf(StorageObjectIntegrityError);
+    expect(mockAuditLog).not.toHaveBeenCalled();
+  });
+
   it('crea el índice con la clave y tamaño canónicos dentro de la transacción', async () => {
+    const pdfSha256 = calculateStorageObjectSha256(Buffer.from('PDF nuevo'));
     const result = await service.publishGeneratedDocument(
       tenantId,
       userId,
       generatedDocumentId,
-      makeMaterialization(),
+      makeMaterialization({ pdfSha256 }),
     );
 
     const createArgs = firstCallArgument<{
@@ -276,6 +336,7 @@ describe('ExpedienteDocsService generated document indexing', () => {
       categoria: 'CONTRATO',
       storageKey: 'pdfs/tenant-001-generated-document-001.pdf',
       tamanoBytes: 1234,
+      sha256: pdfSha256,
     });
     expect(createArgs.select).toEqual({ id: true });
     expect(mockGeneratedDocumentUpdate).toHaveBeenCalledWith({
@@ -283,6 +344,7 @@ describe('ExpedienteDocsService generated document indexing', () => {
       data: {
         pdfStorageKey: 'pdfs/tenant-001-generated-document-001.pdf',
         pdfSizeBytes: 1234,
+        pdfSha256,
         pdfUrl: '/uploads/pdfs/tenant-001-generated-document-001.pdf',
         estado: 'MATERIALIZADO',
       },
@@ -643,6 +705,7 @@ describe('ExpedienteDocsService generated document indexing', () => {
     expect(persistedMetadata).toEqual({
       pdfStorageKey: materialization.pdfStorageKey,
       pdfSizeBytes: materialization.pdfSizeBytes,
+      pdfSha256: materialization.pdfSha256,
       pdfUrl: materialization.pdfUrl,
       estado: 'MATERIALIZADO',
     });

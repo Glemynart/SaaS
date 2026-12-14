@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /**
  * Contratos de la capa de almacenamiento de objetos (binarios).
  *
@@ -59,9 +61,14 @@ export class StorageObjectNotFoundError extends Error {
 /** Se lanza si los bytes leídos no coinciden con el tamaño persistido. */
 export class StorageObjectIntegrityError extends Error {
   constructor() {
-    super('El tamaño del objeto almacenado no coincide con su metadata.');
+    super('La integridad del objeto almacenado no coincide con su metadata.');
     this.name = 'StorageObjectIntegrityError';
   }
+}
+
+/** Computes the SHA-256 of the exact bytes stored or returned by a provider. */
+export function calculateStorageObjectSha256(body: Buffer): string {
+  return createHash('sha256').update(body).digest('hex');
 }
 
 /** Comprueba la longitud sin leer ni transformar el contenido del objeto. */
@@ -76,6 +83,28 @@ export function assertStorageObjectSize(
   ) {
     throw new StorageObjectIntegrityError();
   }
+}
+
+/** Verifies content when a trusted checksum exists; null means legacy/unverified. */
+export function assertStorageObjectSha256(
+  body: Buffer,
+  expectedSha256: string | null | undefined,
+): void {
+  if (
+    expectedSha256 !== null &&
+    expectedSha256 !== undefined &&
+    calculateStorageObjectSha256(body) !== expectedSha256
+  ) {
+    throw new StorageObjectIntegrityError();
+  }
+}
+
+export type StorageObjectIntegrityStatus = 'CHECKSUM_RECORDED' | 'UNVERIFIED';
+
+export function getStorageObjectIntegrityStatus(
+  expectedSha256: string | null | undefined,
+): StorageObjectIntegrityStatus {
+  return expectedSha256 ? 'CHECKSUM_RECORDED' : 'UNVERIFIED';
 }
 
 /** Se lanza cuando una `key` es inválida o intenta escapar del directorio raíz. */

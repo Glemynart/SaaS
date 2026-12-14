@@ -11,7 +11,10 @@ import { AuditService } from '../audit/audit.service';
 import { AuditActor } from '../audit/audit-actor';
 import { StorageService } from '../storage/storage.service';
 import {
+  assertStorageObjectSha256,
   assertStorageObjectSize,
+  calculateStorageObjectSha256,
+  getStorageObjectIntegrityStatus,
   StorageObjectNotFoundError,
 } from '../storage/storage.types';
 import type { StorageObjectMetadata } from '../storage/storage.types';
@@ -88,7 +91,10 @@ export class ExpedienteDocsService {
 
     const stats = await this.buildStats(tenantId, employeeId);
 
-    return { docs, stats };
+    return {
+      docs: docs.map((doc) => this.withIntegrityStatus(doc)),
+      stats,
+    };
   }
 
   async findOne(tenantId: string, id: string) {
@@ -114,7 +120,7 @@ export class ExpedienteDocsService {
     );
     if (!doc)
       throw new NotFoundException('Documento no encontrado en el expediente');
-    return doc;
+    return this.withIntegrityStatus(doc);
   }
 
   async findHistory(tenantId: string, id: string) {
@@ -161,7 +167,12 @@ export class ExpedienteDocsService {
       }),
     );
 
-    return { family, revisions };
+    return {
+      family,
+      revisions: revisions.map((revision) =>
+        this.withIntegrityStatus(revision),
+      ),
+    };
   }
 
   async download(tenantId: string, userId: string, id: string) {
@@ -178,6 +189,7 @@ export class ExpedienteDocsService {
           version: true,
           categoria: true,
           tamanoBytes: true,
+          sha256: true,
           generatedDocumentId: true,
           servicePremiumLineId: true,
           contratoId: true,
@@ -210,6 +222,7 @@ export class ExpedienteDocsService {
     }
 
     assertStorageObjectSize(body, document.tamanoBytes);
+    assertStorageObjectSha256(body, document.sha256);
 
     await this.tenantPrisma.execute((tx) =>
       this.auditService.log(
@@ -317,6 +330,7 @@ export class ExpedienteDocsService {
       body: file.buffer,
       contentType: validated.mimeType,
     });
+    const sha256 = calculateStorageObjectSha256(file.buffer);
 
     try {
       return await this.tenantPrisma.execute(async (tx) => {
@@ -351,6 +365,7 @@ export class ExpedienteDocsService {
             storageKey,
             mimeType: validated.mimeType,
             tamanoBytes: stored.size,
+            sha256,
             subidoPorId: userId,
             subidoPorNombre: userEmail,
           },
@@ -403,7 +418,9 @@ export class ExpedienteDocsService {
     employeeId: string,
     nombre: string,
     tipo: string,
-    storageMetadata: Pick<StorageObjectMetadata, 'key' | 'size'>,
+    storageMetadata: Pick<StorageObjectMetadata, 'key' | 'size'> & {
+      sha256?: string | null;
+    },
     tx: Prisma.TransactionClient,
     contratoId?: string | null,
   ) {
@@ -443,6 +460,7 @@ export class ExpedienteDocsService {
         storageKey: storageMetadata.key,
         mimeType: 'application/pdf',
         tamanoBytes: storageMetadata.size,
+        sha256: storageMetadata.sha256 ?? null,
         subidoPorNombre: 'sistema',
       },
     });
@@ -505,7 +523,7 @@ export class ExpedienteDocsService {
       );
     }
 
-    const { pdfStorageKey, pdfSizeBytes, pdfUrl } = materialization;
+    const { pdfStorageKey, pdfSizeBytes, pdfSha256, pdfUrl } = materialization;
     const categoria = TIPO_TO_CATEGORIA[generatedDocument.tipo];
     const auditAction = PUBLISH_AUDIT_ACTION[generatedDocument.tipo];
     const familiaId = randomUUID();
@@ -529,6 +547,7 @@ export class ExpedienteDocsService {
           data: {
             pdfStorageKey,
             pdfSizeBytes,
+            pdfSha256,
             pdfUrl,
             estado: 'MATERIALIZADO',
           },
@@ -558,6 +577,7 @@ export class ExpedienteDocsService {
             storageKey: pdfStorageKey,
             mimeType: 'application/pdf',
             tamanoBytes: pdfSizeBytes,
+            sha256: pdfSha256,
             subidoPorId: userId,
             subidoPorNombre: 'sistema',
           },
@@ -718,6 +738,7 @@ export class ExpedienteDocsService {
             storageKey,
             mimeType: 'application/pdf',
             tamanoBytes: sizeBytes,
+            sha256,
             subidoPorId: actor.id,
             subidoPorNombre: 'sistema',
           },
@@ -807,6 +828,16 @@ export class ExpedienteDocsService {
       total: docs.length,
       byCategory,
       ultimoDocumento: docs[0]?.createdAt?.toISOString() ?? null,
+    };
+  }
+
+  private withIntegrityStatus<T extends { sha256?: string | null }>(
+    document: T,
+  ) {
+    const { sha256, ...publicDocument } = document;
+    return {
+      ...publicDocument,
+      integrityStatus: getStorageObjectIntegrityStatus(sha256),
     };
   }
 }

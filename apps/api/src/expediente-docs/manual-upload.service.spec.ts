@@ -7,6 +7,7 @@ import type {
 } from '../storage/storage.types';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { ExpedienteDocsService } from './expediente-docs.service';
+import { calculateStorageObjectSha256 } from '../storage/storage.types';
 
 type EmployeeFindFirstArgs = {
   where: { id: string; tenantId: string; deletedAt: null };
@@ -155,6 +156,7 @@ describe('ExpedienteDocsService.uploadManual', () => {
       nombre: 'cedula.pdf',
       mimeType: 'application/pdf',
       tamanoBytes: file.buffer.length,
+      sha256: calculateStorageObjectSha256(file.buffer),
       subidoPorId: userId,
     });
     expect(createInput?.data.generatedDocumentId).toBeUndefined();

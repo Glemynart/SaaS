@@ -223,6 +223,11 @@ export default function ExpedientePage({ params }: { params: Promise<{ id: strin
                 doc.generatedDocument.tipo}
             </p>
           )}
+          <p className="text-xs text-muted-foreground">
+            {doc.integrityStatus === 'CHECKSUM_RECORDED'
+              ? 'Checksum registrado; se verifica al descargar'
+              : 'Sin checksum registrado; integridad no verificada'}
+          </p>
         </div>
       ),
     },

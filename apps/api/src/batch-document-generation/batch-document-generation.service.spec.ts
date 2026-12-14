@@ -5,6 +5,7 @@ import {
 } from '@prisma/client';
 import { PdfRenderService } from '../pdf-render/pdf-render.service';
 import { StorageService } from '../storage/storage.service';
+import { calculateStorageObjectSha256 } from '../storage/storage.types';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { ExpedienteDocsService } from '../expediente-docs/expediente-docs.service';
 import { BatchDocumentGenerationService } from './batch-document-generation.service';
@@ -252,6 +253,7 @@ describe('BatchDocumentGenerationService', () => {
         pdfStorageKey: `pdfs/${TENANT}-${DOCUMENT}.pdf`,
         pdfUrl: `/uploads/pdfs/${TENANT}-${DOCUMENT}.pdf`,
         pdfSizeBytes: 9,
+        pdfSha256: calculateStorageObjectSha256(Buffer.from('PDF-BYTES')),
         contratoId: 'contrato-001',
         estado: GeneratedDocumentStatus.MATERIALIZADO,
       },

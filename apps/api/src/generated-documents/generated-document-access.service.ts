@@ -9,7 +9,9 @@ import type { CurrentUserPayload } from '../auth/decorators/current-user.decorat
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { StorageService } from '../storage/storage.service';
 import {
+  assertStorageObjectSha256,
   assertStorageObjectSize,
+  getStorageObjectIntegrityStatus,
   StorageObjectNotFoundError,
 } from '../storage/storage.types';
 import { getCanonicalGeneratedDocumentStorageKey } from './generated-document-storage-key';
@@ -23,6 +25,7 @@ export interface GeneratedDocumentMetadata {
   estado: string;
   pdfSizeBytes: number | null;
   pdfAvailable: boolean;
+  integrityStatus: 'CHECKSUM_RECORDED' | 'UNVERIFIED' | 'NOT_AVAILABLE';
   createdAt: Date;
   employee: {
     id: string;
@@ -76,6 +79,7 @@ export class GeneratedDocumentAccessService {
           pdfStorageKey: true,
           pdfUrl: true,
           pdfSizeBytes: true,
+          pdfSha256: true,
           createdAt: true,
           employee: {
             select: {
@@ -99,6 +103,7 @@ export class GeneratedDocumentAccessService {
       throw new NotFoundException('Documento generado no encontrado');
     }
 
+    const pdfAvailable = Boolean(document.pdfStorageKey || document.pdfUrl);
     return {
       id: document.id,
       employeeId: document.employeeId,
@@ -107,7 +112,10 @@ export class GeneratedDocumentAccessService {
       tipo: document.tipo,
       estado: document.estado,
       pdfSizeBytes: document.pdfSizeBytes,
-      pdfAvailable: Boolean(document.pdfStorageKey || document.pdfUrl),
+      pdfAvailable,
+      integrityStatus: pdfAvailable
+        ? getStorageObjectIntegrityStatus(document.pdfSha256)
+        : 'NOT_AVAILABLE',
       createdAt: document.createdAt,
       employee: document.employee,
       template: document.template,
@@ -130,6 +138,7 @@ export class GeneratedDocumentAccessService {
           pdfStorageKey: true,
           pdfUrl: true,
           pdfSizeBytes: true,
+          pdfSha256: true,
         },
       }),
     );
@@ -143,6 +152,7 @@ export class GeneratedDocumentAccessService {
 
     const body = await this.readPdf(user.tenantId, document);
     assertStorageObjectSize(body, document.pdfSizeBytes);
+    assertStorageObjectSha256(body, document.pdfSha256);
 
     await this.auditService.log({
       tenantId: user.tenantId,
@@ -170,6 +180,8 @@ export class GeneratedDocumentAccessService {
       id: string;
       pdfStorageKey: string | null;
       pdfUrl: string | null;
+      pdfSizeBytes?: number | null;
+      pdfSha256?: string | null;
     },
   ): Promise<Buffer> {
     const candidates = new Set<string>();

@@ -5,6 +5,7 @@ export interface GeneratedDocument {
   templateId: string;
   nombre: string;
   contenidoFinal: string;
+  integrityStatus?: 'CHECKSUM_RECORDED' | 'UNVERIFIED' | 'NOT_AVAILABLE';
   pdfUrl: string | null;
   tipo: string;
   createdAt: string;
@@ -35,6 +36,7 @@ export interface GeneratedDocumentMetadata {
   estado: string;
   pdfSizeBytes: number | null;
   pdfAvailable: boolean;
+  integrityStatus: 'CHECKSUM_RECORDED' | 'UNVERIFIED' | 'NOT_AVAILABLE';
   createdAt: string;
   employee: GeneratedDocument['employee'];
   template: GeneratedDocument['template'];

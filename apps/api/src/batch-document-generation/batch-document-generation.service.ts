@@ -13,6 +13,11 @@ import {
 import { PdfRenderService } from '../pdf-render/pdf-render.service';
 import { replaceHtmlTemplateVariables } from '../pdf-render/template-html';
 import { StorageService } from '../storage/storage.service';
+import {
+  assertStorageObjectSha256,
+  assertStorageObjectSize,
+  calculateStorageObjectSha256,
+} from '../storage/storage.types';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { parseContractPlanSnapshot } from '../contracts/contract-plan-snapshot';
 import { ExpedienteDocsService } from '../expediente-docs/expediente-docs.service';
@@ -55,6 +60,7 @@ type PreparedDocument = {
     contratoId: string | null;
     pdfStorageKey: string | null;
     pdfSizeBytes: number | null;
+    pdfSha256: string | null;
     pdfUrl: string | null;
   };
   contratoId: string;
@@ -134,6 +140,7 @@ export class BatchDocumentGenerationService {
         await this.publishDocument(prepared, userId, {
           pdfStorageKey: prepared.document.pdfStorageKey!,
           pdfSizeBytes: prepared.document.pdfSizeBytes!,
+          pdfSha256: prepared.document.pdfSha256 ?? null,
           pdfUrl: prepared.document.pdfUrl!,
         });
         if (
@@ -163,9 +170,11 @@ export class BatchDocumentGenerationService {
 
     try {
       await this.ensureDocumentLinkedToContract(prepared);
-      const pdfSizeBytes = await this.ensureStoredPdf(
+      const storedPdf = await this.ensureStoredPdf(
         storageKey,
         prepared.document.contenidoFinal,
+        prepared.document.pdfSizeBytes,
+        prepared.document.pdfSha256 ?? null,
       );
       await this.completeMaterialization({
         planId: prepared.planId,
@@ -174,11 +183,13 @@ export class BatchDocumentGenerationService {
         contratoId: prepared.contratoId,
         storageKey,
         pdfUrl,
-        pdfSizeBytes,
+        pdfSizeBytes: storedPdf.size,
+        pdfSha256: storedPdf.sha256,
       });
       await this.publishDocument(prepared, userId, {
         pdfStorageKey: storageKey,
-        pdfSizeBytes,
+        pdfSizeBytes: storedPdf.size,
+        pdfSha256: storedPdf.sha256,
         pdfUrl,
       });
 
@@ -245,6 +256,7 @@ export class BatchDocumentGenerationService {
           contratoId: true,
           pdfStorageKey: true,
           pdfSizeBytes: true,
+          pdfSha256: true,
           pdfUrl: true,
         },
       });
@@ -346,6 +358,7 @@ export class BatchDocumentGenerationService {
             contratoId: true,
             pdfStorageKey: true,
             pdfSizeBytes: true,
+            pdfSha256: true,
             pdfUrl: true,
           },
         });
@@ -373,6 +386,7 @@ export class BatchDocumentGenerationService {
               contratoId: true,
               pdfStorageKey: true,
               pdfSizeBytes: true,
+              pdfSha256: true,
               pdfUrl: true,
             },
           });
@@ -394,20 +408,27 @@ export class BatchDocumentGenerationService {
   private async ensureStoredPdf(
     storageKey: string,
     contenidoFinal: string,
-  ): Promise<number> {
+    expectedSizeBytes: number | null,
+    expectedSha256: string | null,
+  ): Promise<{ size: number; sha256: string | null }> {
     if (await this.storage.objectExists(storageKey)) {
-      return (await this.storage.getObject(storageKey)).length;
+      const body = await this.storage.getObject(storageKey);
+      assertStorageObjectSize(body, expectedSizeBytes);
+      assertStorageObjectSha256(body, expectedSha256);
+      return { size: body.length, sha256: expectedSha256 };
     }
 
     const pdf = await this.pdfRender.renderPdf(
       this.buildPdfHtml(contenidoFinal),
     );
+    const body = Buffer.from(pdf);
+    const sha256 = calculateStorageObjectSha256(body);
     const stored = await this.storage.putObject({
       key: storageKey,
-      body: Buffer.from(pdf),
+      body,
       contentType: 'application/pdf',
     });
-    return stored.size;
+    return { size: stored.size, sha256 };
   }
 
   private async completeMaterialization(input: {
@@ -418,6 +439,7 @@ export class BatchDocumentGenerationService {
     storageKey: string;
     pdfUrl: string;
     pdfSizeBytes: number;
+    pdfSha256: string | null;
   }): Promise<void> {
     await this.tenantPrisma.execute(async (prisma) => {
       const documentUpdate = await prisma.generatedDocument.updateMany({
@@ -426,6 +448,7 @@ export class BatchDocumentGenerationService {
           pdfStorageKey: input.storageKey,
           pdfUrl: input.pdfUrl,
           pdfSizeBytes: input.pdfSizeBytes,
+          pdfSha256: input.pdfSha256,
           contratoId: input.contratoId,
           estado: GeneratedDocumentStatus.MATERIALIZADO,
         },
@@ -529,6 +552,7 @@ export class BatchDocumentGenerationService {
     materialization: {
       pdfStorageKey: string;
       pdfSizeBytes: number;
+      pdfSha256: string | null;
       pdfUrl: string;
     },
   ): Promise<void> {
@@ -540,6 +564,7 @@ export class BatchDocumentGenerationService {
         id: prepared.document.id,
         ...materialization,
         materialized: false,
+        pdfSha256: materialization.pdfSha256,
       },
     );
   }
