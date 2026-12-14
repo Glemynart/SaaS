@@ -375,7 +375,7 @@ function assertStandaloneDeliveryPreflight(
     `${serviceName} restart, filesystem, or privilege restriction is invalid.`,
   );
   assert(
-    service.mem_limit === '128m',
+    Number(service.mem_limit) === 128 * 1024 * 1024,
     `${serviceName} memory limit is not 128m (normalized value: ${JSON.stringify(service.mem_limit)}).`,
   );
   assert(
