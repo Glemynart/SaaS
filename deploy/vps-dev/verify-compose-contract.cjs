@@ -425,16 +425,19 @@ function assertStandaloneDeliveryPreflight(
     `${serviceName} Compose file must declare only its own two credential files.`,
   );
   assert(
-    network &&
-      network.driver === 'bridge' &&
-      network.internal === false &&
-      network.external !== true &&
-      network.labels?.['com.dusema.owner'] === 'dusema-delivery-preflight' &&
-      network.labels?.['com.dusema.source-sha'] === sourceSha &&
-      network.labels?.['com.dusema.preflight.provider'] === provider &&
-      Object.keys(model.networks ?? {}).join(',') === 'external_egress' &&
+    network?.driver === 'bridge' && network.internal !== true && network.external !== true,
+    `${serviceName} must use its own bridge egress network (normalized value: ${JSON.stringify(network)}).`,
+  );
+  assert(
+    Object.keys(model.networks ?? {}).join(',') === 'external_egress' &&
       Object.keys(model.volumes ?? {}).length === 0,
-    `${serviceName} must use only its own disposable outbound network and no named volumes.`,
+    `${serviceName} Compose file must contain no other networks or named volumes.`,
+  );
+  assert(
+    network.labels?.['com.dusema.owner'] === 'dusema-delivery-preflight' &&
+      network.labels?.['com.dusema.source-sha'] === sourceSha &&
+      network.labels?.['com.dusema.preflight.provider'] === provider,
+    `${serviceName} network must carry provider-specific ownership and source identity.`,
   );
   assert(
     service.labels?.['com.dusema.owner'] === 'dusema-delivery-preflight' &&
