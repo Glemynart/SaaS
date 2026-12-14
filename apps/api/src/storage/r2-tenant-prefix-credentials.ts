@@ -57,7 +57,7 @@ export function createR2TenantPrefixCredentials(
 
   const endpoint = new URL(input.endpoint);
   const accountMatch = endpoint.hostname.match(
-    /^([a-f0-9]{32})\.r2\.cloudflarestorage\.com$/i,
+    /^([a-f0-9]{32})(?:\.(?:eu|fedramp|us))?\.r2\.cloudflarestorage\.com$/i,
   );
   if (
     endpoint.protocol !== 'https:' ||

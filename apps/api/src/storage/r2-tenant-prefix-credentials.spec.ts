@@ -119,4 +119,35 @@ describe('createR2TenantPrefixCredentials', () => {
       }),
     ).toThrow(/R2_ENDPOINT/);
   });
+
+  it.each(['eu', 'fedramp', 'us'])(
+    'acepta endpoint jurisdiccional oficial para credenciales tenant-scoped: %s',
+    (jurisdiction) => {
+      const endpoint = `https://0123456789abcdef0123456789abcdef.${jurisdiction}.r2.cloudflarestorage.com`;
+      const credentials = createR2TenantPrefixCredentials({
+        ...input,
+        endpoint,
+      });
+      const jwt = Buffer.from(credentials.sessionToken, 'base64')
+        .toString('utf8')
+        .replace(/^jwt\//, '');
+      const [, payloadSegment] = jwt.split('.');
+      const payload = JSON.parse(
+        Buffer.from(payloadSegment, 'base64url').toString('utf8'),
+      ) as { aud: string; sub: string };
+
+      expect(payload.aud).toBe(new URL(endpoint).host);
+      expect(payload.sub).toBe('0123456789abcdef0123456789abcdef');
+    },
+  );
+
+  it('rechaza una jurisdicción de endpoint no admitida', () => {
+    expect(() =>
+      createR2TenantPrefixCredentials({
+        ...input,
+        endpoint:
+          'https://0123456789abcdef0123456789abcdef.ap.r2.cloudflarestorage.com',
+      }),
+    ).toThrow(/R2_ENDPOINT/);
+  });
 });
