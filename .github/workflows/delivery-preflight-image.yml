@@ -39,7 +39,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5a0853e0b6ecbfb1767f8d460b9dd3b6e # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Test fail-closed activation guard
         run: node --test deploy/vps-dev/external-delivery-entrypoint.spec.cjs
