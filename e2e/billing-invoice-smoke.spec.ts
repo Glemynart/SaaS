@@ -1,11 +1,20 @@
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { expect, test, type Dialog, type Page } from '@playwright/test';
 import { seedBillingLedgerFixture } from './helpers/billing-ledger-fixture';
 
 function dateInDays(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Bogota',
+    calendar: 'gregory',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const part = (type: 'year' | 'month' | 'day') =>
+    Number(parts.find((value) => value.type === type)?.value);
+  return new Date(Date.UTC(part('year'), part('month') - 1, part('day') + days))
+    .toISOString()
+    .slice(0, 10);
 }
 
 async function registerAndSignIn(page: Page, suffix: string) {
@@ -118,6 +127,7 @@ test('crea y emite una factura desde la interfaz y conserva sus valores', async 
     expect(createInvoiceResponse.status()).toBe(200);
     const invoice = (await createInvoiceResponse.json()) as {
       id: string;
+      customerId: string;
       numero: string;
       subtotal: number | string;
       impuestos: number | string;
@@ -323,6 +333,106 @@ test('crea y emite una factura desde la interfaz y conserva sus valores', async 
     await expect(
       page.getByText('Pendiente', { exact: true }).locator('xpath=following-sibling::strong[1]'),
     ).toContainText('142.800');
+
+    const concurrentIdempotencyKeys: string[] = [randomUUID(), randomUUID()];
+    const concurrentReceiptRequests = concurrentIdempotencyKeys.map((idempotencyKey) => ({
+      customerId: invoice.customerId,
+      fechaRecibo: dateInDays(0),
+      medio: 'TRANSFERENCIA',
+      referencia: `CONCURRENCY-${idempotencyKey}`,
+      monto: 100_000,
+      idempotencyKey,
+      aplicaciones: [{ invoiceId: secondInvoice.id, amount: 100_000 }],
+    }));
+    const concurrentReceiptResults = await page.evaluate(async (requests) => {
+      const responses = await Promise.all(
+        requests.map((body) =>
+          fetch('/api/billing/receipts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+        ),
+      );
+      return Promise.all(
+        responses.map(async (response) => ({
+          status: response.status,
+          body: await response.json(),
+        })),
+      );
+    }, concurrentReceiptRequests);
+
+    expect(concurrentReceiptResults.map(({ status }) => status).sort()).toEqual([200, 409]);
+    const acceptedReceipt = concurrentReceiptResults.find(({ status }) => status === 200)!;
+    const rejectedReceipt = concurrentReceiptResults.find(({ status }) => status === 409)!;
+    expect(Number(acceptedReceipt.body.monto)).toBe(100_000);
+    expect(acceptedReceipt.body.aplicaciones).toEqual(
+      expect.arrayContaining([expect.objectContaining({ invoiceId: secondInvoice.id })]),
+    );
+    expect(
+      acceptedReceipt.body.aplicaciones.reduce(
+        (sum: number, application: { amount: number | string }) => sum + Number(application.amount),
+        0,
+      ),
+    ).toBe(100_000);
+    expect(String(rejectedReceipt.body.message)).toMatch(/saldo pendiente/i);
+    expect(acceptedReceipt.body.comprobanteContable.estado).toBe('CONTABILIZADO');
+    expect(Number(acceptedReceipt.body.comprobanteContable.totalDebito)).toBe(100_000);
+    expect(Number(acceptedReceipt.body.comprobanteContable.totalCredito)).toBe(100_000);
+
+    const persistedApplications = await page.evaluate(async (invoiceId) => {
+      const response = await fetch(`/api/billing/invoices/${invoiceId}/receipts`);
+      return { status: response.status, body: await response.json() };
+    }, secondInvoice.id);
+    expect(persistedApplications.status).toBe(200);
+    const raceApplications = (
+      persistedApplications.body as Array<{
+        receipt: {
+          id: string;
+          idempotencyKey: string;
+          monto: number | string;
+          reversal: unknown;
+        };
+        amount: number | string;
+        comprobanteContable: {
+          id: string;
+          estado: string;
+          totalDebito: number | string;
+          totalCredito: number | string;
+          movimientos: Array<{ debito: number | string; credito: number | string }>;
+        } | null;
+      }>
+    ).filter(({ receipt: persistedReceipt }) =>
+      concurrentIdempotencyKeys.includes(persistedReceipt.idempotencyKey),
+    );
+    expect(raceApplications).toHaveLength(1);
+    expect(raceApplications[0].receipt.id).toBe(acceptedReceipt.body.id);
+    expect(Number(raceApplications[0].receipt.monto)).toBe(100_000);
+    expect(Number(raceApplications[0].amount)).toBe(100_000);
+    expect(raceApplications[0].receipt.reversal).toBeNull();
+    expect(raceApplications[0].comprobanteContable).toMatchObject({
+      id: acceptedReceipt.body.comprobanteContable.id,
+      estado: 'CONTABILIZADO',
+    });
+    expect(Number(raceApplications[0].comprobanteContable?.totalDebito)).toBe(100_000);
+    expect(Number(raceApplications[0].comprobanteContable?.totalCredito)).toBe(100_000);
+    expect(
+      raceApplications[0].comprobanteContable?.movimientos.reduce(
+        (sum, line) => sum + Number(line.debito),
+        0,
+      ),
+    ).toBe(100_000);
+    expect(
+      raceApplications[0].comprobanteContable?.movimientos.reduce(
+        (sum, line) => sum + Number(line.credito),
+        0,
+      ),
+    ).toBe(100_000);
+
+    await page.reload();
+    await expect(
+      page.getByText('Pendiente', { exact: true }).locator('xpath=following-sibling::strong[1]'),
+    ).toContainText('42.800');
 
     await page.goto(`/facturacion/facturas/${invoice.id}`);
     await expect(invoiceHeading).toBeVisible();

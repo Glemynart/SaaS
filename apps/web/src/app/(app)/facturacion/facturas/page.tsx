@@ -18,6 +18,7 @@ import { useMe } from '@/features/auth/hooks/use-auth';
 import { Plus, Loader2, Eye, CheckCircle, XCircle } from 'lucide-react';
 import type { FiscalUnitCandidateV2 } from '@saas/types';
 import { FiscalUnitCandidatePicker } from '@/features/electronic-invoicing/components/fiscal-unit-candidate-picker';
+import { currentBillingBusinessDate } from '@/features/billing/lib/business-date';
 
 type InvoiceLineDraft = {
   descripcion: string;
@@ -43,11 +44,6 @@ function calendarDate(value: string) {
     dateStyle: 'medium',
     timeZone: 'UTC',
   }).format(new Date(value));
-}
-
-function localToday() {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
 export default function FacturasPage() {
@@ -212,7 +208,7 @@ export default function FacturasPage() {
               <Input
                 id="invoice-due-date"
                 type="date"
-                min={localToday()}
+                min={currentBillingBusinessDate()}
                 required
                 value={form.fechaVencimiento}
                 onChange={(event) => setForm({ ...form, fechaVencimiento: event.target.value })}
@@ -419,7 +415,7 @@ export default function FacturasPage() {
                       {' · '}Pendiente: {cop(Number(inv.saldoPendiente ?? inv.total))}
                       {Number(inv.saldoPendiente ?? 0) > 0 &&
                         inv.fechaVencimiento &&
-                        inv.fechaVencimiento.slice(0, 10) < localToday() && (
+                        inv.fechaVencimiento.slice(0, 10) < currentBillingBusinessDate() && (
                           <span className="ml-1 font-medium text-destructive">Vencida</span>
                         )}
                     </p>
