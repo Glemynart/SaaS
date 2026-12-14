@@ -4,12 +4,17 @@ import {
   HeadObjectCommand,
   PutObjectCommand,
 } from '@aws-sdk/client-s3';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   DeliveryPreflightError,
   R2PreflightCommand,
   SmtpPreflightTransport,
   SmtpPreflightTransportOptions,
   createR2PreflightSender,
+  resolveR2PreflightCredentials,
+  resolveSmtpPreflightCredentials,
   verifyR2WriteAccess,
   verifySmtpAccess,
 } from './delivery-preflight';
@@ -32,7 +37,14 @@ describe('delivery preflight', () => {
     delete process.env.R2_SECRET_ACCESS_KEY_FILE;
 
     try {
-      expect(() => createR2PreflightSender()).toThrow(/_FILE/u);
+      let failure: unknown;
+      try {
+        createR2PreflightSender();
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(DeliveryPreflightError);
+      expect(failure).toMatchObject({ code: 'R2_CONFIGURATION_INVALID' });
     } finally {
       for (const [name, value] of previous) {
         if (value === undefined) delete process.env[name];
@@ -81,6 +93,9 @@ describe('delivery preflight', () => {
     );
 
     it('writes, reads, hashes, deletes and confirms absence of a synthetic object', async () => {
+      const environment = r2Environment();
+      delete environment.R2_ACCESS_KEY_ID;
+      delete environment.R2_SECRET_ACCESS_KEY;
       let expected = Buffer.alloc(0);
       const send = jest.fn<Promise<unknown>, [R2PreflightCommand]>();
       send.mockImplementation((command) => {
@@ -112,9 +127,13 @@ describe('delivery preflight', () => {
       });
 
       const result = await verifyR2WriteAccess(
-        r2Environment(),
+        environment,
         'preflight-test-bucket',
         send,
+        {
+          accessKeyId: 'file-backed-test-access-key',
+          secretAccessKey: 'file-backed-test-secret',
+        },
       );
 
       expect(result.sha256).toMatch(/^[a-f0-9]{64}$/);
@@ -134,6 +153,8 @@ describe('delivery preflight', () => {
           ContentType: 'application/octet-stream',
         },
       });
+      expect(environment.R2_ACCESS_KEY_ID).toBeUndefined();
+      expect(environment.R2_SECRET_ACCESS_KEY).toBeUndefined();
     });
 
     it('attempts cleanup after a failed round-trip', async () => {
@@ -238,6 +259,9 @@ describe('delivery preflight', () => {
 
   describe('verifySmtpAccess', () => {
     it('verifies TLS SMTP auth without sending and always closes the transport', async () => {
+      const environment = smtpEnvironment();
+      delete environment.EMAIL_SMTP_USER;
+      delete environment.EMAIL_SMTP_PASSWORD;
       const verify = jest.fn<Promise<boolean>, []>().mockResolvedValue(true);
       const close = jest.fn<void, []>();
       const factory = jest.fn<
@@ -245,7 +269,10 @@ describe('delivery preflight', () => {
         [SmtpPreflightTransportOptions]
       >(() => ({ verify, close }));
 
-      await verifySmtpAccess(smtpEnvironment(), factory);
+      await verifySmtpAccess(environment, factory, {
+        user: 'file-backed-smtp-user',
+        password: 'file-backed-smtp-password',
+      });
 
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -253,11 +280,16 @@ describe('delivery preflight', () => {
           secure: false,
           requireTLS: true,
           tls: { minVersion: 'TLSv1.2' },
-          auth: { user: 'smtp-user', pass: 'smtp-password' },
+          auth: {
+            user: 'file-backed-smtp-user',
+            pass: 'file-backed-smtp-password',
+          },
         }),
       );
       expect(verify).toHaveBeenCalledTimes(1);
       expect(close).toHaveBeenCalledTimes(1);
+      expect(environment.EMAIL_SMTP_USER).toBeUndefined();
+      expect(environment.EMAIL_SMTP_PASSWORD).toBeUndefined();
     });
 
     it('rejects plaintext configuration before connecting', async () => {
@@ -306,6 +338,81 @@ describe('delivery preflight', () => {
       expect(close).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('file-backed credentials', () => {
+    it('resolves R2 and SMTP credentials from *_FILE without copying them to process.env', () => {
+      const names = [
+        'APP_ENVIRONMENT',
+        'R2_ACCESS_KEY_ID',
+        'R2_ACCESS_KEY_ID_FILE',
+        'R2_SECRET_ACCESS_KEY',
+        'R2_SECRET_ACCESS_KEY_FILE',
+        'EMAIL_SMTP_USER',
+        'EMAIL_SMTP_USER_FILE',
+        'EMAIL_SMTP_PASSWORD',
+        'EMAIL_SMTP_PASSWORD_FILE',
+      ];
+      const previous = new Map(names.map((name) => [name, process.env[name]]));
+      const directory = mkdtempSync(join(tmpdir(), 'dusema-delivery-secrets-'));
+      const canaries = {
+        accessKeyId: 'synthetic-r2-access-canary',
+        secretAccessKey: 'synthetic-r2-secret-canary',
+        smtpUser: 'synthetic-smtp-user-canary',
+        smtpPassword: 'synthetic-smtp-password-canary',
+      };
+
+      try {
+        process.env.APP_ENVIRONMENT = 'development';
+        delete process.env.R2_ACCESS_KEY_ID;
+        delete process.env.R2_SECRET_ACCESS_KEY;
+        delete process.env.EMAIL_SMTP_USER;
+        delete process.env.EMAIL_SMTP_PASSWORD;
+        process.env.R2_ACCESS_KEY_ID_FILE = writeSecret(
+          directory,
+          'r2-access',
+          canaries.accessKeyId,
+        );
+        process.env.R2_SECRET_ACCESS_KEY_FILE = writeSecret(
+          directory,
+          'r2-secret',
+          canaries.secretAccessKey,
+        );
+        process.env.EMAIL_SMTP_USER_FILE = writeSecret(
+          directory,
+          'smtp-user',
+          canaries.smtpUser,
+        );
+        process.env.EMAIL_SMTP_PASSWORD_FILE = writeSecret(
+          directory,
+          'smtp-password',
+          canaries.smtpPassword,
+        );
+
+        expect(resolveR2PreflightCredentials()).toEqual({
+          accessKeyId: canaries.accessKeyId,
+          secretAccessKey: canaries.secretAccessKey,
+        });
+        expect(resolveSmtpPreflightCredentials()).toEqual({
+          user: canaries.smtpUser,
+          password: canaries.smtpPassword,
+        });
+        for (const name of [
+          'R2_ACCESS_KEY_ID',
+          'R2_SECRET_ACCESS_KEY',
+          'EMAIL_SMTP_USER',
+          'EMAIL_SMTP_PASSWORD',
+        ]) {
+          expect(process.env[name]).toBeUndefined();
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+        for (const [name, value] of previous) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+    });
+  });
 });
 
 function r2Environment(): NodeJS.ProcessEnv {
@@ -327,4 +434,10 @@ function smtpEnvironment(): NodeJS.ProcessEnv {
     EMAIL_SMTP_REQUIRE_TLS: 'true',
     EMAIL_FROM: 'noreply@example.invalid',
   };
+}
+
+function writeSecret(directory: string, name: string, value: string): string {
+  const path = join(directory, name);
+  writeFileSync(path, `${value}\n`, { mode: 0o600 });
+  return path;
 }

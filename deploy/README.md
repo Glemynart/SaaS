@@ -604,13 +604,13 @@ BACKEND_URL=https://staging-api.dusema.com
 ALLOWED_ORIGINS=https://staging.dusema.com
 STORAGE_PROVIDER=r2
 R2_ENDPOINT=https://REPLACE_WITH_ACCOUNT_ID.r2.cloudflarestorage.com
-R2_ACCESS_KEY_ID=<staging-access-key-id>
-R2_SECRET_ACCESS_KEY=<staging-secret-access-key>
+R2_ACCESS_KEY_ID_FILE=/run/secrets/r2-access-key-id
+R2_SECRET_ACCESS_KEY_FILE=/run/secrets/r2-secret-access-key
 R2_BUCKET=<private-staging-bucket>
 EMAIL_SMTP_HOST=<regional-smtp-endpoint-from-OCI-console>
 EMAIL_SMTP_PORT=465
-EMAIL_SMTP_USER=<smtp-username>
-EMAIL_SMTP_PASSWORD=<smtp-password>
+EMAIL_SMTP_USER_FILE=/run/secrets/smtp-user
+EMAIL_SMTP_PASSWORD_FILE=/run/secrets/smtp-password
 EMAIL_SMTP_SECURE=true
 EMAIL_SMTP_REQUIRE_TLS=false
 EMAIL_FROM=no-reply@dusema.com
@@ -660,17 +660,63 @@ userinfo, query ni fragmento. Esto evita firmar solicitudes hacia un endpoint
 arbitrario por una configuración errónea; no demuestra que el bucket sea
 privado ni que el aislamiento tenant funcione.
 
-Reemplaza el texto de ejemplo escribiendo el nombre exacto del bucket privado
-aislado de staging; no uses una expansión automática de `R2_BUCKET` para esa
-confirmación. El operador debe cargar las variables desde el entorno privado
-aprobado antes de ejecutar los comandos. La herramienta no carga archivos
-`.env`, no muestra credenciales ni imprime respuestas SMTP sin filtrar. Un error de limpieza
-informa la key sintética para que se retire manualmente. Si la verificación de
-escritura falla por permisos, revisa la política y el alcance del token antes
-de conceder más permisos; no reutilices credenciales de producción. Si el
-proceso se interrumpe abruptamente, inspecciona el prefijo
-`__health__/preflight/` del bucket aislado y retira cualquier objeto sintético
-que haya quedado.
+El operador debe escribir el nombre exacto del bucket privado aislado de
+staging en `--confirm-r2-bucket`; no uses una expansión automática de
+`R2_BUCKET` para esa confirmación. El CLI acepta `R2_ACCESS_KEY_ID_FILE`,
+`R2_SECRET_ACCESS_KEY_FILE`, `EMAIL_SMTP_USER_FILE` y
+`EMAIL_SMTP_PASSWORD_FILE`: resuelve esos archivos en memoria sin copiar las
+credenciales a `process.env` ni imprimirlas. En `APP_ENVIRONMENT=staging`, usa
+únicamente archivos de secretos montados bajo `/run/secrets` con los
+propietarios, grupo y modo exigidos por `secret-files.ts`. Ejecuta el CLI desde
+un proceso aislado que pueda leer esos montajes. No exportes valores secretos
+en comandos ni los pongas en `.env`.
+
+El Compose de staging mantiene R2 desactivado (`STORAGE_PROVIDER=local`). Antes
+de una futura activación, una entrega de configuración separada debe montar los
+dos archivos R2 como secretos de solo lectura en el API y definir las variables
+`*_FILE`; no añadas esos mounts ni cambies el proveedor hasta aprobar y probar
+ese candidato. Mail Sink permanece como destino de pruebas.
+
+### Secuencia única de activación externa (no ejecutar todavía)
+
+1. Obtener autorización para un entorno de staging aislado y confirmar que el
+   coste incremental permanecerá dentro del límite de USD 5, sin contratar
+   servicios ni ampliar el plan. Conservar copia y reversión de la configuración
+   vigente.
+2. Para R2, crear un bucket privado dedicado al entorno y un token S3 de lectura
+   y escritura limitado a ese bucket; no conceder permisos de administración
+   de cuenta. Mantener credenciales fuera de Git y montarlas solo en el API.
+   Cloudflare documenta los tokens de objeto acotables a buckets y el endpoint
+   S3 oficial ([tokens R2](https://developers.cloudflare.com/r2/api/tokens/),
+   [API S3](https://developers.cloudflare.com/r2/api/s3/api/)).
+3. Para OCI, verificar en la consola la región, endpoint y remitente aprobado;
+   usar una identidad dedicada con credenciales SMTP custodiadas como archivos,
+   y confirmar SPF, DKIM y DMARC del dominio. OCI requiere dominio, remitente
+   aprobado y configuración de SPF/DKIM; para SMTP exige cifrado TLS
+   ([pasos de envío](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-Begin_sending_email.htm),
+   [conexión SMTP](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-Configure_the_SMTP_connection.htm)).
+4. En el candidato aislado, habilitar solo su configuración versionada y correr
+   primero `ops:delivery-preflight` con el bucket confirmado y una sola
+   autenticación SMTP TLS. R2 debe completar put/get/hash/head/delete y confirmar
+   ausencia; SMTP preflight autentica pero no envía mensajes. Si falla la
+   limpieza de R2, detener la activación y retirar manualmente la key informada.
+5. Con autorización operativa independiente, probar archivo sintético nuevo:
+   carga, lectura/hash, descarga autorizada, denegación entre tenants,
+   recuperación y borrado controlado. No migrar archivos existentes hasta que
+   retención, continuidad y reversión estén aprobadas. En correo, mantener Mail
+   Sink en tests y hacer una única entrega controlada a un destinatario
+   autorizado; verificar recepción, rebote, invitación y recuperación.
+6. Aceptar solo si aislamiento y recuperación pasan, no quedan objetos de
+   preflight, los secretos y registros están saneados, el correo transaccional
+   se valida extremo a extremo y el límite de gasto se mantiene. Si falla algo,
+   conservar los proveedores actuales y revertir únicamente la configuración
+   del candidato.
+
+Esta secuencia no autoriza la activación externa. Los tokens de objeto R2
+limitados a buckets dan acceso a operaciones de objetos, pero el esquema actual
+de credenciales temporales por prefijo todavía no incluye documentos generales;
+el API mantiene la consulta y autorización tenant-scoped. Esa limitación debe
+resolverse antes de considerar aceptado el aislamiento del almacenamiento R2.
 
 Un resultado exitoso solo demuestra round-trip de un objeto sintético y
 autenticación SMTP en ese instante. No demuestra que el bucket sea privado, que

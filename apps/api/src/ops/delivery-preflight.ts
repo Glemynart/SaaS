@@ -34,6 +34,16 @@ export interface SmtpPreflightTransport {
   close(): void;
 }
 
+export interface R2PreflightCredentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+}
+
+export interface SmtpPreflightCredentials {
+  user: string;
+  password: string;
+}
+
 export type SmtpPreflightTransportFactory = (
   options: SmtpPreflightTransportOptions,
 ) => SmtpPreflightTransport;
@@ -61,12 +71,7 @@ export class DeliveryPreflightError extends Error {
   }
 }
 
-const R2_ENVIRONMENT_VARIABLES = [
-  'R2_ENDPOINT',
-  'R2_ACCESS_KEY_ID',
-  'R2_SECRET_ACCESS_KEY',
-  'R2_BUCKET',
-] as const;
+const R2_ENVIRONMENT_VARIABLES = ['R2_ENDPOINT', 'R2_BUCKET'] as const;
 
 /**
  * Executes one synthetic R2 round-trip and deletes its object before returning.
@@ -76,11 +81,19 @@ export async function verifyR2WriteAccess(
   environment: NodeJS.ProcessEnv,
   confirmedBucket: string | undefined,
   send: R2CommandSender,
+  credentials: R2PreflightCredentials = {
+    accessKeyId: environment.R2_ACCESS_KEY_ID ?? '',
+    secretAccessKey: environment.R2_SECRET_ACCESS_KEY ?? '',
+  },
 ): Promise<{ key: string; sha256: string }> {
   const missing = R2_ENVIRONMENT_VARIABLES.filter(
     (name) => !environment[name]?.trim(),
   );
-  if (missing.length > 0) {
+  if (
+    missing.length > 0 ||
+    !credentials.accessKeyId.trim() ||
+    !credentials.secretAccessKey
+  ) {
     throw new DeliveryPreflightError('R2_CONFIGURATION_INVALID');
   }
 
@@ -185,10 +198,14 @@ export async function verifyR2WriteAccess(
 export async function verifySmtpAccess(
   environment: NodeJS.ProcessEnv,
   transportFactory: SmtpPreflightTransportFactory = createTransport,
+  credentials: SmtpPreflightCredentials = {
+    user: environment.EMAIL_SMTP_USER ?? '',
+    password: environment.EMAIL_SMTP_PASSWORD ?? '',
+  },
 ): Promise<void> {
   const host = environment.EMAIL_SMTP_HOST?.trim();
-  const user = environment.EMAIL_SMTP_USER?.trim();
-  const password = environment.EMAIL_SMTP_PASSWORD;
+  const user = credentials.user.trim();
+  const password = credentials.password;
   const from = environment.EMAIL_FROM?.trim();
   const port = Number(environment.EMAIL_SMTP_PORT);
   const secure = environment.EMAIL_SMTP_SECURE;
@@ -231,26 +248,51 @@ export async function verifySmtpAccess(
   }
 }
 
-export function createR2PreflightSender(): {
+export function resolveR2PreflightCredentials(): R2PreflightCredentials {
+  try {
+    const accessKeyId = resolveSecretEnvironment('R2_ACCESS_KEY_ID', {
+      required: true,
+    });
+    const secretAccessKey = resolveSecretEnvironment('R2_SECRET_ACCESS_KEY', {
+      required: true,
+    });
+    if (!accessKeyId || !secretAccessKey) {
+      throw new Error('Missing secret');
+    }
+    return { accessKeyId, secretAccessKey };
+  } catch {
+    throw new DeliveryPreflightError('R2_CONFIGURATION_INVALID');
+  }
+}
+
+export function resolveSmtpPreflightCredentials(): SmtpPreflightCredentials {
+  try {
+    const user = resolveSecretEnvironment('EMAIL_SMTP_USER', {
+      required: true,
+    });
+    const password = resolveSecretEnvironment('EMAIL_SMTP_PASSWORD', {
+      required: true,
+    });
+    if (!user || !password) throw new Error('Missing secret');
+    return { user, password };
+  } catch {
+    throw new DeliveryPreflightError('SMTP_CONFIGURATION_INVALID');
+  }
+}
+
+export function createR2PreflightSender(
+  credentials: R2PreflightCredentials = resolveR2PreflightCredentials(),
+): {
   send: R2CommandSender;
   close: () => void;
 } {
-  const accessKeyId = resolveSecretEnvironment('R2_ACCESS_KEY_ID', {
-    required: true,
-  });
-  const secretAccessKey = resolveSecretEnvironment('R2_SECRET_ACCESS_KEY', {
-    required: true,
-  });
-  if (!accessKeyId || !secretAccessKey) {
-    throw new DeliveryPreflightError('R2_CONFIGURATION_INVALID');
-  }
   const client = new S3Client({
     region: 'auto',
     endpoint: process.env.R2_ENDPOINT?.trim(),
     forcePathStyle: true,
     credentials: {
-      accessKeyId,
-      secretAccessKey,
+      accessKeyId: credentials.accessKeyId,
+      secretAccessKey: credentials.secretAccessKey,
     },
   });
   return {
