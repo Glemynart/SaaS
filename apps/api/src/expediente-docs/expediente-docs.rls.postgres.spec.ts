@@ -12,6 +12,7 @@ import { AuditService } from '../audit/audit.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
+import { calculateStorageObjectSha256 } from '../storage/storage.types';
 import { TenantContextBoundary } from '../tenant-context/tenant-context.boundary';
 import { TenantContextService } from '../tenant-context/tenant-context.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
@@ -367,6 +368,7 @@ describe('ExpedienteDoc PostgreSQL RLS', () => {
   });
 
   it('allows tenant-scoped manual document creation and rejects cross-tenant links', async () => {
+    const manualPdf = Buffer.from('%PDF-1.7\ndemo');
     const created = await withTenant(tenantA, () =>
       service.uploadManual(
         tenantA,
@@ -374,10 +376,30 @@ describe('ExpedienteDoc PostgreSQL RLS', () => {
         'rls-test@example.test',
         employeeA,
         ExpedienteCategoria.OTRO,
-        { originalname: 'demo.pdf', buffer: Buffer.from('%PDF-1.7\ndemo') },
+        { originalname: 'demo.pdf', buffer: manualPdf },
       ),
     );
     expect(created.tenantId).toBe(tenantA);
+    expect(created).toMatchObject({ integrityStatus: 'CHECKSUM_RECORDED' });
+    expect(created).not.toHaveProperty('sha256');
+
+    const persistedDocument = await prisma.expedienteDoc.findUnique({
+      where: { id: created.id },
+      select: { tenantId: true, sha256: true },
+    });
+    expect(persistedDocument).toEqual({
+      tenantId: tenantA,
+      sha256: calculateStorageObjectSha256(manualPdf),
+    });
+    const hiddenFromTenantB = await withTenant(tenantB, () =>
+      tenantPrisma.execute((tx) =>
+        tx.expedienteDoc.findFirst({
+          where: { id: created.id },
+          select: { id: true, sha256: true },
+        }),
+      ),
+    );
+    expect(hiddenFromTenantB).toBeNull();
 
     await expect(
       withTenant(tenantA, () =>

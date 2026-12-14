@@ -4,6 +4,7 @@ import { AuditService } from '../audit/audit.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { StorageService } from '../storage/storage.service';
 import {
+  calculateStorageObjectSha256,
   StorageObjectIntegrityError,
   StorageObjectNotFoundError,
 } from '../storage/storage.types';
@@ -90,6 +91,8 @@ describe('GeneratedDocumentAccessService', () => {
     );
 
     expect(metadata.pdfAvailable).toBe(true);
+    expect(metadata.integrityStatus).toBe('UNVERIFIED');
+    expect(metadata).not.toHaveProperty('pdfSha256');
     expect(scopedFindFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'document-001', tenantId: 'tenant-001' },
@@ -108,6 +111,9 @@ describe('GeneratedDocumentAccessService', () => {
       pdfStorageKey: 'pdfs/tenant-b-document-b.pdf',
       pdfUrl: '/uploads/pdfs/tenant-b-document-b.pdf',
       pdfSizeBytes: Buffer.byteLength('PDF del tenant propio'),
+      pdfSha256: calculateStorageObjectSha256(
+        Buffer.from('PDF del tenant propio'),
+      ),
     });
     getObject.mockImplementation((key: string) => {
       if (key === canonicalKey) return Buffer.from('PDF del tenant propio');
@@ -164,6 +170,28 @@ describe('GeneratedDocumentAccessService', () => {
     ).rejects.toBeInstanceOf(StorageObjectIntegrityError);
 
     expect(getObject).toHaveBeenCalledWith(canonicalKey);
+    expect(auditLog).not.toHaveBeenCalled();
+  });
+
+  it('rechaza corrupción de contenido que conserva el tamaño del PDF', async () => {
+    const documentId = 'document-a';
+    const canonicalKey = `pdfs/${viewer.tenantId}-${documentId}.pdf`;
+    const original = Buffer.from('ORIGINAL');
+    findFirst.mockResolvedValue({
+      id: documentId,
+      nombre: 'Contrato',
+      tipo: 'CONTRACT',
+      pdfStorageKey: canonicalKey,
+      pdfUrl: `/uploads/${canonicalKey}`,
+      pdfSizeBytes: original.length,
+      pdfSha256: calculateStorageObjectSha256(original),
+    });
+    getObject.mockResolvedValue(Buffer.from('TAMPERED'));
+
+    await expect(
+      service.getDownload({ ...viewer, rol: UserRole.OPERADOR }, documentId),
+    ).rejects.toBeInstanceOf(StorageObjectIntegrityError);
+
     expect(auditLog).not.toHaveBeenCalled();
   });
 });

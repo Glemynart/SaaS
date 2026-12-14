@@ -1,6 +1,8 @@
 import {
   createR2PreflightSender,
   DeliveryPreflightError,
+  resolveR2PreflightCredentials,
+  resolveSmtpPreflightCredentials,
   verifyR2WriteAccess,
   verifySmtpAccess,
 } from '../src/ops/delivery-preflight';
@@ -22,12 +24,14 @@ async function main(): Promise<void> {
 
   let failed = false;
   if (args.r2Write) {
-    const r2 = createR2PreflightSender();
+    const credentials = resolveR2PreflightCredentials();
+    const r2 = createR2PreflightSender(credentials);
     try {
       const result = await verifyR2WriteAccess(
         process.env,
         args.confirmedBucket,
         r2.send,
+        credentials,
       );
       console.log(
         `R2 round-trip, SHA-256 and cleanup: PASS (${result.sha256})`,
@@ -48,7 +52,8 @@ async function main(): Promise<void> {
       );
     } else {
       try {
-        await verifySmtpAccess(process.env);
+        const credentials = resolveSmtpPreflightCredentials();
+        await verifySmtpAccess(process.env, undefined, credentials);
         console.log(
           'SMTP TLS connection and authentication: PASS (no email sent)',
         );
@@ -112,7 +117,9 @@ R2 writes one random 32-byte object and attempts to delete it. Both flags are re
 SMTP makes one TLS-protected connection/authentication attempt and sends no email:
   pnpm --filter @saas/api ops:delivery-preflight -- --smtp-verify --confirm-smtp-connect
 
-Environment variables must already be supplied by the operator. This command does not load or print .env files.`);
+R2 and SMTP credentials may use their matching *_FILE variables. The command
+reads those files in memory; it does not load .env files, copy credential values
+into process.env, or print them.`);
 }
 
 main().catch((error: unknown) => {

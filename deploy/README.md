@@ -591,10 +591,18 @@ El archivo `.env` se creará allí, solo con autorización operativa, a partir d
 R2 como almacenamiento obligatorio y no monta directorios locales de uploads;
 no conectes rutas locales compartidas con el servicio existente o producción.
 
-Variables mínimas para staging:
+Contrato objetivo de configuración (todavía no conectado al Compose remoto):
+
+`deploy/docker-compose.staging.yml` y `deploy/staging.env.example` conservan
+el contrato anterior de credenciales directas. El Compose canónico no define
+`APP_ENVIRONMENT=staging`, no monta archivos secretos y no consume las
+variables `*_FILE` que admite el código del preflight. El bloque siguiente es
+referencia para una configuración futura; no puede aplicarse copiándolo al
+`.env` actual.
 
 ```env
 API_IMAGE=ghcr.io/OWNER/REPOSITORY/api:sha-COMMIT_SHA
+APP_ENVIRONMENT=staging
 NODE_ENV=production
 PORT=4000
 DATABASE_URL=postgresql://REPLACE_WITH_STAGING_RUNTIME_ROLE:<password>@postgres:5432/REPLACE_WITH_APPROVED_STAGING_DATABASE?schema=public
@@ -604,13 +612,13 @@ BACKEND_URL=https://staging-api.dusema.com
 ALLOWED_ORIGINS=https://staging.dusema.com
 STORAGE_PROVIDER=r2
 R2_ENDPOINT=https://REPLACE_WITH_ACCOUNT_ID.r2.cloudflarestorage.com
-R2_ACCESS_KEY_ID=<staging-access-key-id>
-R2_SECRET_ACCESS_KEY=<staging-secret-access-key>
+R2_ACCESS_KEY_ID_FILE=/run/secrets/r2-access-key-id
+R2_SECRET_ACCESS_KEY_FILE=/run/secrets/r2-secret-access-key
 R2_BUCKET=<private-staging-bucket>
 EMAIL_SMTP_HOST=<regional-smtp-endpoint-from-OCI-console>
 EMAIL_SMTP_PORT=465
-EMAIL_SMTP_USER=<smtp-username>
-EMAIL_SMTP_PASSWORD=<smtp-password>
+EMAIL_SMTP_USER_FILE=/run/secrets/smtp-user
+EMAIL_SMTP_PASSWORD_FILE=/run/secrets/smtp-password
 EMAIL_SMTP_SECURE=true
 EMAIL_SMTP_REQUIRE_TLS=false
 EMAIL_FROM=no-reply@dusema.com
@@ -618,10 +626,13 @@ EMAIL_FROM_NAME=<display-name>
 REQUIRE_REAL_EMAIL=true
 ```
 
-El Compose versionado fija `STORAGE_PROVIDER=r2`, requiere las cuatro variables
-R2 anteriores y fija `REQUIRE_REAL_EMAIL=true`. El bucket debe ser privado y
-dedicado a staging. Las claves de R2 y las credenciales SMTP de OCI deben
-existir únicamente en el `.env` privado del VPS; no deben entrar en Git.
+El Compose canónico fija `STORAGE_PROVIDER=r2`, requiere valores directos de
+R2 y fija `REQUIRE_REAL_EMAIL=true`; el ejemplo canónico también declara
+credenciales SMTP directas. Esto no satisface el contrato futuro con archivos
+secretos montados. No activar R2/OCI con la configuración actual ni copiar
+credenciales reales a `.env`, Git, argumentos o logs. Una entrega de
+configuración separada debe cambiar y probar ese contrato antes de cualquier
+uso externo.
 
 ### Preflight manual de R2 y SMTP
 
@@ -660,17 +671,97 @@ userinfo, query ni fragmento. Esto evita firmar solicitudes hacia un endpoint
 arbitrario por una configuración errónea; no demuestra que el bucket sea
 privado ni que el aislamiento tenant funcione.
 
-Reemplaza el texto de ejemplo escribiendo el nombre exacto del bucket privado
-aislado de staging; no uses una expansión automática de `R2_BUCKET` para esa
-confirmación. El operador debe cargar las variables desde el entorno privado
-aprobado antes de ejecutar los comandos. La herramienta no carga archivos
-`.env`, no muestra credenciales ni imprime respuestas SMTP sin filtrar. Un error de limpieza
-informa la key sintética para que se retire manualmente. Si la verificación de
-escritura falla por permisos, revisa la política y el alcance del token antes
-de conceder más permisos; no reutilices credenciales de producción. Si el
-proceso se interrumpe abruptamente, inspecciona el prefijo
-`__health__/preflight/` del bucket aislado y retira cualquier objeto sintético
-que haya quedado.
+El operador debe escribir el nombre exacto del bucket privado aislado de
+staging en `--confirm-r2-bucket`; no uses una expansión automática de
+`R2_BUCKET` para esa confirmación. El CLI acepta `R2_ACCESS_KEY_ID_FILE`,
+`R2_SECRET_ACCESS_KEY_FILE`, `EMAIL_SMTP_USER_FILE` y
+`EMAIL_SMTP_PASSWORD_FILE`: resuelve esos archivos en memoria sin copiar las
+credenciales a `process.env` ni imprimirlas. En `APP_ENVIRONMENT=staging`, usa
+únicamente archivos de secretos montados bajo `/run/secrets` con los
+propietarios, grupo y modo exigidos por `secret-files.ts`. El runtime de
+`deploy/Dockerfile.api` no incluye `apps/api/scripts/delivery-preflight.ts` ni
+un entrypoint compilado del preflight, así que hoy no hay un comando
+`docker compose exec api ...` válido para esta operación. Una entrega posterior debe añadir y probar un runner de
+una sola ejecución, desde el mismo SHA y con acceso de solo lectura a esos
+archivos secretos. No exportes valores secretos en comandos ni los pongas en
+`.env`.
+
+`deploy/local-staging/compose.yaml` es el Compose aislado de validación: usa
+`STORAGE_PROVIDER=local` y Mail Sink. `deploy/docker-compose.staging.yml` es el
+Compose remoto canónico y fija `STORAGE_PROVIDER=r2` con credenciales directas.
+Ninguno de esos hechos demuestra una activación R2 remota segura. Antes de
+activar, una entrega separada debe montar secretos de solo lectura, definir
+`APP_ENVIRONMENT=staging` y las variables `*_FILE`, limitar el consumo de
+credenciales al API y añadir el runner aislado. No cambiar el proveedor ni
+ejecutar preflights externos antes de integrar y validar ese candidato. Mail
+Sink permanece como destino de pruebas.
+
+### Estado de preparación de este candidato
+
+- **Integridad documental:** se agregan SHA-256 opcionales para documentos
+  generales nuevos y verificación de tamaño y hash al descargar. La corrupción
+  de igual longitud queda cubierta. Documentos históricos sin checksum siguen
+  como `UNVERIFIED`; no se inventan hashes ni se modifican archivos existentes.
+  El hash no se devuelve en los DTO. La prueba PostgreSQL/RLS de la migración
+  debe completarse en CI antes de integrar.
+- **Claves R2:** el provider rechaza keys ambiguas —barra inicial, `\\`,
+  segmentos vacíos, `.` y `..`— antes de llamar al SDK. Los productores y
+  prefijos de listado conocidos usan la forma canónica. No se probó un bucket
+  real ni su aislamiento.
+- **Alcance de credenciales:** las credenciales temporales por prefijo siguen
+  restringidas a exportaciones de PILA y desembolsos. Documentos generales se
+  leen server-side después de autorización y consulta tenant-scoped; todavía
+  no tienen un permiso temporal equivalente. No se cambiaron keys ni se
+  migraron objetos.
+- **Retención:** `GeneratedDocumentsService.remove` puede borrar una fila sin
+  borrar el objeto y puede desacoplar una referencia de expediente por
+  `ON DELETE SET NULL`. No se cambió esa semántica ni se borraron objetos.
+  Producto/Legal debe definir conservación por clase documental, tombstone,
+  documentos publicados, legal hold, auditoría y reconciliación antes de
+  automatizar borrados o purgas de huérfanos.
+
+### Secuencia única de activación externa (no ejecutar todavía)
+
+1. Obtener autorización para un entorno de staging aislado y confirmar que el
+   coste incremental permanecerá dentro del límite de USD 5, sin contratar
+   servicios ni ampliar el plan. Conservar copia y reversión de la configuración
+   vigente.
+2. Para R2, crear un bucket privado dedicado al entorno y un token S3 de lectura
+   y escritura limitado a ese bucket; no conceder permisos de administración
+   de cuenta. Mantener credenciales fuera de Git y montarlas solo en el API.
+   Cloudflare documenta los tokens de objeto acotables a buckets y el endpoint
+   S3 oficial ([tokens R2](https://developers.cloudflare.com/r2/api/tokens/),
+   [API S3](https://developers.cloudflare.com/r2/api/s3/api/)).
+3. Para OCI, verificar en la consola la región, endpoint y remitente aprobado;
+   usar una identidad dedicada con credenciales SMTP custodiadas como archivos,
+   y confirmar SPF, DKIM y DMARC del dominio. OCI requiere dominio, remitente
+   aprobado y configuración de SPF/DKIM; para SMTP exige cifrado TLS
+   ([pasos de envío](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-Begin_sending_email.htm),
+   [conexión SMTP](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-Configure_the_SMTP_connection.htm)).
+4. Integrar primero un candidato separado que conecte el Compose remoto con
+   `*_FILE`, `APP_ENVIRONMENT=staging` y un runner reproducible del CLI. En el
+   entorno aislado autorizado, ejecutar después `ops:delivery-preflight` con el
+   bucket confirmado y una sola
+   autenticación SMTP TLS. R2 debe completar put/get/hash/head/delete y confirmar
+   ausencia; SMTP preflight autentica pero no envía mensajes. Si falla la
+   limpieza de R2, detener la activación y retirar manualmente la key informada.
+5. Con autorización operativa independiente, probar archivo sintético nuevo:
+   carga, lectura/hash, descarga autorizada, denegación entre tenants,
+   recuperación y borrado controlado. No migrar archivos existentes hasta que
+   retención, continuidad y reversión estén aprobadas. En correo, mantener Mail
+   Sink en tests y hacer una única entrega controlada a un destinatario
+   autorizado; verificar recepción, rebote, invitación y recuperación.
+6. Aceptar solo si aislamiento y recuperación pasan, no quedan objetos de
+   preflight, los secretos y registros están saneados, el correo transaccional
+   se valida extremo a extremo y el límite de gasto se mantiene. Si falla algo,
+   conservar los proveedores actuales y revertir únicamente la configuración
+   del candidato.
+
+Esta secuencia no autoriza la activación externa. Los tokens de objeto R2
+limitados a buckets dan acceso a operaciones de objetos, pero el esquema actual
+de credenciales temporales por prefijo todavía no incluye documentos generales;
+el API mantiene la consulta y autorización tenant-scoped. Esa limitación debe
+resolverse antes de considerar aceptado el aislamiento del almacenamiento R2.
 
 Un resultado exitoso solo demuestra round-trip de un objeto sintético y
 autenticación SMTP en ese instante. No demuestra que el bucket sea privado, que

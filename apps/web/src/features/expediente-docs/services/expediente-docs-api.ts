@@ -11,6 +11,7 @@ export interface ExpedienteDoc {
   storageKey: string;
   mimeType: string;
   tamanoBytes: number;
+  integrityStatus: 'CHECKSUM_RECORDED' | 'UNVERIFIED';
   descripcion: string | null;
   version: number;
   vigente: boolean;

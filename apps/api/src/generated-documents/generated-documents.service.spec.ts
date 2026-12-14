@@ -9,7 +9,11 @@ import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { ExpedienteDocsService } from '../expediente-docs/expediente-docs.service';
 import { StorageService } from '../storage/storage.service';
-import { StorageObjectNotFoundError } from '../storage/storage.types';
+import {
+  calculateStorageObjectSha256,
+  StorageObjectIntegrityError,
+  StorageObjectNotFoundError,
+} from '../storage/storage.types';
 import { PdfRenderService } from '../pdf-render/pdf-render.service';
 
 describe('GeneratedDocumentsService.generatePdf', () => {
@@ -221,7 +225,7 @@ describe('GeneratedDocumentsService.generatePdf', () => {
     );
 
     await expect(service.findAll('t1', {})).resolves.toEqual({
-      data: [document],
+      data: [{ ...document, integrityStatus: 'NOT_AVAILABLE' }],
       meta: { total: 1, page: 1, limit: 10, totalPages: 1 },
     });
     expect(scopedFindMany).toHaveBeenCalledWith(
@@ -229,6 +233,32 @@ describe('GeneratedDocumentsService.generatePdf', () => {
     );
     expect(scopedCount).toHaveBeenCalledWith({ where: { tenantId: 't1' } });
     expect(mockFindMany).not.toHaveBeenCalled();
+  });
+
+  it('marca PDFs históricos sin checksum como no verificados y oculta el hash', async () => {
+    const document = {
+      id: 'd1',
+      pdfStorageKey: 'pdfs/t1-d1.pdf',
+      pdfUrl: '/uploads/pdfs/t1-d1.pdf',
+      pdfSha256: null,
+      employee: { id: 'e1' },
+    };
+    const scopedFindMany = jest.fn().mockResolvedValue([document]);
+    const scopedCount = jest.fn().mockResolvedValue(1);
+    mockTenantPrismaExecute.mockImplementation(
+      (callback: (prisma: object) => unknown) =>
+        callback({
+          generatedDocument: {
+            findMany: scopedFindMany,
+            count: scopedCount,
+          },
+        }),
+    );
+
+    const result = await service.findAll('t1', {});
+
+    expect(result.data[0]).toMatchObject({ integrityStatus: 'UNVERIFIED' });
+    expect(result.data[0]).not.toHaveProperty('pdfSha256');
   });
 
   it('lee el detalle con empleado dentro del contexto tenant', async () => {
@@ -525,6 +555,7 @@ describe('GeneratedDocumentsService.generatePdf', () => {
       data: {
         pdfStorageKey: 'pdfs/t1-d1.pdf',
         pdfSizeBytes: 9,
+        pdfSha256: calculateStorageObjectSha256(Buffer.from('PDF-BYTES')),
         pdfUrl: '/uploads/pdfs/t1-d1.pdf',
         estado: 'MATERIALIZADO',
       },
@@ -656,7 +687,11 @@ describe('GeneratedDocumentsService.generatePdf', () => {
         'e1',
         'Documento',
         tipo,
-        { key: storageKey, size: pdfBytes.length },
+        {
+          key: storageKey,
+          size: pdfBytes.length,
+          sha256: calculateStorageObjectSha256(pdfBytes),
+        },
         expect.anything(),
         null,
       );
@@ -927,6 +962,7 @@ describe('GeneratedDocumentsService.generatePdf', () => {
         data: {
           pdfStorageKey: 'pdfs/t1-d1.pdf',
           pdfSizeBytes: 9,
+          pdfSha256: calculateStorageObjectSha256(Buffer.from('PDF-BYTES')),
           pdfUrl: '/uploads/pdfs/t1-d1.pdf',
           estado: 'MATERIALIZADO',
         },
@@ -935,6 +971,7 @@ describe('GeneratedDocumentsService.generatePdf', () => {
         id: 'd1',
         pdfStorageKey: 'pdfs/t1-d1.pdf',
         pdfSizeBytes: 9,
+        pdfSha256: calculateStorageObjectSha256(Buffer.from('PDF-BYTES')),
         pdfUrl: '/uploads/pdfs/t1-d1.pdf',
         materialized: true,
       });
@@ -964,6 +1001,7 @@ describe('GeneratedDocumentsService.generatePdf', () => {
         data: {
           pdfStorageKey: 'pdfs/t1-d1.pdf',
           pdfSizeBytes: Buffer.byteLength('PDF existente'),
+          pdfSha256: null,
           pdfUrl: '/uploads/pdfs/t1-d1.pdf',
           estado: 'MATERIALIZADO',
         },
@@ -995,7 +1033,7 @@ describe('GeneratedDocumentsService.generatePdf', () => {
       expect(mockGeneratedDocumentUpdate).toHaveBeenCalledTimes(2);
     });
 
-    it('devuelve metadata canónica desde el artefacto físico sin persistirla', async () => {
+    it('rechaza reutilizar un artefacto cuyo tamaño contradice metadata persistida', async () => {
       mockFindFirst.mockResolvedValue({
         id: 'd1',
         tenantId: 't1',
@@ -1007,23 +1045,12 @@ describe('GeneratedDocumentsService.generatePdf', () => {
       mockObjectExists.mockResolvedValue(true);
       mockGetObject.mockResolvedValue(Buffer.from('PDF canónico'));
 
-      const result = await service.materializePdf('t1', 'd1');
+      await expect(service.materializePdf('t1', 'd1')).rejects.toBeInstanceOf(
+        StorageObjectIntegrityError,
+      );
 
       expect(mockRenderPdf).not.toHaveBeenCalled();
-      expect(mockGeneratedDocumentUpdate).toHaveBeenCalledWith({
-        where: { id: 'd1' },
-        data: {
-          pdfStorageKey: 'pdfs/t1-d1.pdf',
-          pdfSizeBytes: Buffer.byteLength('PDF canónico'),
-          pdfUrl: '/uploads/pdfs/t1-d1.pdf',
-          estado: 'MATERIALIZADO',
-        },
-      });
-      expect(result).toMatchObject({
-        pdfStorageKey: 'pdfs/t1-d1.pdf',
-        pdfSizeBytes: Buffer.byteLength('PDF canónico'),
-        pdfUrl: '/uploads/pdfs/t1-d1.pdf',
-      });
+      expect(mockGeneratedDocumentUpdate).not.toHaveBeenCalled();
     });
 
     it('mantiene el filtro de tenant al recuperar el documento', async () => {
@@ -1045,6 +1072,7 @@ describe('GeneratedDocumentsService.generatePdf', () => {
         contenidoFinal: '<p>Contrato inmutable</p>',
         pdfStorageKey: 'pdfs/t1-d1.pdf',
         pdfSizeBytes: Buffer.byteLength('PDF existente'),
+        pdfSha256: calculateStorageObjectSha256(Buffer.from('PDF existente')),
         pdfUrl: '/uploads/pdfs/t1-d1.pdf',
         estado: 'MATERIALIZADO',
       });
@@ -1080,6 +1108,8 @@ describe('GeneratedDocumentsService.generatePdf', () => {
           nombre: true,
           pdfStorageKey: true,
           pdfUrl: true,
+          pdfSizeBytes: true,
+          pdfSha256: true,
         },
       });
       expect(mockGetObject).toHaveBeenCalledWith('pdfs/t1-d1.pdf');

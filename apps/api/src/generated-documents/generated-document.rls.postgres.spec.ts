@@ -158,6 +158,38 @@ describe('GeneratedDocument PostgreSQL RLS', () => {
     expect(listedA.data.map(({ id }) => id)).toEqual([documentA]);
   });
 
+  it('persists PDF checksums under the owning tenant and hides them across tenants', async () => {
+    const checksum = 'a'.repeat(64);
+    await withTenant(tenantA, () =>
+      tenantPrisma.execute((tx) =>
+        tx.generatedDocument.update({
+          where: { id: documentA },
+          data: { pdfSha256: checksum },
+        }),
+      ),
+    );
+
+    const visibleToA = await withTenant(tenantA, () =>
+      tenantPrisma.execute((tx) =>
+        tx.generatedDocument.findFirst({
+          where: { id: documentA },
+          select: { pdfSha256: true },
+        }),
+      ),
+    );
+    const visibleToB = await withTenant(tenantB, () =>
+      tenantPrisma.execute((tx) =>
+        tx.generatedDocument.findFirst({
+          where: { id: documentA },
+          select: { pdfSha256: true },
+        }),
+      ),
+    );
+
+    expect(visibleToA).toEqual({ pdfSha256: checksum });
+    expect(visibleToB).toBeNull();
+  }, 30000);
+
   it('creates through the API service under tenant context and blocks cross-tenant references', async () => {
     const created = await withTenant(tenantA, () =>
       service.generate(tenantA, 'generated-document-test-user', {

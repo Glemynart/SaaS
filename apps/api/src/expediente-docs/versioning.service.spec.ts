@@ -73,8 +73,18 @@ describe('ExpedienteDocsService document history and download', () => {
           descripcion: null,
         },
         revisions: [
-          { id: 'doc-002', version: 2, vigente: true },
-          { id: 'doc-001', version: 1, vigente: false },
+          {
+            id: 'doc-002',
+            version: 2,
+            vigente: true,
+            integrityStatus: 'UNVERIFIED',
+          },
+          {
+            id: 'doc-001',
+            version: 1,
+            vigente: false,
+            integrityStatus: 'UNVERIFIED',
+          },
         ],
       },
     );

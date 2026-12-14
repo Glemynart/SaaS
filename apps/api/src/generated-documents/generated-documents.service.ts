@@ -13,7 +13,13 @@ import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { ExpedienteDocsService } from '../expediente-docs/expediente-docs.service';
 import { StorageService } from '../storage/storage.service';
-import { StorageObjectNotFoundError } from '../storage/storage.types';
+import {
+  assertStorageObjectSha256,
+  assertStorageObjectSize,
+  calculateStorageObjectSha256,
+  getStorageObjectIntegrityStatus,
+  StorageObjectNotFoundError,
+} from '../storage/storage.types';
 import { PdfRenderService } from '../pdf-render/pdf-render.service';
 import { escapeHtml } from '../pdf-render/template-html';
 import { formatNombreCompleto } from '@saas/types';
@@ -39,6 +45,7 @@ export interface PdfMaterializationResult {
   id: string;
   pdfStorageKey: string;
   pdfSizeBytes: number;
+  pdfSha256: string | null;
   pdfUrl: string;
   materialized: boolean;
 }
@@ -224,7 +231,16 @@ export class GeneratedDocumentsService {
     );
 
     return {
-      data,
+      data: data.map((document) => {
+        const { pdfSha256, ...publicDocument } = document;
+        return {
+          ...publicDocument,
+          integrityStatus:
+            document.pdfStorageKey || document.pdfUrl
+              ? getStorageObjectIntegrityStatus(pdfSha256)
+              : 'NOT_AVAILABLE',
+        };
+      }),
       meta: {
         total,
         page,
@@ -275,6 +291,8 @@ export class GeneratedDocumentsService {
           nombre: true,
           pdfStorageKey: true,
           pdfUrl: true,
+          pdfSizeBytes: true,
+          pdfSha256: true,
         },
       }),
     );
@@ -304,6 +322,8 @@ export class GeneratedDocumentsService {
     for (const storageKey of candidates) {
       try {
         const body = await this.storage.getObject(storageKey);
+        assertStorageObjectSize(body, doc.pdfSizeBytes);
+        assertStorageObjectSha256(body, doc.pdfSha256);
         return { nombre: doc.nombre, body };
       } catch (error) {
         if (!(error instanceof StorageObjectNotFoundError)) throw error;
@@ -361,6 +381,7 @@ export class GeneratedDocumentsService {
           contenidoFinal: true,
           pdfStorageKey: true,
           pdfSizeBytes: true,
+          pdfSha256: true,
           pdfUrl: true,
           estado: true,
         },
@@ -376,10 +397,14 @@ export class GeneratedDocumentsService {
     );
     const pdfUrl = this.getPdfUrl(storageKey);
     let pdfSizeBytes: number;
+    let pdfSha256 = doc.pdfSha256 ?? null;
     let materialized = false;
 
     if (await this.storage.objectExists(storageKey)) {
-      pdfSizeBytes = (await this.storage.getObject(storageKey)).length;
+      const existingPdf = await this.storage.getObject(storageKey);
+      assertStorageObjectSize(existingPdf, doc.pdfSizeBytes);
+      pdfSizeBytes = existingPdf.length;
+      assertStorageObjectSha256(existingPdf, doc.pdfSha256);
     } else {
       const stored = await this.renderAndStorePdf(
         doc.tenantId,
@@ -387,12 +412,14 @@ export class GeneratedDocumentsService {
         this.buildCanonicalPdfHtml(doc.contenidoFinal),
       );
       pdfSizeBytes = stored.size;
+      pdfSha256 = stored.sha256;
       materialized = true;
     }
 
     if (
       doc.pdfStorageKey !== storageKey ||
       doc.pdfSizeBytes !== pdfSizeBytes ||
+      doc.pdfSha256 !== pdfSha256 ||
       doc.pdfUrl !== pdfUrl ||
       doc.estado !== 'MATERIALIZADO'
     ) {
@@ -402,6 +429,7 @@ export class GeneratedDocumentsService {
           data: {
             pdfStorageKey: storageKey,
             pdfSizeBytes,
+            pdfSha256,
             pdfUrl,
             estado: 'MATERIALIZADO',
           },
@@ -413,6 +441,7 @@ export class GeneratedDocumentsService {
       id: doc.id,
       pdfStorageKey: storageKey,
       pdfSizeBytes,
+      pdfSha256,
       pdfUrl,
       materialized,
     };
@@ -478,8 +507,14 @@ export class GeneratedDocumentsService {
         // Serialize generation for this document before writing to its canonical
         // storage key. A retry must reuse the published artifact rather than
         // overwrite immutable bytes or create a second expediente index.
-        const lockedDocument = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT "id"
+        const lockedDocument = await tx.$queryRaw<
+          Array<{
+            id: string;
+            pdfSizeBytes: number | null;
+            pdfSha256: string | null;
+          }>
+        >`
+        SELECT "id", "pdfSizeBytes", "pdfSha256"
         FROM "generated_documents"
         WHERE "id" = ${id} AND "tenantId" = ${tenantId}
         FOR UPDATE
@@ -524,12 +559,17 @@ export class GeneratedDocumentsService {
 
         const pdfUrl = this.getPdfUrl(storageKey);
         let pdfSizeBytes: number;
+        let pdfSha256: string | null;
 
         // A previous attempt may have stored the canonical object before its
         // database transaction failed. Reuse that artifact on retry instead
         // of overwriting it with a newly rendered PDF.
         if (await this.storage.objectExists(storageKey)) {
-          pdfSizeBytes = (await this.storage.getObject(storageKey)).length;
+          const existingPdf = await this.storage.getObject(storageKey);
+          assertStorageObjectSize(existingPdf, lockedDocument[0].pdfSizeBytes);
+          pdfSizeBytes = existingPdf.length;
+          pdfSha256 = lockedDocument[0].pdfSha256;
+          assertStorageObjectSha256(existingPdf, pdfSha256);
         } else {
           // A concurrent cleanup can invalidate the preflight hint. Render on
           // demand in that exceptional case rather than writing an empty PDF.
@@ -537,6 +577,7 @@ export class GeneratedDocumentsService {
             renderedPdf ?? Buffer.from(await this.pdfRender.renderPdf(html));
           const stored = await this.storePdfBuffer(tenantId, id, pdfBuffer);
           pdfSizeBytes = stored.size;
+          pdfSha256 = stored.sha256;
         }
 
         const result = await tx.generatedDocument.update({
@@ -544,6 +585,7 @@ export class GeneratedDocumentsService {
           data: {
             pdfStorageKey: storageKey,
             pdfSizeBytes,
+            pdfSha256,
             pdfUrl,
             estado: 'MATERIALIZADO',
           },
@@ -564,7 +606,7 @@ export class GeneratedDocumentsService {
           result.employeeId,
           result.nombre,
           result.tipo,
-          { key: storageKey, size: pdfSizeBytes },
+          { key: storageKey, size: pdfSizeBytes, sha256: pdfSha256 },
           tx,
           result.contratoId,
         );
@@ -688,6 +730,7 @@ export class GeneratedDocumentsService {
     documentId: string,
     pdfBuffer: Buffer,
   ) {
+    const sha256 = calculateStorageObjectSha256(pdfBuffer);
     const storageKey = getCanonicalGeneratedDocumentStorageKey(
       tenantId,
       documentId,
@@ -698,7 +741,12 @@ export class GeneratedDocumentsService {
       contentType: 'application/pdf',
     });
 
-    return { ...stored, storageKey, pdfUrl: this.getPdfUrl(storageKey) };
+    return {
+      ...stored,
+      storageKey,
+      pdfUrl: this.getPdfUrl(storageKey),
+      sha256,
+    };
   }
 
   private getPdfUrl(storageKey: string): string {

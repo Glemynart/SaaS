@@ -144,6 +144,13 @@ export function GeneratedDocDetail() {
           </>
         }
       >
+        {doc.pdfAvailable && (
+          <p className="mb-4 text-xs text-muted-foreground">
+            {doc.integrityStatus === 'CHECKSUM_RECORDED'
+              ? 'Checksum registrado; se verifica al descargar el PDF'
+              : 'Sin checksum registrado; integridad del PDF no verificada'}
+          </p>
+        )}
         <SectionCard title="Origen del documento">
           <div className="mt-3 grid gap-4 sm:grid-cols-2">
             <div>
