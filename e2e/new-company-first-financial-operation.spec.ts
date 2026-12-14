@@ -156,8 +156,11 @@ test('onboards an empty company through its first internal invoice and receipt w
     await page.getByRole('button', { name: 'Nuevo período' }).click();
     // These FormField labels include a visual required marker. Query their
     // accessible control names instead of matching the label's rendered text.
-    await page.getByRole('spinbutton', { name: 'Año' }).fill(String(year));
-    await page.getByRole('combobox', { name: 'Mes' }).selectOption(String(month));
+    const periodDialog = page.getByRole('dialog', { name: 'Nuevo período' });
+    await periodDialog.getByRole('spinbutton', { name: 'Año', exact: true }).fill(String(year));
+    await periodDialog
+      .getByRole('combobox', { name: 'Mes', exact: true })
+      .selectOption(String(month));
     const periodResponsePromise = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === '/api/accounting/periodos-contables' &&
