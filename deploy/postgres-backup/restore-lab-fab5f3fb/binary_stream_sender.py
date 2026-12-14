@@ -29,6 +29,7 @@ CHUNK_SIZE = 1024 * 1024
 SYNTHETIC_BYTES = 2 * 1024 * 1024 + 137
 SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
 MAX_PLAINTEXT_BYTES = 512 * 1024 * 1024
+MAX_MEASUREMENT_BYTES = 32 * 1024 * 1024 * 1024
 
 STREAMS = {
     "volumes": {
@@ -551,6 +552,22 @@ def io_bytes(data: bytes) -> BinaryIO:
 def prepare_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha256: str,
                    gpg_executable: str, timeout: float = 300) -> bytearray:
     """Validate and decrypt locally with a fixed memory limit, before any SSH process."""
+    result, _ = _read_local_backup(ciphertext_path, ciphertext_sha256, plaintext_sha256,
+                                   gpg_executable, timeout, MAX_PLAINTEXT_BYTES, True)
+    return result
+
+
+def measure_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha256: str,
+                   gpg_executable: str, timeout: float = 300) -> int:
+    """Count and authenticate the local stream without retaining the plaintext."""
+    _, count = _read_local_backup(ciphertext_path, ciphertext_sha256, plaintext_sha256,
+                                  gpg_executable, timeout, MAX_MEASUREMENT_BYTES, False)
+    return count
+
+
+def _read_local_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha256: str,
+                       gpg_executable: str, timeout: float, limit: int,
+                       retain: bool) -> tuple[bytearray, int]:
     with ciphertext_path.open("rb") as ciphertext:
         if not hmac.compare_digest(sha256_file(ciphertext), ciphertext_sha256):
             raise SenderError("ciphertext SHA-256 mismatch; GPG and SSH were not started")
@@ -565,19 +582,23 @@ def prepare_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha2
         result = bytearray()
         digest = hashlib.sha256()
         errors: list[str] = []
+        count = 0
 
         def read_plaintext() -> None:
+            nonlocal count
             try:
                 assert child.stdout is not None
                 while True:
                     block = child.stdout.read(CHUNK_SIZE)
                     if not block:
                         break
-                    if len(result) + len(block) > MAX_PLAINTEXT_BYTES:
-                        errors.append("plaintext exceeds memory limit")
+                    if count + len(block) > limit:
+                        errors.append("plaintext exceeds configured limit")
                         child.kill()
                         break
-                    result.extend(block)
+                    count += len(block)
+                    if retain:
+                        result.extend(block)
                     digest.update(block)
             except Exception:
                 errors.append("plaintext read failed")
@@ -595,9 +616,9 @@ def prepare_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha2
         if reader.is_alive():
             raise SenderError("GPG output reader did not finish; SSH was not started")
         category = classify_diagnostic("gpg", diagnostics.finish())
-        if errors or code != 0 or not result or not hmac.compare_digest(digest.hexdigest(), plaintext_sha256):
+        if errors or code != 0 or not count or not hmac.compare_digest(digest.hexdigest(), plaintext_sha256):
             raise SenderError(f"local preparation failed (gpg_exit={code}, gpg_error={category}); SSH was not started")
-        return result
+        return result, count
 
 
 def send_to_remote_stream(
@@ -763,9 +784,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action.startswith("measure-"):
             kind = args.action.removeprefix("measure-")
             config = STREAMS[kind]
-            prepared = prepare_backup(config["ciphertext"], config["ciphertext_sha256"], config["plaintext_sha256"], args.gpg)
-            result = {"state": "LOCAL_PREPARATION_VERIFIED", "plaintext_bytes": len(prepared), "sha256_verified": True}
-            del prepared
+            count = measure_backup(config["ciphertext"], config["ciphertext_sha256"], config["plaintext_sha256"], args.gpg)
+            result = {"state": "LOCAL_MEASUREMENT_VERIFIED", "plaintext_bytes": count, "sha256_verified": True}
         else:
             kind = "volumes" if args.action == "send-volumes" else "config"
             result = send_restore(kind, args.ssh_key, args.gpg)

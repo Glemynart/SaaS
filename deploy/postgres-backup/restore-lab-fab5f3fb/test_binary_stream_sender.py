@@ -19,6 +19,34 @@ import binary_stream_sender as sender  # noqa: E402
 
 
 class BinaryStreamSenderTests(unittest.TestCase):
+    def test_measurement_streams_without_retaining_and_enforces_its_own_limit(self):
+        class FakeGPG:
+            def __init__(self):
+                self.stdout = io.BytesIO(b"abcd")
+                self.stderr = io.BytesIO()
+                self.code = 0
+
+            def wait(self, timeout=None):
+                return self.code
+
+            def kill(self):
+                self.code = 1
+
+        with tempfile.TemporaryDirectory() as directory:
+            ciphertext = Path(directory) / "synthetic.gpg"
+            ciphertext.write_bytes(b"cipher")
+            cipher_hash = hashlib.sha256(b"cipher").hexdigest()
+            plain_hash = hashlib.sha256(b"abcd").hexdigest()
+            with mock.patch.object(sender.subprocess, "Popen", return_value=FakeGPG()), mock.patch.object(
+                sender, "MAX_MEASUREMENT_BYTES", 4
+            ):
+                self.assertEqual(sender.measure_backup(ciphertext, cipher_hash, plain_hash, "gpg"), 4)
+            with mock.patch.object(sender.subprocess, "Popen", return_value=FakeGPG()), mock.patch.object(
+                sender, "MAX_MEASUREMENT_BYTES", 3
+            ):
+                with self.assertRaises(sender.SenderError):
+                    sender.measure_backup(ciphertext, cipher_hash, plain_hash, "gpg")
+
     def test_remote_restore_is_disabled_before_any_process(self):
         with mock.patch.object(sender.subprocess, "Popen") as popen:
             with self.assertRaisesRegex(sender.SenderError, "remote restore disabled"):
