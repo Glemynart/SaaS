@@ -1,8 +1,49 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Dialog, type Page } from '@playwright/test';
+import { createE2ePrismaClient, installE2eTenantContext } from './helpers/e2e-prisma-client';
 import { seedPayrollAccrualFixture } from './helpers/payroll-accounting-fixture';
 import { seedBillingLedgerFixture } from './helpers/billing-ledger-fixture';
+
+function createDeferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string) {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function waitForBlockedInvoiceReceipts(prisma: any, expected: number) {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const [activity] = (await prisma.$queryRaw`
+      SELECT COUNT(*)::int AS waiting
+        FROM pg_catalog.pg_stat_activity
+       WHERE pid <> pg_backend_pid()
+         AND datname = current_database()
+         AND wait_event_type = 'Lock'
+         AND query ILIKE '%FROM "invoices"%'
+         AND query ILIKE '%FOR UPDATE%'
+    `) as Array<{ waiting: number }>;
+    if ((activity?.waiting ?? 0) >= expected) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Expected ${expected} receipt transactions to wait on the held invoice row.`);
+}
 
 function dateInDays(days: number) {
   const date = new Date();
@@ -50,6 +91,7 @@ async function registerAndSignIn(page: Page, suffix: string) {
 }
 
 test('muestra facturación, nómina y el detalle del Ledger en el mismo tenant', async ({ page }) => {
+  test.setTimeout(60_000);
   const suffix = randomInt(10_000_000, 100_000_000).toString();
   const customerName = `Cliente Demo Financiero ${suffix}`;
   const customerNit = `9${suffix}`;
@@ -237,37 +279,179 @@ test('muestra facturación, nómina y el detalle del Ledger en el mismo tenant',
   await expect(receiptsPanel.locator('strong').nth(1)).toContainText('142.800');
   await expect(receiptsPanel.getByText('Reversado')).toBeVisible();
 
-  const concurrentReceipts = await page.evaluate(
-    async ({ customerId, invoiceId, fechaRecibo, keys }) => {
-      const submit = (idempotencyKey: string) =>
-        fetch('/api/billing/receipts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            customerId,
-            fechaRecibo,
-            medio: 'TRANSFERENCIA',
-            monto: 100_000,
-            idempotencyKey,
-            aplicaciones: [{ invoiceId, amount: 100_000 }],
-          }),
-        });
-      const responses = await Promise.all(keys.map(submit));
-      return Promise.all(
-        responses.map(async (response) => ({
-          status: response.status,
-          body: await response.json(),
-        })),
-      );
+  const receiptLockClient = createE2ePrismaClient();
+  const invoiceLocked = createDeferred();
+  const releaseInvoiceLock = createDeferred();
+  const concurrentKeys = [randomUUID(), randomUUID()];
+  const lockHolder = receiptLockClient.$transaction(
+    async (tx: any) => {
+      await installE2eTenantContext(tx, tenant.id, user.id);
+      const locked = (await tx.$queryRaw`
+        SELECT "id" FROM "invoices"
+         WHERE "id" = ${invoice.id} AND "tenantId" = ${tenant.id}
+         FOR UPDATE
+      `) as Array<{ id: string }>;
+      if (locked.length !== 1) {
+        throw new Error('The synthetic invoice row could not be locked.');
+      }
+      invoiceLocked.resolve();
+      await releaseInvoiceLock.promise;
     },
-    {
-      customerId: invoice.customerId,
-      invoiceId: invoice.id,
-      fechaRecibo: dateInDays(0),
-      keys: [randomUUID(), randomUUID()],
-    },
+    { maxWait: 5_000, timeout: 20_000 },
   );
+  let concurrentReceipts: Array<{ status: number; body: unknown }>;
+  let receiptRequests: Promise<Array<{ status: number; body: unknown }>> | undefined;
+  let persistedConcurrentState:
+    | {
+        receipts: Array<{ id: string; amount: string }>;
+        vouchers: Array<{
+          id: string;
+          originId: string | null;
+          status: string;
+          totalDebit: string;
+          totalCredit: string;
+          movements: Array<{ debit: string; credit: string }>;
+        }>;
+      }
+    | undefined;
+  try {
+    await withTimeout(
+      invoiceLocked.promise,
+      8_000,
+      'Could not acquire the synthetic invoice lock for the receipt race.',
+    );
+    receiptRequests = page.evaluate(
+      async ({ customerId, invoiceId, fechaRecibo, keys }) => {
+        const submit = (idempotencyKey: string) =>
+          fetch('/api/billing/receipts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              customerId,
+              fechaRecibo,
+              medio: 'TRANSFERENCIA',
+              monto: 100_000,
+              idempotencyKey,
+              aplicaciones: [{ invoiceId, amount: 100_000 }],
+            }),
+          });
+        const responses = await Promise.all(keys.map(submit));
+        return Promise.all(
+          responses.map(async (response) => ({
+            status: response.status,
+            body: await response.json(),
+          })),
+        );
+      },
+      {
+        customerId: invoice.customerId,
+        invoiceId: invoice.id,
+        fechaRecibo: dateInDays(0),
+        keys: concurrentKeys,
+      },
+    );
+    await waitForBlockedInvoiceReceipts(receiptLockClient, 2);
+    releaseInvoiceLock.resolve();
+    concurrentReceipts = await receiptRequests;
+    await lockHolder;
+
+    persistedConcurrentState = await receiptLockClient.$transaction(
+      async (tx: any) => {
+        await installE2eTenantContext(tx, tenant.id, user.id);
+        const receipts = await tx.customerReceipt.findMany({
+          where: {
+            tenantId: tenant.id,
+            idempotencyKey: { in: concurrentKeys },
+          },
+          select: { id: true, monto: true },
+        });
+        const vouchers = await tx.comprobanteContable.findMany({
+          where: {
+            tenantId: tenant.id,
+            origenTipo: 'BILLING_RECEIPT',
+            origenEvento: 'POSTED',
+            origenId: { in: receipts.map((receipt: { id: string }) => receipt.id) },
+          },
+          select: {
+            id: true,
+            origenId: true,
+            estado: true,
+            totalDebito: true,
+            totalCredito: true,
+            movimientos: { select: { debito: true, credito: true } },
+          },
+        });
+        return {
+          receipts: receipts.map(
+            (receipt: { id: string; monto: { toFixed: (digits: number) => string } }) => ({
+              id: receipt.id,
+              amount: receipt.monto.toFixed(2),
+            }),
+          ),
+          vouchers: vouchers.map(
+            (voucher: {
+              id: string;
+              origenId: string | null;
+              estado: string;
+              totalDebito: { toFixed: (digits: number) => string };
+              totalCredito: { toFixed: (digits: number) => string };
+              movimientos: Array<{
+                debito: { toFixed: (digits: number) => string };
+                credito: { toFixed: (digits: number) => string };
+              }>;
+            }) => ({
+              id: voucher.id,
+              originId: voucher.origenId,
+              status: voucher.estado,
+              totalDebit: voucher.totalDebito.toFixed(2),
+              totalCredit: voucher.totalCredito.toFixed(2),
+              movements: voucher.movimientos.map((movement) => ({
+                debit: movement.debito.toFixed(2),
+                credit: movement.credito.toFixed(2),
+              })),
+            }),
+          ),
+        };
+      },
+      { maxWait: 5_000, timeout: 10_000 },
+    );
+  } finally {
+    releaseInvoiceLock.resolve();
+    let requestCleanupFailed = false;
+    if (receiptRequests) {
+      try {
+        await withTimeout(
+          Promise.allSettled([receiptRequests]).then(() => undefined),
+          8_000,
+          'Concurrent receipt requests did not settle during test cleanup.',
+        );
+      } catch {
+        requestCleanupFailed = true;
+      }
+    }
+    await lockHolder.catch(() => undefined);
+    await receiptLockClient.$disconnect();
+    if (requestCleanupFailed) {
+      throw new Error('Concurrent receipt requests remained active after cleanup.');
+    }
+  }
   expect(concurrentReceipts.map(({ status }) => status).sort()).toEqual([200, 409]);
+  expect(persistedConcurrentState?.receipts).toHaveLength(1);
+  expect(persistedConcurrentState?.receipts[0]?.amount).toBe('100000.00');
+  expect(persistedConcurrentState?.vouchers).toHaveLength(1);
+  const receiptVoucher = persistedConcurrentState?.vouchers[0];
+  expect(receiptVoucher).toMatchObject({
+    originId: persistedConcurrentState?.receipts[0]?.id,
+    status: 'CONTABILIZADO',
+    totalDebit: '100000.00',
+    totalCredit: '100000.00',
+  });
+  expect(receiptVoucher?.movements.reduce((sum, movement) => sum + Number(movement.debit), 0)).toBe(
+    100_000,
+  );
+  expect(
+    receiptVoucher?.movements.reduce((sum, movement) => sum + Number(movement.credit), 0),
+  ).toBe(100_000);
   await page.reload();
   await expect(receiptsPanel.locator('strong').nth(0)).toContainText('100.000');
   await expect(receiptsPanel.locator('strong').nth(1)).toContainText('42.800');
