@@ -61,6 +61,7 @@ describe('Expediente document private delivery', () => {
     empleadoId: 'employee-a',
     nombre: 'Acta.pdf',
     mimeType: 'application/pdf',
+    tamanoBytes: Buffer.byteLength('%PDF-1.7 test'),
     storageKey,
     familiaId: 'family-a',
     version: 1,
@@ -150,6 +151,27 @@ describe('Expediente document private delivery', () => {
       }),
       transaction,
     );
+  });
+
+  it('does not return or audit a document whose size differs from metadata', async () => {
+    const originalSize = document.tamanoBytes;
+    document.tamanoBytes = 1;
+
+    try {
+      const response = await request(app.getHttpServer())
+        .get('/expediente-docs/doc-a/download')
+        .set('Authorization', 'Bearer tenant-a-token')
+        .expect(500);
+
+      expect(response.body).toEqual({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      expect(JSON.stringify(response.body)).not.toMatch(/tenant-a|expediente/u);
+      expect(auditLog).not.toHaveBeenCalled();
+    } finally {
+      document.tamanoBytes = originalSize;
+    }
   });
 
   it('hides another tenant’s document before reading storage or auditing access', async () => {

@@ -56,6 +56,28 @@ export class StorageObjectNotFoundError extends Error {
   }
 }
 
+/** Se lanza si los bytes leídos no coinciden con el tamaño persistido. */
+export class StorageObjectIntegrityError extends Error {
+  constructor() {
+    super('El tamaño del objeto almacenado no coincide con su metadata.');
+    this.name = 'StorageObjectIntegrityError';
+  }
+}
+
+/** Comprueba la longitud sin leer ni transformar el contenido del objeto. */
+export function assertStorageObjectSize(
+  body: Buffer,
+  expectedSize: number | null | undefined,
+): void {
+  if (
+    expectedSize !== null &&
+    expectedSize !== undefined &&
+    body.length !== expectedSize
+  ) {
+    throw new StorageObjectIntegrityError();
+  }
+}
+
 /** Se lanza cuando una `key` es inválida o intenta escapar del directorio raíz. */
 export class InvalidStorageKeyError extends Error {
   constructor(key: string, reason: string) {

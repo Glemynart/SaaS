@@ -73,7 +73,7 @@ describe('Generated document private delivery', () => {
         tipo: 'CONTRACT',
         estado: 'MATERIALIZADO',
         pdfStorageKey: 'pdfs/tenant-001-contract-001.pdf',
-        pdfSizeBytes: 21,
+        pdfSizeBytes: Buffer.byteLength('PDF:pdfs/tenant-001-contract-001.pdf'),
         pdfUrl: '/uploads/pdfs/tenant-001-contract-001.pdf',
         createdAt: new Date('2026-07-29T00:00:00.000Z'),
         contenidoFinal: '<p>No debe exponerse</p>',
@@ -191,7 +191,7 @@ describe('Generated document private delivery', () => {
       nombre: 'Contrato laboral',
       tipo: 'CONTRACT',
       estado: 'MATERIALIZADO',
-      pdfSizeBytes: 21,
+      pdfSizeBytes: Buffer.byteLength('PDF:pdfs/tenant-001-contract-001.pdf'),
       pdfAvailable: true,
       employeeId: 'employee-001',
       templateId: 'template-001',
@@ -225,6 +225,30 @@ describe('Generated document private delivery', () => {
       entityId: 'contract-001',
       metadata: { delivery: 'DOWNLOAD', documentType: 'CONTRACT' },
     });
+  });
+
+  it('no entrega ni audita un PDF con tamaño distinto al persistido', async () => {
+    const document = documents.get('contract-001');
+    if (!document) throw new Error('No se encontró el documento de prueba.');
+
+    const originalSize = document.pdfSizeBytes;
+    document.pdfSizeBytes = 1;
+
+    try {
+      const response = await request(app.getHttpServer())
+        .get('/generated-documents/contract-001/download')
+        .set('Authorization', 'Bearer test-token')
+        .expect(500);
+
+      expect(response.body).toEqual({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      expect(JSON.stringify(response.body)).not.toMatch(/tenant-001|pdfs/u);
+      expect(auditLog).not.toHaveBeenCalled();
+    } finally {
+      document.pdfSizeBytes = originalSize;
+    }
   });
 
   it('descarga nombres Unicode con un Content-Disposition HTTP válido', async () => {

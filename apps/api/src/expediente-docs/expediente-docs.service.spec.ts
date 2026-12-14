@@ -5,6 +5,7 @@ import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { StorageService } from '../storage/storage.service';
+import { StorageObjectIntegrityError } from '../storage/storage.types';
 import { ExpedienteDocsService } from './expediente-docs.service';
 
 describe('ExpedienteDocsService generated document indexing', () => {
@@ -158,6 +159,7 @@ describe('ExpedienteDocsService generated document indexing', () => {
       mimeType: 'application/pdf',
       storageKey:
         'tenant-001/expediente/employee-001/OTRO/family_v1_document-001.pdf',
+      tamanoBytes: Buffer.byteLength('PDF'),
       familiaId: 'family-001',
       version: 1,
       categoria: 'OTRO',
@@ -226,6 +228,31 @@ describe('ExpedienteDocsService generated document indexing', () => {
     ).rejects.toThrow('Archivo de expediente no encontrado');
 
     expect(mockStorageGetObject).not.toHaveBeenCalled();
+    expect(mockAuditLog).not.toHaveBeenCalled();
+  });
+
+  it('rechaza documentos almacenados cuyo tamaño difiere de la metadata', async () => {
+    mockExpedienteDocFindFirst.mockResolvedValue({
+      id: 'expediente-001',
+      empleadoId: 'employee-001',
+      nombre: 'documento.pdf',
+      mimeType: 'application/pdf',
+      storageKey:
+        'tenant-001/expediente/employee-001/OTRO/family_v1_document-001.pdf',
+      tamanoBytes: 10,
+      familiaId: 'family-001',
+      version: 1,
+      categoria: 'OTRO',
+      generatedDocumentId: null,
+      servicePremiumLineId: null,
+      contratoId: null,
+    });
+    mockStorageGetObject.mockResolvedValue(Buffer.from('truncated'));
+
+    await expect(
+      service.download(tenantId, userId, 'expediente-001'),
+    ).rejects.toBeInstanceOf(StorageObjectIntegrityError);
+
     expect(mockAuditLog).not.toHaveBeenCalled();
   });
 

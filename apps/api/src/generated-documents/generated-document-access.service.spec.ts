@@ -3,7 +3,10 @@ import { UserRole } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { StorageService } from '../storage/storage.service';
-import { StorageObjectNotFoundError } from '../storage/storage.types';
+import {
+  StorageObjectIntegrityError,
+  StorageObjectNotFoundError,
+} from '../storage/storage.types';
 import { GeneratedDocumentAccessService } from './generated-document-access.service';
 
 describe('GeneratedDocumentAccessService', () => {
@@ -104,6 +107,7 @@ describe('GeneratedDocumentAccessService', () => {
       tipo: 'CONTRACT',
       pdfStorageKey: 'pdfs/tenant-b-document-b.pdf',
       pdfUrl: '/uploads/pdfs/tenant-b-document-b.pdf',
+      pdfSizeBytes: Buffer.byteLength('PDF del tenant propio'),
     });
     getObject.mockImplementation((key: string) => {
       if (key === canonicalKey) return Buffer.from('PDF del tenant propio');
@@ -138,6 +142,27 @@ describe('GeneratedDocumentAccessService', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
 
     expect(getObject).toHaveBeenCalledTimes(1);
+    expect(getObject).toHaveBeenCalledWith(canonicalKey);
+    expect(auditLog).not.toHaveBeenCalled();
+  });
+
+  it('rechaza un PDF almacenado cuyo tamaño no coincide con la metadata', async () => {
+    const documentId = 'document-a';
+    const canonicalKey = `pdfs/${viewer.tenantId}-${documentId}.pdf`;
+    findFirst.mockResolvedValue({
+      id: documentId,
+      nombre: 'Contrato',
+      tipo: 'CONTRACT',
+      pdfStorageKey: canonicalKey,
+      pdfUrl: `/uploads/${canonicalKey}`,
+      pdfSizeBytes: 10,
+    });
+    getObject.mockResolvedValue(Buffer.from('truncated'));
+
+    await expect(
+      service.getDownload({ ...viewer, rol: UserRole.OPERADOR }, documentId),
+    ).rejects.toBeInstanceOf(StorageObjectIntegrityError);
+
     expect(getObject).toHaveBeenCalledWith(canonicalKey);
     expect(auditLog).not.toHaveBeenCalled();
   });

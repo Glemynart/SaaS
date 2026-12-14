@@ -8,7 +8,10 @@ import { AuditService } from '../audit/audit.service';
 import type { CurrentUserPayload } from '../auth/decorators/current-user.decorator';
 import { TenantPrismaService } from '../tenant-prisma/tenant-prisma.service';
 import { StorageService } from '../storage/storage.service';
-import { StorageObjectNotFoundError } from '../storage/storage.types';
+import {
+  assertStorageObjectSize,
+  StorageObjectNotFoundError,
+} from '../storage/storage.types';
 import { getCanonicalGeneratedDocumentStorageKey } from './generated-document-storage-key';
 
 export interface GeneratedDocumentMetadata {
@@ -126,6 +129,7 @@ export class GeneratedDocumentAccessService {
           tipo: true,
           pdfStorageKey: true,
           pdfUrl: true,
+          pdfSizeBytes: true,
         },
       }),
     );
@@ -138,6 +142,7 @@ export class GeneratedDocumentAccessService {
     }
 
     const body = await this.readPdf(user.tenantId, document);
+    assertStorageObjectSize(body, document.pdfSizeBytes);
 
     await this.auditService.log({
       tenantId: user.tenantId,
