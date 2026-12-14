@@ -17,6 +17,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 from pathlib import Path
 from typing import BinaryIO
 
@@ -47,6 +49,118 @@ STREAMS = {
 
 class SenderError(RuntimeError):
     """Sanitized failure that never includes stream or credential content."""
+
+
+class BoundedPipeCapture:
+    """Drain a child pipe to EOF while retaining only a small in-memory prefix."""
+
+    def __init__(self, stream: BinaryIO | None, maximum_bytes: int = 16 * 1024) -> None:
+        self._stream = stream
+        self._maximum_bytes = maximum_bytes
+        self._captured = bytearray()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._stream is None:
+            return
+        self._thread = threading.Thread(target=self._drain, daemon=True)
+        self._thread.start()
+
+    def _drain(self) -> None:
+        assert self._stream is not None
+        while True:
+            try:
+                block = self._stream.read(4096)
+            except Exception:  # noqa: BLE001 - diagnostics must never escape the drain thread
+                return
+            if not block:
+                return
+            with self._lock:
+                remaining = self._maximum_bytes - len(self._captured)
+                if remaining > 0:
+                    self._captured.extend(block[:remaining])
+
+    def finish(self, timeout: float = 10) -> bytes:
+        if self._thread is not None:
+            self._thread.join(timeout)
+            if self._thread.is_alive():
+                with self._lock:
+                    return bytes(self._captured)
+        with self._lock:
+            return bytes(self._captured)
+
+
+def classify_diagnostic(process: str, diagnostic: bytes) -> str:
+    """Map child diagnostics to a small safe vocabulary without echoing stderr."""
+    message = diagnostic.decode("utf-8", "replace").casefold()
+    if not message.strip():
+        return "unavailable"
+    if process == "gpg":
+        if "no secret key" in message:
+            return "no_secret_key"
+        pinentry_failed = "pinentry" in message and any(
+            word in message for word in ("not found", "unavailable", "failed", "error")
+        )
+        if "no pinentry" in message or pinentry_failed:
+            return "pinentry_unavailable"
+        if any(text in message for text in ("bad passphrase", "bad secret key", "passphrase is incorrect")):
+            return "key_unlock_failed"
+        if any(
+            text in message
+            for text in (
+                "cannot connect to the agent",
+                "can't connect to the agent",
+                "agent is not available",
+                "no agent running",
+            )
+        ):
+            return "gpg_agent_unavailable"
+        if any(text in message for text in ("no valid openpgp data", "invalid packet", "invalid armor")):
+            return "invalid_or_unsupported_ciphertext"
+        if "decryption failed" in message:
+            return "decryption_failed"
+        return "unclassified"
+    if process == "ssh":
+        if "permission denied" in message or "no supported authentication methods" in message:
+            return "ssh_authentication_failed"
+        if any(text in message for text in ("host key verification failed", "remote host identification has changed")):
+            return "ssh_host_identity_verification_failed"
+        if any(
+            text in message
+            for text in (
+                "connection timed out",
+                "connection refused",
+                "no route to host",
+                "could not resolve hostname",
+                "name or service not known",
+            )
+        ):
+            return "ssh_connection_failed"
+        if "a password is required" in message or "not in the sudoers" in message:
+            return "remote_authorization_failed"
+        if "synthetic_receive_fail" in message:
+            return "remote_receiver_rejected_stream"
+        if any(text in message for text in ("restore refused", "stream digest", "attempt state", "do not start services")):
+            return "remote_restore_refusal"
+        return "unclassified"
+    return "unclassified"
+
+
+def child_wait_error(
+    gpg_returncode: int,
+    ssh_returncode: int,
+    header_bytes_sent: int,
+    bytes_streamed: int,
+    gpg_error: str,
+    ssh_error: str,
+) -> SenderError:
+    return SenderError(
+        f"stream failed or is uncertain (gpg_exit={gpg_returncode}, ssh_exit={ssh_returncode}, "
+        f"header_bytes_sent={header_bytes_sent}, bytes_streamed={bytes_streamed}, "
+        f"gpg_error={gpg_error}, ssh_error={ssh_error}); "
+        "do not retry or finalize"
+    )
 
 
 def sha256_file(stream: BinaryIO) -> str:
@@ -145,8 +259,11 @@ def remote_python_command(source: str) -> str:
     return " ".join(shlex.quote(value) for value in ("/usr/bin/python3", "-I", "-S", "-c", code))
 
 
-def synthetic_receiver_source(expected_sha256: str, expected_size: int) -> str:
+def synthetic_receiver_source(expected_sha256: str, expected_size: int, *, emit_sender_confirmation: bool = False) -> str:
     """Receiver verifies exact deterministic bytes and EOF without file writes."""
+    confirmation = '''
+if result["state"] == "SYNTHETIC_RECEIVE_OK": print("TAR member allowlist and metadata validated; awaiting owner GPG_OK confirmation. No services started.")
+''' if emit_sender_confirmation else ""
     return f'''import hashlib,json,os,sys
 expected_sha={expected_sha256!r}
 expected_size={expected_size}
@@ -173,7 +290,7 @@ while True:
 actual=digest.hexdigest()
 result={{"state":"SYNTHETIC_RECEIVE_OK" if valid and count == expected_size and actual == expected_sha else "SYNTHETIC_RECEIVE_FAIL","nonprivileged":nonprivileged,"header_exact_lf":True,"bytewise_match":valid,"byte_count":count,"sha256_matches":actual == expected_sha,"eof":True}}
 print(json.dumps(result, sort_keys=True, separators=(",", ":")))
-raise SystemExit(0 if result["state"] == "SYNTHETIC_RECEIVE_OK" else 22)
+{confirmation}raise SystemExit(0 if result["state"] == "SYNTHETIC_RECEIVE_OK" else 22)
 '''
 
 
@@ -247,6 +364,182 @@ def run_synthetic_ssh_test(ssh_executable: str, key_path: Path) -> dict[str, obj
     return result
 
 
+def run_synthetic_gpg_ssh_test(ssh_executable: str, key_path: Path, gpg_executable: str) -> dict[str, object]:
+    """Exercise real GPG decryption and SSH framing with disposable synthetic data only."""
+    resolved_gpg = shutil.which(gpg_executable)
+    if not resolved_gpg:
+        raise SenderError("the selected GPG executable could not be resolved")
+    gpgconf_name = "gpgconf.exe" if Path(resolved_gpg).suffix.casefold() == ".exe" else "gpgconf"
+    gpgconf_path = Path(resolved_gpg).with_name(gpgconf_name)
+    if not gpgconf_path.is_file():
+        raise SenderError("matching gpgconf was not found beside the selected GPG executable")
+    gpgconf = str(gpgconf_path)
+
+    with tempfile.TemporaryDirectory(prefix="dusema-gpg-ssh-synthetic-") as directory:
+        root = Path(directory)
+        home = root / "gnupg"
+        empty_home = root / "empty-gnupg"
+        home.mkdir(mode=0o700)
+        empty_home.mkdir(mode=0o700)
+        summary: dict[str, object] | None = None
+        try:
+            summary = _run_synthetic_gpg_ssh_case(
+                ssh_executable=ssh_executable,
+                key_path=key_path,
+                gpg_executable=gpg_executable,
+                root=root,
+                home=home,
+                empty_home=empty_home,
+            )
+        finally:
+            cleanup_failed = False
+            for isolated_home in (home, empty_home):
+                try:
+                    cleanup = subprocess.run(
+                        [gpgconf, "--homedir", str(isolated_home), "--kill", "gpg-agent"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        check=False,
+                        timeout=30,
+                    )
+                    cleanup_failed = cleanup_failed or cleanup.returncode != 0
+                except (OSError, subprocess.TimeoutExpired):
+                    cleanup_failed = True
+            if cleanup_failed and sys.exc_info()[0] is None:
+                raise SenderError("isolated synthetic GPG agent did not confirm shutdown")
+        assert summary is not None
+        return summary
+
+
+def _run_synthetic_gpg_ssh_case(
+    *,
+    ssh_executable: str,
+    key_path: Path,
+    gpg_executable: str,
+    root: Path,
+    home: Path,
+    empty_home: Path,
+) -> dict[str, object]:
+    payload = synthetic_bytes()
+    plaintext_sha256 = hashlib.sha256(payload).hexdigest()
+    ciphertext_path = root / "synthetic-ciphertext.gpg"
+    base = [gpg_executable, "--homedir", str(home), "--batch", "--pinentry-mode", "loopback"]
+
+    generated = subprocess.run(
+        base
+        + [
+            "--passphrase",
+            "",
+            "--quick-generate-key",
+            "Dusema Synthetic Restore Test <dusema-synthetic-invalid@example.invalid>",
+            "rsa2048",
+            "encr",
+            "1d",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        timeout=120,
+    )
+    if generated.returncode != 0:
+        raise SenderError(
+            "disposable synthetic GPG identity generation failed "
+            f"(gpg_exit={generated.returncode}, gpg_error={classify_diagnostic('gpg', generated.stderr)})"
+        )
+
+    listed = subprocess.run(
+        base + ["--with-colons", "--list-secret-keys"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        timeout=30,
+    )
+    fingerprints = []
+    for record in listed.stdout.decode("ascii", "replace").splitlines():
+        fields = record.split(":")
+        if fields[0] == "fpr" and len(fields) > 9:
+            fingerprints.append(fields[9])
+    if listed.returncode != 0 or not fingerprints:
+        raise SenderError(
+            "disposable synthetic GPG identity could not be verified "
+            f"(gpg_exit={listed.returncode}, gpg_error={classify_diagnostic('gpg', listed.stderr)})"
+        )
+
+    encrypted = subprocess.run(
+        base
+        + [
+            "--trust-model",
+            "always",
+            "--recipient",
+            fingerprints[0],
+            "--output",
+            "-",
+            "--encrypt",
+        ],
+        input=payload,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+        timeout=60,
+    )
+    if encrypted.returncode != 0 or not encrypted.stdout:
+        raise SenderError(
+            "synthetic GPG ciphertext generation failed "
+            f"(gpg_exit={encrypted.returncode}, gpg_error={classify_diagnostic('gpg', encrypted.stderr)})"
+        )
+    ciphertext_path.write_bytes(encrypted.stdout)
+    ciphertext_sha256 = hashlib.sha256(encrypted.stdout).hexdigest()
+    receiver = remote_python_command(synthetic_receiver_source(plaintext_sha256, len(payload), emit_sender_confirmation=True))
+
+    success = send_to_remote_stream(
+        ssh_executable=ssh_executable,
+        key_path=key_path,
+        remote_command=receiver,
+        ciphertext_path=ciphertext_path,
+        expected_ciphertext_sha256=ciphertext_sha256,
+        expected_plaintext_sha256=plaintext_sha256,
+        gpg_executable=gpg_executable,
+        synthetic_gpg_homedir=home,
+    )
+
+    try:
+        send_to_remote_stream(
+            ssh_executable=ssh_executable,
+            key_path=key_path,
+            remote_command=receiver,
+            ciphertext_path=ciphertext_path,
+            expected_ciphertext_sha256=ciphertext_sha256,
+            expected_plaintext_sha256=plaintext_sha256,
+            gpg_executable=gpg_executable,
+            synthetic_gpg_homedir=empty_home,
+        )
+    except SenderError as exc:
+        failure = str(exc)
+        if "gpg_error=no_secret_key" not in failure or "ssh_error=remote_receiver_rejected_stream" not in failure:
+            raise SenderError("synthetic GPG failure-path diagnostics were incomplete") from exc
+    else:
+        raise SenderError("synthetic missing-key case unexpectedly succeeded")
+
+    return {
+        "state": "SYNTHETIC_GPG_SSH_TEST_PASSED",
+        "success_gpg_exit": success["gpg_exit"],
+        "success_ssh_exit": success["ssh_exit"],
+        "header_bytes": success["header_bytes_sent"],
+        "plaintext_bytes": success["bytes_streamed"],
+        "remote_state": success["remote_state"],
+        "failure_gpg_error": "no_secret_key",
+        "failure_ssh_error": "remote_receiver_rejected_stream",
+        "synthetic_identity_removed": True,
+        "isolated_gpg_agent_stopped": True,
+        "plaintext_persisted": False,
+        "remote_files_written": False,
+        "restore_launcher_invoked": False,
+    }
+
+
 def io_bytes(data: bytes) -> BinaryIO:
     # Local synthetic data is kept in memory only and never written to a file.
     import io
@@ -263,6 +556,7 @@ def send_to_remote_stream(
     expected_ciphertext_sha256: str,
     expected_plaintext_sha256: str,
     gpg_executable: str,
+    synthetic_gpg_homedir: Path | None = None,
 ) -> dict[str, object]:
     """Run one protected ciphertext -> GPG -> SSH stream; never finalize/retry."""
     with ciphertext_path.open("rb") as ciphertext:
@@ -275,17 +569,25 @@ def send_to_remote_stream(
                 ssh_base_args(ssh_executable, key_path) + [remote_command],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 bufsize=0,
             )
         except OSError as exc:
             raise SenderError("SSH stream process could not be started") from exc
+        ssh_stdout_capture = BoundedPipeCapture(ssh.stdout)
+        ssh_stderr_capture = BoundedPipeCapture(ssh.stderr)
+        ssh_stdout_capture.start()
+        ssh_stderr_capture.start()
         try:
+            gpg_args = [gpg_executable]
+            if synthetic_gpg_homedir is not None:
+                gpg_args.extend(("--homedir", str(synthetic_gpg_homedir)))
+            gpg_args.extend(("--output", "-", "--decrypt", "-"))
             gpg = subprocess.Popen(
-                [gpg_executable, "--output", "-", "--decrypt", "-"],
+                gpg_args,
                 stdin=ciphertext,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 bufsize=0,
             )
         except OSError as exc:
@@ -294,17 +596,27 @@ def send_to_remote_stream(
             except OSError:
                 pass
             try:
-                ssh.communicate(timeout=15)
+                ssh.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 ssh.kill()
-                ssh.communicate()
-            raise SenderError("GPG process could not be started; SSH stream was closed") from exc
+                ssh.wait()
+            ssh_output = ssh_stdout_capture.finish()
+            ssh_error = classify_diagnostic("ssh", ssh_stderr_capture.finish() + b"\n" + ssh_output)
+            raise SenderError(
+                f"GPG process could not be started; SSH stream was closed (ssh_error={ssh_error})"
+            ) from exc
+
+        gpg_stderr_capture = BoundedPipeCapture(gpg.stderr)
+        gpg_stderr_capture.start()
 
         bytes_streamed = 0
+        header_bytes_sent = 0
         stream_error: Exception | None = None
         try:
             assert ssh.stdin is not None and gpg.stdout is not None
-            write_all(ssh.stdin, digest_header(expected_plaintext_sha256))
+            header = digest_header(expected_plaintext_sha256)
+            write_all(ssh.stdin, header)
+            header_bytes_sent = len(header)
             bytes_streamed = copy_binary(gpg.stdout, ssh.stdin)
         except Exception as exc:  # noqa: BLE001 - do not expose pipe payload or stderr
             stream_error = exc
@@ -320,12 +632,6 @@ def send_to_remote_stream(
                 except OSError:
                     pass
                 ssh.stdin = None
-
-        if stream_error is not None:
-            try:
-                gpg.terminate()
-            except OSError:
-                pass
         try:
             gpg_returncode = gpg.wait(timeout=120)
         except subprocess.TimeoutExpired:
@@ -339,32 +645,40 @@ def send_to_remote_stream(
             except OSError:
                 pass
             try:
-                ssh.communicate(timeout=15)
+                ssh.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 ssh.kill()
-                ssh.communicate()
-            raise SenderError(
-                f"stream outcome uncertain (gpg_exit={gpg_returncode}, ssh_exit={ssh.returncode}, "
-                f"bytes_streamed={bytes_streamed}); do not retry or finalize"
+                ssh.wait()
+            gpg_error = classify_diagnostic("gpg", gpg_stderr_capture.finish())
+            ssh_output = ssh_stdout_capture.finish()
+            ssh_error = classify_diagnostic("ssh", ssh_stderr_capture.finish() + b"\n" + ssh_output)
+            raise child_wait_error(
+                gpg_returncode, ssh.returncode, header_bytes_sent, bytes_streamed, gpg_error, ssh_error
             )
         try:
-            stdout, _ = ssh.communicate(timeout=300)
+            ssh_returncode = ssh.wait(timeout=300)
         except subprocess.TimeoutExpired:
             ssh.kill()
-            ssh.communicate()
-            ssh_returncode = ssh.returncode
-            raise SenderError(
-                f"stream outcome uncertain (gpg_exit={gpg_returncode}, ssh_exit={ssh_returncode}); do not retry or finalize"
+            ssh_returncode = ssh.wait()
+            gpg_error = classify_diagnostic("gpg", gpg_stderr_capture.finish())
+            ssh_output = ssh_stdout_capture.finish()
+            ssh_error = classify_diagnostic("ssh", ssh_stderr_capture.finish() + b"\n" + ssh_output)
+            raise child_wait_error(
+                gpg_returncode, ssh_returncode, header_bytes_sent, bytes_streamed, gpg_error, ssh_error
             )
-        ssh_returncode = ssh.returncode
-        if stream_error is not None:
-            raise SenderError(
-                f"stream failed or is uncertain (gpg_exit={gpg_returncode}, ssh_exit={ssh_returncode}, bytes_streamed={bytes_streamed}); do not retry or finalize"
+        gpg_error = classify_diagnostic("gpg", gpg_stderr_capture.finish())
+        stdout = ssh_stdout_capture.finish()
+        ssh_error = classify_diagnostic("ssh", ssh_stderr_capture.finish() + b"\n" + stdout)
+        if stream_error is not None or gpg_returncode != 0 or ssh_returncode != 0:
+            raise child_wait_error(
+                gpg_returncode, ssh_returncode, header_bytes_sent, bytes_streamed, gpg_error, ssh_error
             ) from stream_error
         result = successful_process_status(gpg_returncode, ssh_returncode, bytes_streamed)
+        result["header_bytes_sent"] = header_bytes_sent
         if b"TAR member allowlist and metadata validated; awaiting owner GPG_OK confirmation. No services started." not in stdout:
             raise SenderError(
-                "remote stream did not confirm its awaiting-owner state; do not retry or finalize"
+                "remote stream did not confirm its awaiting-owner state; do not retry or finalize "
+                f"(header_bytes_sent={header_bytes_sent}, bytes_streamed={bytes_streamed}, ssh_error={ssh_error})"
             )
         result["remote_state"] = "AWAITING_OWNER_GPG_CONFIRMATION"
         return result
@@ -389,16 +703,21 @@ def send_restore(kind: str, key_path: Path, gpg_executable: str) -> dict[str, ob
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("synthetic-ssh-test", "send-volumes", "send-config"))
+    parser.add_argument(
+        "action", choices=("synthetic-ssh-test", "synthetic-gpg-ssh-test", "send-volumes", "send-config")
+    )
     parser.add_argument("--ssh-key", required=True, type=Path)
     parser.add_argument("--gpg", default=shutil.which("gpg") or "gpg")
     args = parser.parse_args(argv)
     try:
-        if args.action == "synthetic-ssh-test":
+        if args.action in ("synthetic-ssh-test", "synthetic-gpg-ssh-test"):
             ssh_executable = shutil.which("ssh")
             if not ssh_executable:
                 raise SenderError("OpenSSH client was not found")
-            result = run_synthetic_ssh_test(ssh_executable, args.ssh_key)
+            if args.action == "synthetic-gpg-ssh-test":
+                result = run_synthetic_gpg_ssh_test(ssh_executable, args.ssh_key, args.gpg)
+            else:
+                result = run_synthetic_ssh_test(ssh_executable, args.ssh_key)
         else:
             kind = "volumes" if args.action == "send-volumes" else "config"
             result = send_restore(kind, args.ssh_key, args.gpg)

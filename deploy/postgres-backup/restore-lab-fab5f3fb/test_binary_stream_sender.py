@@ -65,6 +65,16 @@ class BinaryStreamSenderTests(unittest.TestCase):
         self.assertNotIn("open(", source)
         self.assertNotIn("write_bytes", source)
 
+    def test_gpg_ssh_receiver_emits_confirmation_only_after_valid_stream(self):
+        payload = sender.synthetic_bytes(1024)
+        digest = hashlib.sha256(payload).hexdigest()
+        source = sender.synthetic_receiver_source(digest, len(payload), emit_sender_confirmation=True)
+        compile(source, "<synthetic-gpg-ssh-receiver>", "exec")
+        self.assertIn("SYNTHETIC_RECEIVE_OK", source)
+        self.assertIn("awaiting owner GPG_OK confirmation", source)
+        self.assertNotIn("open(", source)
+        self.assertNotIn("write_bytes", source)
+
     def test_sender_frame_is_accepted_by_effective_restore_digest_parser_to_eof(self):
         payload = sender.synthetic_bytes(2 * 65536 + 139)
         digest = hashlib.sha256(payload).hexdigest()
@@ -106,6 +116,153 @@ class BinaryStreamSenderTests(unittest.TestCase):
                 ):
                     sender.successful_process_status(gpg_code, ssh_code, 123)
 
+    def test_child_diagnostics_are_reduced_to_sanitized_categories(self):
+        self.assertEqual(
+            sender.classify_diagnostic("gpg", b"gpg: decryption failed: No secret key"),
+            "no_secret_key",
+        )
+        self.assertEqual(
+            sender.classify_diagnostic("gpg", b"gpg: public key decryption failed: No Pinentry"),
+            "pinentry_unavailable",
+        )
+        self.assertEqual(
+            sender.classify_diagnostic("ssh", b"Permission denied (publickey)."),
+            "ssh_authentication_failed",
+        )
+        self.assertEqual(
+            sender.classify_diagnostic("ssh", b"Restore refused or incomplete; do not start services"),
+            "remote_restore_refusal",
+        )
+        self.assertEqual(
+            sender.classify_diagnostic("gpg", b"C:\\private\\path Alice <secret@example.invalid>"),
+            "unclassified",
+        )
+
+    def test_capture_is_bounded_but_drains_the_complete_pipe(self):
+        class CountingPipe(io.BytesIO):
+            def __init__(self, data):
+                super().__init__(data)
+                self.bytes_read = 0
+
+            def read(self, size=-1):
+                result = super().read(size)
+                self.bytes_read += len(result)
+                return result
+
+        pipe = CountingPipe(b"diagnostic" * 5000)
+        capture = sender.BoundedPipeCapture(pipe, maximum_bytes=32)
+        capture.start()
+        value = capture.finish()
+        self.assertEqual(len(value), 32)
+        self.assertEqual(pipe.bytes_read, len(b"diagnostic" * 5000))
+
+    def test_gpg_and_ssh_errors_report_only_sanitized_diagnostics(self):
+        class FakeSSH:
+            def __init__(self):
+                self.stdin = io.BytesIO()
+                self.stdout = io.BytesIO(b"Restore refused or incomplete; do not start services")
+                self.stderr = io.BytesIO(b"Restore refused or incomplete; do not start services")
+                self.returncode = 1
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = 1
+
+            def kill(self):
+                self.returncode = -9
+
+        class FakeGPG:
+            def __init__(self):
+                self.stdout = io.BytesIO()
+                self.stderr = io.BytesIO(b"gpg: decryption failed: No secret key; secret path omitted")
+                self.returncode = 1
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def terminate(self):
+                return None
+
+            def kill(self):
+                self.returncode = -9
+
+        with tempfile.TemporaryDirectory() as directory:
+            ciphertext = Path(directory) / "ciphertext.synthetic"
+            ciphertext.write_bytes(b"synthetic encrypted bytes")
+            with mock.patch.object(sender.subprocess, "Popen", side_effect=(FakeSSH(), FakeGPG())):
+                with self.assertRaises(sender.SenderError) as caught:
+                    sender.send_to_remote_stream(
+                        ssh_executable="ssh.exe",
+                        key_path=Path("synthetic-key"),
+                        remote_command="synthetic receiver",
+                        ciphertext_path=ciphertext,
+                        expected_ciphertext_sha256=hashlib.sha256(b"synthetic encrypted bytes").hexdigest(),
+                        expected_plaintext_sha256="1" * 64,
+                        gpg_executable="gpg.exe",
+                    )
+            message = str(caught.exception)
+            self.assertIn("gpg_exit=1", message)
+            self.assertIn("ssh_exit=1", message)
+            self.assertIn(f"header_bytes_sent={len(sender.digest_header('1' * 64))}", message)
+            self.assertIn("bytes_streamed=0", message)
+            self.assertIn("gpg_error=no_secret_key", message)
+            self.assertIn("ssh_error=remote_restore_refusal", message)
+            self.assertNotIn("secret path", message)
+
+    def test_sender_starts_both_children_with_bounded_diagnostic_pipes(self):
+        class FakeSSH:
+            def __init__(self):
+                self.stdin = io.BytesIO()
+                self.stdout = io.BytesIO(
+                    b"TAR member allowlist and metadata validated; awaiting owner GPG_OK confirmation. No services started."
+                )
+                self.stderr = io.BytesIO()
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = 255
+
+            def kill(self):
+                self.returncode = -9
+
+        class FakeGPG:
+            def __init__(self):
+                self.stdout = io.BytesIO(b"plaintext")
+                self.stderr = io.BytesIO()
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = -15
+
+            def kill(self):
+                self.returncode = -9
+
+        with tempfile.TemporaryDirectory() as directory:
+            ciphertext = Path(directory) / "ciphertext.synthetic"
+            ciphertext.write_bytes(b"ciphertext")
+            with mock.patch.object(sender.subprocess, "Popen", side_effect=(FakeSSH(), FakeGPG())) as popen:
+                result = sender.send_to_remote_stream(
+                    ssh_executable="ssh.exe",
+                    key_path=Path("synthetic-key"),
+                    remote_command="synthetic receiver",
+                    ciphertext_path=ciphertext,
+                    expected_ciphertext_sha256=hashlib.sha256(b"ciphertext").hexdigest(),
+                    expected_plaintext_sha256="1" * 64,
+                    gpg_executable="gpg.exe",
+                )
+            self.assertEqual(result["header_bytes_sent"], len(sender.digest_header("1" * 64)))
+            self.assertEqual(result["bytes_streamed"], len(b"plaintext"))
+            self.assertEqual(popen.call_args_list[0].kwargs["stderr"], sender.subprocess.PIPE)
+            self.assertEqual(popen.call_args_list[1].kwargs["stderr"], sender.subprocess.PIPE)
+
     def test_preflight_failure_blocks_the_stream_sender(self):
         failure = sender.SenderError("remote preflight refused a one-shot attempt")
         with (
@@ -129,6 +286,7 @@ class BinaryStreamSenderTests(unittest.TestCase):
             def __init__(self):
                 self.stdin = BrokenSink()
                 self.stdout = io.BytesIO()
+                self.stderr = io.BytesIO()
                 self.returncode = None
 
             def terminate(self):
@@ -137,12 +295,18 @@ class BinaryStreamSenderTests(unittest.TestCase):
             def communicate(self, timeout=None):
                 return b"", b""
 
+            def wait(self, timeout=None):
+                if self.returncode is None:
+                    self.returncode = 255
+                return self.returncode
+
             def kill(self):
                 self.returncode = -9
 
         class FakeGPG:
             def __init__(self):
                 self.stdout = io.BytesIO(b"synthetic plaintext")
+                self.stderr = io.BytesIO()
                 self.returncode = None
                 self.killed = False
 
@@ -184,6 +348,7 @@ class BinaryStreamSenderTests(unittest.TestCase):
             def __init__(self):
                 self.stdin = io.BytesIO()
                 self.stdout = io.BytesIO()
+                self.stderr = io.BytesIO()
                 self.returncode = None
                 self.terminated = False
 
@@ -194,6 +359,12 @@ class BinaryStreamSenderTests(unittest.TestCase):
             def communicate(self, timeout=None):
                 self.timeout = timeout
                 return b"", b""
+
+            def wait(self, timeout=None):
+                self.timeout = timeout
+                if self.returncode is None:
+                    self.returncode = 255
+                return self.returncode
 
             def kill(self):
                 self.returncode = -9
