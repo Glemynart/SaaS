@@ -38,6 +38,19 @@ export function useCuentasContables(filters: CuentaContableFilters = {}) {
   });
 }
 
+export function useProvisionAccounting() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: accountingApi.provisioning.run,
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: accountingConfigurationKeys.cuentas() }),
+        queryClient.invalidateQueries({ queryKey: accountingConfigurationKeys.mapas() }),
+      ]);
+    },
+  });
+}
+
 export function useCreateCuentaContable() {
   const queryClient = useQueryClient();
   return useMutation({

@@ -86,6 +86,12 @@ export interface CuentaSistemaMapUpdatePayload {
   activo?: boolean;
 }
 
+export interface AccountingProvisioningResult {
+  status: 'provisioned' | 'already_provisioned';
+  cuentas: number;
+  mapeos: number;
+}
+
 export type TipoDocumentoTercero = 'CC' | 'CE' | 'TI' | 'PA' | 'NIT' | 'PEP' | 'PPT' | 'PC';
 export type TipoPersona = 'NATURAL' | 'JURIDICA';
 
@@ -366,6 +372,10 @@ function toReportQueryString(filters?: ReportQuery) {
 }
 
 export const accountingApi = {
+  provisioning: {
+    run: () =>
+      request<AccountingProvisioningResult>('/api/accounting/provisioning', { method: 'POST' }),
+  },
   cuentas: {
     getAll: (filters?: CuentaContableFilters) =>
       request<CuentaContable[]>(`/api/accounting/cuentas-contables${toQueryString(filters)}`),

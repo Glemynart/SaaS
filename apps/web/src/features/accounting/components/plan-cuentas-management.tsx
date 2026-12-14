@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useState } from 'react';
-import { AlertTriangle, BookOpen, Plus } from 'lucide-react';
+import { AlertTriangle, BookOpen, Loader2, Plus } from 'lucide-react';
 import { useMe } from '@/features/auth/hooks/use-auth';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,7 @@ import { toast } from '@/components/ui/toast';
 import {
   useCreateCuentaContable,
   useCuentasContables,
+  useProvisionAccounting,
   useUpdateCuentaContable,
 } from '../hooks/use-accounting-configuration';
 import type { CuentaContableFilters, CuentaContable } from '../services/accounting-api';
@@ -43,12 +44,14 @@ export function PlanCuentasManagement() {
   const { data: cuentas, isLoading, isError, refetch } = useCuentasContables(filters);
   const createMutation = useCreateCuentaContable();
   const updateMutation = useUpdateCuentaContable();
+  const provisionMutation = useProvisionAccounting();
   const hasFilters = Boolean(
     filters.search ||
     filters.claseContable ||
     filters.imputable !== undefined ||
     filters.activa !== undefined,
   );
+  const isEmptyInitialPlan = !isLoading && !isError && (cuentas?.length ?? 0) === 0 && !hasFilters;
 
   const updateFilters = useCallback((next: Partial<CuentaContableFilters>) => {
     setFilters((current) => ({ ...current, ...next }));
@@ -61,6 +64,19 @@ export function PlanCuentasManagement() {
   const openEdit = (cuenta: CuentaContable) => {
     setEditing(cuenta);
     setFormOpen(true);
+  };
+
+  const provision = async () => {
+    try {
+      const result = await provisionMutation.mutateAsync();
+      toast.success(
+        result.status === 'provisioned'
+          ? `Se copiaron ${result.cuentas} cuentas y ${result.mapeos} mapeos de referencia. Revísalos antes de registrar operaciones.`
+          : `La contabilidad ya estaba preparada: ${result.cuentas} cuentas y ${result.mapeos} mapeos.`,
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'No se pudo preparar la contabilidad.');
+    }
   };
 
   const submit = (data: CuentaContableFormData) => {
@@ -125,6 +141,10 @@ export function PlanCuentasManagement() {
           </Button>
         )}
       </div>
+
+      {provisionMutation.error && (
+        <Alert variant="destructive">{provisionMutation.error.message}</Alert>
+      )}
 
       <div className="grid gap-3 rounded-(--radius-card) border border-border bg-surface p-4 sm:grid-cols-2 lg:grid-cols-4">
         <Input
@@ -207,9 +227,22 @@ export function PlanCuentasManagement() {
               <EmptyState
                 icon={BookOpen}
                 title="Aún no hay cuentas configuradas."
-                description="Crea una cuenta para comenzar a estructurar el PUC."
+                description={
+                  isEmptyInitialPlan
+                    ? 'Puedes copiar el PUC global de referencia y sus mapeos iniciales para esta empresa. Son valores de partida: revísalos con tu responsable contable antes de registrar operaciones.'
+                    : 'Crea una cuenta para comenzar a estructurar el PUC.'
+                }
                 action={
-                  canManage ? (
+                  canManage && isEmptyInitialPlan ? (
+                    <Button size="sm" onClick={provision} disabled={provisionMutation.isPending}>
+                      {provisionMutation.isPending ? (
+                        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <BookOpen className="size-4" aria-hidden="true" />
+                      )}
+                      {provisionMutation.isPending ? 'Preparando…' : 'Preparar contabilidad'}
+                    </Button>
+                  ) : canManage ? (
                     <Button size="sm" onClick={openCreate}>
                       <Plus className="size-4" aria-hidden="true" />
                       Nueva cuenta
