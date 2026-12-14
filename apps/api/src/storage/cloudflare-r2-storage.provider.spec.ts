@@ -247,9 +247,28 @@ describe('CloudflareR2StorageProvider', () => {
     );
   });
 
+  it.each(['eu', 'fedramp', 'us'])(
+    'acepta el endpoint jurisdiccional documentado de R2: %s',
+    (jurisdiction) => {
+      process.env.R2_ENDPOINT = `https://${accountId}.${jurisdiction}.r2.cloudflarestorage.com`;
+      const provider = new CloudflareR2StorageProvider();
+
+      expect(() => provider.validateConfiguration()).not.toThrow();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ['rechaza HTTP', `http://${accountId}.r2.cloudflarestorage.com`],
     ['rechaza host externo', 'https://attacker.example.invalid'],
+    [
+      'rechaza endpoint de cuenta con formato incorrecto',
+      'https://account.r2.cloudflarestorage.com',
+    ],
+    [
+      'rechaza jurisdicción no admitida',
+      `https://${accountId}.ap.r2.cloudflarestorage.com`,
+    ],
     [
       'rechaza puerto personalizado',
       `https://${accountId}.r2.cloudflarestorage.com:8443`,

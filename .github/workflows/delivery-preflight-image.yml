@@ -1,0 +1,97 @@
+name: Delivery preflight image
+
+on:
+  pull_request:
+    paths:
+      - 'apps/api/src/ops/delivery-preflight*.ts'
+      - 'apps/api/scripts/delivery-preflight.ts'
+      - 'apps/api/src/config/secret-files.ts'
+      - 'deploy/Dockerfile.api'
+      - 'deploy/vps-dev/compose.external-delivery.yaml'
+      - 'deploy/vps-dev/external-delivery-entrypoint.cjs'
+      - 'deploy/vps-dev/external-delivery-entrypoint.spec.cjs'
+      - 'deploy/vps-dev/verify-compose-contract.cjs'
+      - '.github/workflows/delivery-preflight-image.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/api/src/ops/delivery-preflight*.ts'
+      - 'apps/api/scripts/delivery-preflight.ts'
+      - 'apps/api/src/config/secret-files.ts'
+      - 'deploy/Dockerfile.api'
+      - 'deploy/vps-dev/compose.external-delivery.yaml'
+      - 'deploy/vps-dev/external-delivery-entrypoint.cjs'
+      - 'deploy/vps-dev/external-delivery-entrypoint.spec.cjs'
+      - 'deploy/vps-dev/verify-compose-contract.cjs'
+      - '.github/workflows/delivery-preflight-image.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: delivery-preflight-image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Test fail-closed activation guard
+        run: node --test deploy/vps-dev/external-delivery-entrypoint.spec.cjs
+
+      - name: Build Dusema API image locally in the ephemeral runner
+        run: docker build --pull=false --tag dusema-delivery-preflight-ci:${{ github.sha }} --file deploy/Dockerfile.api .
+
+      - name: Smoke the bundled preflight without network access or provider calls
+        shell: bash
+        run: |
+          set +e
+          output="$(docker run --rm \
+            --network none \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+            --user 1000:1000 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            "dusema-delivery-preflight-ci:${GITHUB_SHA}" \
+            node apps/api/dist/src/ops/delivery-preflight-cli.js 2>&1)"
+          status=$?
+          set -e
+          if [[ "$status" != 2 ]]; then
+            printf 'Unexpected offline preflight status: %s\n' "$status" >&2
+            printf '%s\n' "$output" >&2
+            exit 1
+          fi
+          grep -F 'No provider call is made without an explicit operation flag.' <<<"$output"
+          if grep -Eq 'round-trip.*PASS|authentication: PASS' <<<"$output"; then
+            printf '%s\n' 'Offline preflight unexpectedly reported a provider success.' >&2
+            exit 1
+          fi
+
+      - name: Smoke the runtime activation guard in fail-closed mode
+        shell: bash
+        run: |
+          set +e
+          output="$(docker run --rm \
+            --network none \
+            --read-only \
+            --user 1000:1000 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --entrypoint node \
+            "dusema-delivery-preflight-ci:${GITHUB_SHA}" \
+            /opt/dusema-external-delivery-entrypoint.cjs \
+            apps/api/dist/src/main.js 2>&1)"
+          status=$?
+          set -e
+          [[ "$status" == 78 ]]
+          grep -F 'External delivery startup refused:' <<<"$output"
+          if grep -Eq 'synthetic-only|password|access-key' <<<"$output"; then
+            printf '%s\n' 'Activation guard exposed sensitive-looking content.' >&2
+            exit 1
+          fi

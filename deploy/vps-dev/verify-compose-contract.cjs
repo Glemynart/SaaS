@@ -8,6 +8,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const base = path.join(root, 'deploy/local-staging/compose.yaml');
 const demoOverride = path.join(__dirname, 'compose.demo.yaml');
+const externalDeliveryOverride = path.join(__dirname, 'compose.external-delivery.yaml');
 const validationOverride = path.join(__dirname, 'compose.validation.yaml');
 const e2eDockerfile = path.join(root, 'deploy/Dockerfile.e2e');
 const demoLauncher = path.join(__dirname, 'dusema-dev.sh');
@@ -63,8 +64,11 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function config(projectName, envFile, files, profiles = []) {
+function config(projectName, envFile, files, profiles = [], extraEnvFiles = []) {
   const args = ['compose', '--project-name', projectName, '--env-file', envFile];
+  for (const additionalEnvFile of extraEnvFiles) {
+    args.push('--env-file', additionalEnvFile);
+  }
   for (const profile of profiles) args.push('--profile', profile);
   for (const file of files) args.push('--file', file);
   args.push('config', '--format', 'json');
@@ -197,6 +201,143 @@ function assertFileBackedRuntime(model, label, nodeEnv = 'production') {
   );
 }
 
+function assertExternalDeliveryContract(model, secretDirectory) {
+  const api = model.services?.api;
+  const apiEnvironment = api?.environment ?? {};
+  const apiNetworks = serviceNetworkNames(api).sort();
+  const egress = model.networks?.external_egress;
+  const secretSources = (service) =>
+    (service?.secrets ?? [])
+      .map((secret) => (typeof secret === 'string' ? secret : secret.source))
+      .sort();
+  const noPlaintextSecrets = (environment) =>
+    !['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'EMAIL_SMTP_USER', 'EMAIL_SMTP_PASSWORD'].some(
+      (name) => Object.hasOwn(environment, name),
+    );
+
+  assert(api, 'External delivery overlay is missing the Dusema API service.');
+  assert(
+    api.profiles?.includes('external-delivery') &&
+      model.services.web?.profiles?.includes('external-delivery'),
+    'External API and Web must require the explicit external-delivery Compose profile.',
+  );
+  assert(
+    api.entrypoint?.join(' ') === 'node /opt/dusema-external-delivery-entrypoint.cjs' &&
+      api.command?.join(' ') === 'apps/api/dist/src/main.js',
+    'External API does not use the fixed fail-closed startup guard.',
+  );
+  assert(
+    apiEnvironment.DUSEMA_ENVIRONMENT_ID === 'dusema-dev-clean-demo' &&
+      apiEnvironment.DUSEMA_EXTERNAL_DELIVERY_CONFIRMATION === 'ENABLE_R2_AND_OCI_FOR_DUSEMA_DEV' &&
+      apiEnvironment.STORAGE_PROVIDER === 'r2' &&
+      apiEnvironment.REQUIRE_REAL_EMAIL === 'true' &&
+      apiEnvironment.EMAIL_FAKE_STAGING_SMTP === 'false',
+    'External delivery startup lacks its exact environment marker and opt-in requirements.',
+  );
+  assert(
+    apiEnvironment.R2_ACCESS_KEY_ID_FILE === '/run/secrets/r2-access-key-id' &&
+      apiEnvironment.R2_SECRET_ACCESS_KEY_FILE === '/run/secrets/r2-secret-access-key' &&
+      apiEnvironment.EMAIL_SMTP_USER_FILE === '/run/secrets/oci-smtp-user' &&
+      apiEnvironment.EMAIL_SMTP_PASSWORD_FILE === '/run/secrets/oci-smtp-password' &&
+      noPlaintextSecrets(apiEnvironment),
+    'External runtime secrets must be file-backed and absent from plaintext environment entries.',
+  );
+  assert(
+    apiNetworks.join(',') === 'database,external_egress,frontend' &&
+      Object.keys(api.depends_on ?? {}).join(',') === 'postgres' &&
+      api.ports?.length === 1 &&
+      (api.ports[0].host_ip ?? api.ports[0].hostIp) === '127.0.0.1',
+    'External API must keep PostgreSQL private, avoid Mail Sink, and remain loopback-only.',
+  );
+
+  assert(
+    egress &&
+      egress.internal !== true &&
+      egress.driver === 'bridge' &&
+      egress.external !== true &&
+      egress.name === 'dusema-contract-demo-external-egress' &&
+      egress.labels?.['com.dusema.owner'] === 'dusema-dev-clean' &&
+      egress.labels?.['com.dusema.source-sha'] === sha,
+    'External egress network must be a project-owned Dusema network with a pinned identity.',
+  );
+  for (const serviceName of ['postgres', 'mail-sink', 'web']) {
+    assert(
+      !serviceNetworkNames(model.services?.[serviceName]).includes('external_egress'),
+      `${serviceName} must not be attached to the external egress network.`,
+    );
+  }
+  assert(
+    serviceNetworkNames(model.services.web).sort().join(',') === 'frontend',
+    'Web must remain on the private frontend network only.',
+  );
+
+  for (const [serviceName, expectedSecrets, forbiddenNames] of [
+    [
+      'delivery-preflight-r2',
+      ['r2-access-key-id', 'r2-secret-access-key'],
+      ['EMAIL_SMTP_USER_FILE', 'EMAIL_SMTP_PASSWORD_FILE'],
+    ],
+    [
+      'delivery-preflight-oci',
+      ['oci-smtp-password', 'oci-smtp-user'],
+      ['R2_ACCESS_KEY_ID_FILE', 'R2_SECRET_ACCESS_KEY_FILE'],
+    ],
+  ]) {
+    const service = model.services?.[serviceName];
+    assert(service, `${serviceName} one-shot runner is missing.`);
+    const env = service.environment ?? {};
+    assert(
+      service.profiles?.includes(serviceName) &&
+        service.restart === 'no' &&
+        service.read_only === true &&
+        service.security_opt?.includes('no-new-privileges:true') &&
+        service.cap_drop?.includes('ALL') &&
+        service.user === '1000:1000' &&
+        serviceNetworkNames(service).join(',') === 'external_egress' &&
+        !(service.ports ?? []).length &&
+        Object.keys(service.depends_on ?? {}).length === 0,
+      `${serviceName} must be an isolated, unprivileged, one-shot operation with no published ports.`,
+    );
+    assert(
+      secretSources(service).join(',') === expectedSecrets.join(',') &&
+        noPlaintextSecrets(env) &&
+        forbiddenNames.every((name) => !Object.hasOwn(env, name)),
+      `${serviceName} receives secrets outside its provider-specific minimum scope.`,
+    );
+    assert(
+      service.entrypoint?.join(' ') === 'node apps/api/dist/src/ops/delivery-preflight-cli.js' &&
+        !service.command,
+      `${serviceName} must run the bundled CLI with no default operation flags.`,
+    );
+  }
+
+  for (const secretName of [
+    'r2-access-key-id',
+    'r2-secret-access-key',
+    'oci-smtp-user',
+    'oci-smtp-password',
+  ]) {
+    const source = model.secrets?.[secretName]?.file;
+    assert(
+      typeof source === 'string' &&
+        path.dirname(source) === secretDirectory &&
+        path.basename(source) === secretName,
+      `${secretName} must come from its dedicated secret file directory.`,
+    );
+    if (process.platform === 'linux') {
+      const mode = fs.statSync(source).mode & 0o777;
+      assert(mode === 0o440, `${secretName} synthetic secret file mode must be 0440.`);
+    }
+  }
+
+  assert(
+    model.networks.frontend.internal === true &&
+      model.networks.database.internal === true &&
+      model.networks.mail.internal === true,
+    'External delivery must not change the existing internal networks.',
+  );
+}
+
 function assertLabels(model, label, owner, networkSourceSha = sha) {
   for (const [serviceName, service] of Object.entries(model.services ?? {})) {
     const labels = service.labels ?? {};
@@ -258,7 +399,10 @@ function assertPersistentDemoVolumes(model, label, prefix, requireCompleteInvent
   for (const logicalName of inventory) {
     const suffix = demoVolumeSuffixes[logicalName];
     const volume = volumes[logicalName];
-    assert(volume.external === true, `${label} volume ${logicalName} must be external and lifecycle-independent.`);
+    assert(
+      volume.external === true,
+      `${label} volume ${logicalName} must be external and lifecycle-independent.`,
+    );
     assert(
       volume.name === `${prefix}-${suffix}`,
       `${label} volume ${logicalName} must reference its exact stable resource name.`,
@@ -286,7 +430,10 @@ try {
   const demoLauncherContents = fs.readFileSync(demoLauncher, 'utf8');
   const normalizedDemoLauncherContents = demoLauncherContents.replace(/\r\n/gu, '\n');
   const initializeDemoStart = normalizedDemoLauncherContents.indexOf('initialize_demo() {');
-  const initializeDemoEnd = normalizedDemoLauncherContents.indexOf('\n}\n\ndemo_value()', initializeDemoStart);
+  const initializeDemoEnd = normalizedDemoLauncherContents.indexOf(
+    '\n}\n\ndemo_value()',
+    initializeDemoStart,
+  );
   const initializeDemoContents = normalizedDemoLauncherContents.slice(
     initializeDemoStart,
     initializeDemoEnd,
@@ -479,8 +626,10 @@ try {
 
   const demoSecrets = path.join(temporaryRoot, 'demo-secrets');
   const validationSecrets = path.join(temporaryRoot, 'validation-secrets');
+  const externalDeliverySecrets = path.join(temporaryRoot, 'external-delivery-secrets');
   fs.mkdirSync(demoSecrets, { mode: 0o700 });
   fs.mkdirSync(validationSecrets, { mode: 0o700 });
+  fs.mkdirSync(externalDeliverySecrets, { mode: 0o700 });
   for (const directory of [demoSecrets, validationSecrets]) {
     for (const name of secretNames) {
       fs.writeFileSync(path.join(directory, name), 'synthetic-contract-placeholder', {
@@ -493,6 +642,16 @@ try {
     'synthetic-e2e-fixture-password',
     { mode: 0o400 },
   );
+  for (const name of [
+    'r2-access-key-id',
+    'r2-secret-access-key',
+    'oci-smtp-user',
+    'oci-smtp-password',
+  ]) {
+    fs.writeFileSync(path.join(externalDeliverySecrets, name), 'synthetic-only-placeholder', {
+      mode: 0o440,
+    });
+  }
 
   const demoEnv = path.join(temporaryRoot, 'demo.env');
   writeEnv(demoEnv, {
@@ -533,6 +692,17 @@ try {
     DUSEMA_MAIL_SINK_PORT: '8026',
   });
 
+  const externalDeliveryEnv = path.join(temporaryRoot, 'external-delivery.env');
+  writeEnv(externalDeliveryEnv, {
+    DUSEMA_EXTERNAL_SECRETS_DIR: externalDeliverySecrets,
+    DUSEMA_R2_ENDPOINT: `https://${'a'.repeat(32)}.r2.cloudflarestorage.com`,
+    DUSEMA_R2_BUCKET: 'dusema-contract-private-bucket',
+    DUSEMA_EXTERNAL_EMAIL_FROM: 'no-reply@example.test',
+    DUSEMA_OCI_SMTP_HOST: 'smtp.email.us-ashburn-1.oci.oraclecloud.com',
+    DUSEMA_EXTERNAL_DELIVERY_CONFIRMATION: 'ENABLE_R2_AND_OCI_FOR_DUSEMA_DEV',
+    DUSEMA_EXTERNAL_EGRESS_NETWORK_SOURCE_SHA: sha,
+  });
+
   const demo = config('dusema-contract-demo', demoEnv, [base, demoOverride], ['demo']);
   const demoAllProfiles = config(
     'dusema-contract-demo-all',
@@ -551,6 +721,20 @@ try {
     validationEnv,
     [base, validationOverride],
     ['initialize', 'validation', 'e2e'],
+  );
+  const externalDelivery = config(
+    'dusema-contract-demo-external-delivery',
+    demoEnv,
+    [base, demoOverride, externalDeliveryOverride],
+    ['external-delivery', 'delivery-preflight-r2', 'delivery-preflight-oci'],
+    [externalDeliveryEnv],
+  );
+  const externalDeliveryDefault = config(
+    'dusema-contract-demo-external-default',
+    demoEnv,
+    [base, demoOverride, externalDeliveryOverride],
+    [],
+    [externalDeliveryEnv],
   );
 
   assertAllNetworksInternal(demo, 'Persistent demo');
@@ -582,6 +766,16 @@ try {
   assertFileBackedRuntime(demo, 'Persistent demo');
   assertFileBackedRuntime(demoAllProfiles, 'Persistent demo with validation services modeled');
   assertFileBackedRuntime(validation, 'Disposable validation', 'test');
+  assertExternalDeliveryContract(externalDelivery, externalDeliverySecrets);
+  assert(
+    !externalDeliveryDefault.services.api &&
+      !externalDeliveryDefault.services.web &&
+      !externalDeliveryDefault.networks?.external_egress &&
+      Object.values(externalDeliveryDefault.networks ?? {}).every(
+        (network) => network.internal === true,
+      ),
+    'Loading the external overlay without its activation profile must not start runtime/API Web or create egress configuration.',
+  );
   const maintenance = demoAllProfiles.services?.['migration-maintenance'];
   const maintenanceProvisionerService =
     demoAllProfiles.services?.['migration-maintenance-provisioner'];
@@ -911,7 +1105,7 @@ try {
   );
 
   process.stdout.write(
-    'PASS: persistent and disposable Compose contracts are isolated, ARM64-pinned, file-backed, and loopback-only.\n',
+    'PASS: persistent, disposable, and opt-in external-delivery Compose contracts preserve local defaults, ARM64 identities, file-backed secrets, and loopback bindings.\n',
   );
 } catch (error) {
   process.stderr.write(

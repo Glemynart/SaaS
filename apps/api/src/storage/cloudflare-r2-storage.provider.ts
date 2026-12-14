@@ -81,7 +81,9 @@ export class CloudflareR2StorageProvider implements StorageProvider {
 
     if (
       endpoint.protocol !== 'https:' ||
-      !/^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$/i.test(endpoint.hostname) ||
+      !/^[a-f0-9]{32}(?:\.(?:eu|fedramp|us))?\.r2\.cloudflarestorage\.com$/i.test(
+        endpoint.hostname,
+      ) ||
       endpoint.port !== '' ||
       endpoint.pathname !== '/' ||
       endpoint.username !== '' ||
