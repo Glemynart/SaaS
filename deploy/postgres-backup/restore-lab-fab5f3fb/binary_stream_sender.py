@@ -565,6 +565,122 @@ def measure_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha2
     return count
 
 
+_PREPARED_PROOF = object()
+
+
+class PreparedBackup:
+    """A verified in-memory archive with explicit identity and a one-use buffer."""
+
+    def __init__(self, payload: bytearray, digest: str, identity: str, *, _proof: object) -> None:
+        if (_proof is not _PREPARED_PROOF or identity not in STREAMS or
+                digest != STREAMS[identity]["plaintext_sha256"]):
+            raise SenderError("prepared archive identity does not match the fixed restore target")
+        self._payload = payload
+        self.digest = digest
+        self.identity = identity
+        self.length = len(payload)
+
+    def verify(self) -> None:
+        if (not self._payload or len(self._payload) != self.length or
+                not hmac.compare_digest(hashlib.sha256(self._payload).hexdigest(), self.digest)):
+            raise SenderError("prepared archive integrity check failed; SSH was not started")
+
+    def release(self) -> None:
+        self._payload.clear()
+
+
+def prepare_restore(kind: str, gpg_executable: str) -> PreparedBackup:
+    """Prepare a fixed restore artifact without opening SSH."""
+    if kind not in STREAMS:
+        raise SenderError("unknown restore identity")
+    config = STREAMS[kind]
+    payload = prepare_backup(config["ciphertext"], config["ciphertext_sha256"],
+                             config["plaintext_sha256"], gpg_executable)
+    return PreparedBackup(payload, config["plaintext_sha256"], kind, _proof=_PREPARED_PROOF)
+
+
+def transfer_prepared_backup(prepared: PreparedBackup, ssh_executable: str, key_path: Path,
+                             timeout: float = 300) -> dict[str, object]:
+    """Send a validated buffer once; the caller must separately finalize the restore."""
+    if type(prepared) is not PreparedBackup:
+        raise SenderError("a prepared backup is required; SSH was not started")
+    try:
+        prepared.verify()
+        run_preflight(ssh_executable, key_path, prepared.identity)
+        # Verify again after preflight to prevent a modified buffer reaching the stream.
+        prepared.verify()
+        command = f"sudo -n {STREAMS[prepared.identity]['stream']}"
+        ssh = subprocess.Popen(ssh_base_args(ssh_executable, key_path) + [command],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, bufsize=0)
+    except BaseException:
+        prepared.release()
+        raise
+    output = BoundedPipeCapture(ssh.stdout)
+    errors = BoundedPipeCapture(ssh.stderr)
+    output.start()
+    errors.start()
+    written = [0, 0]
+    failures: list[str] = []
+
+    def write_payload() -> None:
+        try:
+            assert ssh.stdin is not None
+            for index, block in enumerate((digest_header(prepared.digest), memoryview(prepared._payload))):
+                view = memoryview(block)
+                while view:
+                    n = ssh.stdin.write(view[:CHUNK_SIZE])
+                    if n is None or n <= 0:
+                        raise BrokenPipeError("stream closed")
+                    written[index] += n
+                    view = view[n:]
+        except Exception:
+            failures.append("write failed")
+        finally:
+            if ssh.stdin is not None:
+                try:
+                    ssh.stdin.close()
+                except OSError:
+                    pass
+
+    writer = threading.Thread(target=write_payload, daemon=True)
+    writer.start()
+    try:
+        try:
+            code = ssh.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            ssh.kill()
+            ssh.wait()
+            raise SenderError(f"stream timed out (header_bytes_sent={written[0]}, bytes_streamed={written[1]}); do not retry or finalize") from exc
+        writer.join(timeout=10)
+        stdout = output.finish()
+        category = classify_diagnostic("ssh", errors.finish() + b"\n" + stdout)
+        marker = b"TAR member allowlist and metadata validated; awaiting owner GPG_OK confirmation. No services started."
+        if writer.is_alive() or failures or code != 0 or written != [len(digest_header(prepared.digest)), prepared.length] or marker not in stdout:
+            raise SenderError(f"stream failed or is uncertain (ssh_exit={code}, header_bytes_sent={written[0]}, bytes_streamed={written[1]}, ssh_error={category}); do not retry or finalize")
+        try:
+            prepared.verify()
+        except SenderError as exc:
+            raise SenderError("prepared archive changed during transfer; outcome uncertain; do not retry or finalize") from exc
+        return {"state": "STREAM_ACCEPTED_AWAITING_OWNER_CONFIRMATION", "ssh_exit": code,
+                "bytes_streamed": written[1], "remote_state": "AWAITING_OWNER_GPG_CONFIRMATION"}
+    finally:
+        if writer.is_alive():
+            try:
+                ssh.kill()
+            except OSError:
+                pass
+            writer.join(timeout=10)
+        if ssh.poll() is None:
+            try:
+                ssh.kill()
+                ssh.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if not writer.is_alive():
+            prepared.release()
+
+
 def _read_local_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha256: str,
                        gpg_executable: str, timeout: float, limit: int,
                        retain: bool) -> tuple[bytearray, int]:

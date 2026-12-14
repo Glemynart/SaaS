@@ -5,6 +5,7 @@ import io
 import os
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -19,6 +20,266 @@ import binary_stream_sender as sender  # noqa: E402
 
 
 class BinaryStreamSenderTests(unittest.TestCase):
+    def test_prepared_transfer_sends_exact_frame_and_releases_buffer(self):
+        payload = bytearray(b"synthetic\x00\xff")
+        digest = hashlib.sha256(payload).hexdigest()
+        saved = bytearray()
+        closed = threading.Event()
+
+        class Sink:
+            def write(self, value):
+                saved.extend(value)
+                return len(value)
+
+            def close(self):
+                closed.set()
+
+        class FakeSSH:
+            def __init__(self):
+                self.stdin = Sink()
+                self.stdout = io.BytesIO(b"TAR member allowlist and metadata validated; awaiting owner GPG_OK confirmation. No services started.")
+                self.stderr = io.BytesIO()
+
+            def wait(self, timeout=None):
+                if not closed.wait(2):
+                    raise sender.subprocess.TimeoutExpired("ssh", timeout)
+                return 0
+
+            def kill(self):
+                closed.set()
+
+            def poll(self):
+                return 0 if closed.is_set() else None
+
+        config = {"plaintext_sha256": digest, "stream": "/synthetic-only"}
+        with mock.patch.dict(sender.STREAMS, {"volumes": config}), mock.patch.object(
+            sender, "run_preflight"
+        ) as preflight, mock.patch.object(sender.subprocess, "Popen", return_value=FakeSSH()) as popen:
+            prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            result = sender.transfer_prepared_backup(prepared, "ssh", Path("synthetic-key"))
+        self.assertEqual(saved, sender.digest_header(digest) + b"synthetic\x00\xff")
+        self.assertEqual(result["bytes_streamed"], len(b"synthetic\x00\xff"))
+        self.assertEqual(result["remote_state"], "AWAITING_OWNER_GPG_CONFIRMATION")
+        self.assertEqual(payload, bytearray())
+        preflight.assert_called_once()
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(popen.call_args.args[0][0], "ssh")
+
+    def test_modified_prepared_payload_never_opens_preflight_or_stream(self):
+        payload = bytearray(b"synthetic")
+        digest = hashlib.sha256(payload).hexdigest()
+        config = {"plaintext_sha256": digest, "stream": "/synthetic-only"}
+        with mock.patch.dict(sender.STREAMS, {"volumes": config}), mock.patch.object(
+            sender, "run_preflight"
+        ) as preflight, mock.patch.object(sender.subprocess, "Popen") as popen:
+            prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            payload[0] ^= 1
+            with self.assertRaises(sender.SenderError):
+                sender.transfer_prepared_backup(prepared, "ssh", Path("synthetic-key"))
+            preflight.assert_not_called()
+            popen.assert_not_called()
+
+    def test_partial_transfer_cannot_report_success_or_finalize(self):
+        payload = bytearray(b"synthetic")
+        digest = hashlib.sha256(payload).hexdigest()
+        closed = threading.Event()
+        class BrokenSink:
+            def __init__(self):
+                self.calls = 0
+
+            def write(self, value):
+                self.calls += 1
+                if self.calls == 1:
+                    return len(value)
+                if self.calls == 2:
+                    return 3
+                raise BrokenPipeError("synthetic failure")
+
+            def close(self):
+                closed.set()
+
+        class FakeSSH:
+            def __init__(self):
+                self.stdin = BrokenSink()
+                self.stdout = io.BytesIO()
+                self.stderr = io.BytesIO()
+
+            def wait(self, timeout=None):
+                closed.wait(2)
+                return 1
+
+            def kill(self):
+                closed.set()
+
+            def poll(self):
+                return 1 if closed.is_set() else None
+
+        config = {"plaintext_sha256": digest, "stream": "/synthetic-only"}
+        with mock.patch.dict(sender.STREAMS, {"volumes": config}), mock.patch.object(
+            sender, "run_preflight"
+        ), mock.patch.object(sender.subprocess, "Popen", return_value=FakeSSH()) as popen:
+            prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            with self.assertRaisesRegex(sender.SenderError, "bytes_streamed=3.*do not retry or finalize"):
+                sender.transfer_prepared_backup(prepared, "ssh", Path("synthetic-key"))
+            self.assertFalse(any("finalize" in str(call) for call in popen.call_args_list))
+        self.assertEqual(payload, bytearray())
+
+    def test_blocked_write_times_out_kills_ssh_and_cannot_finalize(self):
+        payload = bytearray(b"synthetic")
+        digest = hashlib.sha256(payload).hexdigest()
+        blocked = threading.Event()
+        released = threading.Event()
+
+        class BlockingSink:
+            def write(self, value):
+                blocked.set()
+                released.wait(2)
+                raise BrokenPipeError("synthetic interruption")
+
+            def close(self):
+                released.set()
+
+        class FakeSSH:
+            def __init__(self):
+                self.stdin = BlockingSink()
+                self.stdout = io.BytesIO()
+                self.stderr = io.BytesIO()
+                self.killed = False
+
+            def wait(self, timeout=None):
+                if not self.killed:
+                    blocked.wait(2)
+                    raise sender.subprocess.TimeoutExpired("ssh", timeout)
+                return -9
+
+            def kill(self):
+                self.killed = True
+                released.set()
+
+            def poll(self):
+                return -9 if self.killed else None
+
+        config = {"plaintext_sha256": digest, "stream": "/synthetic-only"}
+        child = FakeSSH()
+        with mock.patch.dict(sender.STREAMS, {"volumes": config}), mock.patch.object(
+            sender, "run_preflight"
+        ), mock.patch.object(sender.subprocess, "Popen", return_value=child):
+            prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            with self.assertRaisesRegex(sender.SenderError, "timed out.*do not retry or finalize"):
+                sender.transfer_prepared_backup(prepared, "ssh", Path("synthetic-key"), timeout=0.01)
+        self.assertTrue(child.killed)
+        self.assertEqual(payload, bytearray())
+
+    def test_success_exit_without_remote_confirmation_is_uncertain(self):
+        payload = bytearray(b"synthetic")
+        digest = hashlib.sha256(payload).hexdigest()
+        closed = threading.Event()
+
+        class Sink:
+            def write(self, value):
+                return len(value)
+
+            def close(self):
+                closed.set()
+
+        class FakeSSH:
+            def __init__(self):
+                self.stdin = Sink()
+                self.stdout = io.BytesIO(b"unrelated output")
+                self.stderr = io.BytesIO()
+
+            def wait(self, timeout=None):
+                closed.wait(2)
+                return 0
+
+            def poll(self):
+                return 0
+
+            def kill(self):
+                closed.set()
+
+        config = {"plaintext_sha256": digest, "stream": "/synthetic-only"}
+        with mock.patch.dict(sender.STREAMS, {"volumes": config}), mock.patch.object(
+            sender, "run_preflight"
+        ), mock.patch.object(sender.subprocess, "Popen", return_value=FakeSSH()):
+            prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            with self.assertRaisesRegex(sender.SenderError, "uncertain.*do not retry or finalize"):
+                sender.transfer_prepared_backup(prepared, "ssh", Path("synthetic-key"))
+        self.assertEqual(payload, bytearray())
+
+    def test_preparation_accepts_exact_limit_and_rejects_one_byte_more(self):
+        class FakeGPG:
+            def __init__(self):
+                self.stdout = io.BytesIO(b"abcd")
+                self.stderr = io.BytesIO()
+                self.killed = False
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                self.killed = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            ciphertext = Path(directory) / "synthetic.gpg"
+            ciphertext.write_bytes(b"cipher")
+            cipher_hash = hashlib.sha256(b"cipher").hexdigest()
+            plain_hash = hashlib.sha256(b"abcd").hexdigest()
+            with mock.patch.object(sender, "MAX_PLAINTEXT_BYTES", 4), mock.patch.object(
+                sender.subprocess, "Popen", return_value=FakeGPG()
+            ) as popen:
+                self.assertEqual(sender.prepare_backup(ciphertext, cipher_hash, plain_hash, "gpg"), b"abcd")
+                self.assertEqual(popen.call_count, 1)
+            child = FakeGPG()
+            with mock.patch.object(sender, "MAX_PLAINTEXT_BYTES", 3), mock.patch.object(
+                sender.subprocess, "Popen", return_value=child
+            ) as popen:
+                with self.assertRaises(sender.SenderError):
+                    sender.prepare_backup(ciphertext, cipher_hash, plain_hash, "gpg")
+                self.assertTrue(child.killed)
+                self.assertEqual(popen.call_count, 1)
+
+    def test_preparation_timeout_or_cancellation_kills_child_and_never_starts_ssh(self):
+        class BlockingOutput:
+            def __init__(self, released):
+                self.released = released
+
+            def read(self, size):
+                self.released.wait(2)
+                return b""
+
+        class FakeGPG:
+            def __init__(self, failure):
+                self.released = threading.Event()
+                self.stdout = BlockingOutput(self.released)
+                self.stderr = io.BytesIO()
+                self.failure = failure
+                self.killed = False
+
+            def wait(self, timeout=None):
+                if timeout is not None:
+                    raise self.failure
+                return -9
+
+            def kill(self):
+                self.killed = True
+                self.released.set()
+
+        with tempfile.TemporaryDirectory() as directory:
+            ciphertext = Path(directory) / "synthetic.gpg"
+            ciphertext.write_bytes(b"cipher")
+            cipher_hash = hashlib.sha256(b"cipher").hexdigest()
+            for failure in (sender.subprocess.TimeoutExpired("gpg", 0.01), KeyboardInterrupt()):
+                child = FakeGPG(failure)
+                with self.subTest(failure=type(failure).__name__), mock.patch.object(
+                    sender.subprocess, "Popen", return_value=child
+                ) as popen:
+                    with self.assertRaises(type(failure)):
+                        sender.prepare_backup(ciphertext, cipher_hash, "0" * 64, "gpg", timeout=0.01)
+                    self.assertTrue(child.killed)
+                    self.assertEqual(popen.call_count, 1)
+                    self.assertEqual(popen.call_args.args[0][0], "gpg")
+
     def test_measurement_streams_without_retaining_and_enforces_its_own_limit(self):
         class FakeGPG:
             def __init__(self):
