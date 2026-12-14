@@ -16,6 +16,16 @@ permissions:
   contents: read
 
 jobs:
+  restore-supervisor-windows:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Test local supervised processes
+        run: python -B -W error::ResourceWarning -m unittest -v deploy.postgres-backup.restore-lab-fab5f3fb.test_restore_supervisor
+
   restore-stream-posix-synthetic:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
