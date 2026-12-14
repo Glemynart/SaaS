@@ -1,4 +1,5 @@
 import { baseLayout } from './base-layout.template';
+import { escapeEmailLink, escapeHtml } from './escape-html';
 
 export function passwordResetTemplate(params: {
   userName: string;
@@ -6,7 +7,9 @@ export function passwordResetTemplate(params: {
   expiresInHours: number;
   fromName: string;
 }): string {
-  const { userName, resetUrl, expiresInHours, fromName } = params;
+  const userName = escapeHtml(params.userName);
+  const resetUrl = escapeEmailLink(params.resetUrl);
+  const { expiresInHours, fromName } = params;
 
   const body = `
     <p>Hola${userName ? ` ${userName}` : ''},</p>

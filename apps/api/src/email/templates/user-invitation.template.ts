@@ -1,13 +1,5 @@
 import { baseLayout } from './base-layout.template';
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+import { escapeEmailLink, escapeHtml } from './escape-html';
 
 export function userInvitationTemplate(params: {
   userName: string;
@@ -22,7 +14,7 @@ export function userInvitationTemplate(params: {
   const tenantName = escapeHtml(params.tenantName);
   const tenantNit = escapeHtml(params.tenantNit);
   const roleName = escapeHtml(params.roleName);
-  const invitationUrl = escapeHtml(params.invitationUrl);
+  const invitationUrl = escapeEmailLink(params.invitationUrl);
 
   const body =
     '<p>Hola' +

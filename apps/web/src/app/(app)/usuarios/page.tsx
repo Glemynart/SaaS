@@ -13,6 +13,7 @@ import { Select } from '@/components/ui/select';
 import { SideSheet } from '@/components/ui/side-sheet';
 import { toast } from '@/components/ui/toast';
 import { useMe } from '@/features/auth/hooks/use-auth';
+import { UsersPageAccessGate } from '@/features/users/components/users-page-access-gate';
 import {
   useCreateUser,
   useCreateUserInvitation,
@@ -65,8 +66,9 @@ function formatLastLogin(value: string | null) {
 
 export default function UsersPage() {
   const me = useMe();
-  const { data, isLoading, isError, error, refetch } = useUsers();
-  const invitationQuery = useUserInvitations();
+  const canLoadAdminData = !!me.data && !me.isError && me.data.user.rol === 'ADMIN';
+  const { data, isLoading, isError, error, refetch } = useUsers(canLoadAdminData);
+  const invitationQuery = useUserInvitations(canLoadAdminData);
   const createMutation = useCreateUser();
   const updateMutation = useUpdateUser();
   const createInvitationMutation = useCreateUserInvitation();
@@ -189,6 +191,25 @@ export default function UsersPage() {
         onError: (mutationError) =>
           toast.error(getUserFacingError(mutationError, 'No se pudo activar el usuario.')),
       },
+    );
+  }
+
+  if (me.isLoading || me.isError || !me.data || !canLoadAdminData) {
+    return (
+      <PageHeader
+        title="Usuarios"
+        description="Administra las cuentas que pueden operar esta organización."
+        width="wide"
+      >
+        <UsersPageAccessGate
+          isLoading={me.isLoading}
+          isError={me.isError || !me.data}
+          isAdmin={canLoadAdminData}
+          onRetry={() => void me.refetch()}
+        >
+          {null}
+        </UsersPageAccessGate>
+      </PageHeader>
     );
   }
 

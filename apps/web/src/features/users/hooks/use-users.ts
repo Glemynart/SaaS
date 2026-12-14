@@ -8,17 +8,19 @@ export const userKeys = {
   invitations: () => [...userKeys.all, 'invitations'] as const,
 };
 
-export function useUsers() {
+export function useUsers(enabled = true) {
   return useQuery({
     queryKey: userKeys.list(),
     queryFn: usersApi.getAll,
+    enabled,
   });
 }
 
-export function useUserInvitations() {
+export function useUserInvitations(enabled = true) {
   return useQuery({
     queryKey: userKeys.invitations(),
     queryFn: usersApi.getInvitations,
+    enabled,
   });
 }
 
