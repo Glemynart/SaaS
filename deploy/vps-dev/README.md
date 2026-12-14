@@ -19,8 +19,9 @@ usan proyectos Compose, redes, volúmenes, puertos e identidades distintos.
   runtime: MATIAS, DIAN y R2 no se configuran, SMTP apunta al Mail Sink local y
   los archivos usan el volumen privado `uploads`. El overlay opcional
   `compose.external-delivery.yaml` agrega una red de salida de propiedad Dusema
-  únicamente a la API con el perfil `external-delivery` y a runners one-shot de
-  preflight; nunca conecta PostgreSQL, Web o Mail Sink a esa red.
+  únicamente a la API con el perfil `external-delivery`. Los runners R2 y OCI
+  viven en archivos Compose independientes y cada uno recibe únicamente la
+  configuración y los secretos de su proveedor; ninguno carga el Compose demo.
 - Redis se omite: el código API de este SHA no tiene un consumidor runtime
   demostrado.
 - La demo usa PostgreSQL 17.11, `staging_migrator` para migraciones y
@@ -84,83 +85,305 @@ credenciales, registros DNS, conexiones de proveedor ni cargos.
    credenciales SMTP Oracle; no usar credenciales de consola/API ni un usuario
    administrador. El administrador OCI debe asignar una política para enviar
    mediante el Approved Sender en su compartimento. La referencia de políticas
-   asigna `SmtpSend` a `APPROVED_SENDER_USE`; el grupo de envío puede empezar
-   con `Allow group '<identity-domain>'/'<smtp-send-group>' to use
-approved-senders in compartment '<email-compartment>'`. No conceder
-   `manage email-family` al usuario runtime. OCI documenta además la política
-   del principal `EmailDelivery` para leer la configuración de correo; configurarla
-   conforme a la guía oficial. La identidad administrativa que crea el dominio,
+   asigna `SmtpSend` a `APPROVED_SENDER_USE`; `use approved-senders` es más
+   acotado que `use email-family`. La política vigente
+   `Allow group email-delivery to use email-family in tenancy` permanece sin
+   cambios y no se considera de mínimo privilegio. Una propuesta para que el
+   administrador IAM evalúe, sin aplicarla en este cambio, es:
+
+   ```text
+   Allow group email-delivery to use approved-senders in compartment <sender-compartment> where target.approved-sender.emailaddress = 'no-reply@dusema.com'
+   ```
+
+   Sustituir el compartimento por el que realmente contiene ese Approved
+   Sender y validar la política con el administrador IAM antes de cambiarla.
+   OCI indica que el filtro de dirección no se aplica a `ListSenders`; este
+   candidato no se ha desplegado ni probado. No conceder `manage email-family`
+   a la identidad runtime. OCI documenta además la política del principal
+   `EmailDelivery` para leer la configuración de correo; configurarla conforme
+   a la guía oficial. La identidad administrativa que crea el dominio,
    DKIM y Approved Sender debe ser separada y limitada al compartimento
    ([referencia de políticas de Email Delivery](https://docs.oracle.com/en-us/iaas/Content/Identity/policyreference/emailpolicyreference.htm)).
    Crear el Email Domain, configurar DKIM con el CNAME generado,
    publicar el SPF correspondiente a la región sin duplicar un registro SPF
    existente, y definir DMARC con un buzón atendido para reportes. Crear y
-   verificar el Approved Sender exacto. El código usa TLS implícito en el
-   puerto 465, que OCI documenta para Email Delivery; el endpoint sigue siendo
-   regional ([guía inicial](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted.htm),
+   verificar el Approved Sender exacto. Para `sa-bogota-1`, esta configuración
+   sigue los valores regionales mostrados por la consola del propietario:
+   puerto 587, `SMTP_SECURE=false` y `SMTP_REQUIRE_TLS=true`. El runtime exige
+   STARTTLS, TLS 1.2 como mínimo y validación de certificado. La página genérica
+   de OCI identifica 465 como el puerto TLS estándar, mientras su diagnóstico
+   de conectividad enumera también 587; no generalizar este puerto a otras
+   regiones y validar una conexión/autenticación real contra el host regional
+   antes de habilitar el servicio ([guía inicial](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted.htm),
    [SMTP](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-Configure_the_SMTP_connection.htm),
+   [puertos de conectividad](https://docs.oracle.com/en-us/iaas/Content/Email/Concepts/troubleshooting.htm),
    [credenciales](https://docs.oracle.com/en-us/iaas/Content/Identity/access/working-with-smtp-credentials.htm),
    [SPF](https://docs.oracle.com/en-us/iaas/Content/Email/Tasks/configurespf.htm),
    [DKIM](https://docs.oracle.com/en-us/iaas/Content/Email/Tasks/configure-dkim-using-the-console.htm),
    [dominio y DMARC](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-create-email-domain.htm)).
-3. **Custodia:** después de la autorización operativa y de preparar el release,
-   guardar cuatro archivos fuera de Git en
-   `/home/ubuntu/dusema-dev-clean/config/external-delivery-secrets/`:
-   `r2-access-key-id`, `r2-secret-access-key`, `oci-smtp-user` y
-   `oci-smtp-password`. El directorio debe ser `root:1000`, modo `0750`; cada
-   archivo debe ser regular, no symlink, `root:1000`, modo `0440`, legible por
-   el usuario de runtime. Guardar solo endpoint, bucket, remitente, host regional,
-   ubicación de secretos e identificador de activación en
-   `config/external-delivery.env` (`ubuntu`, modo `0600`). Nunca poner valores
-   secretos en ese env-file, argumentos de comandos, logs, Git o este chat.
-   Fijar `DUSEMA_EXTERNAL_EGRESS_NETWORK_SOURCE_SHA` una sola vez al release
-   que crea la red y conservar ese valor en actualizaciones posteriores.
-4. **Comprobación de configuración:** `docker compose config --quiet` con
-   `demo.env`, `external-delivery.env` y los tres archivos Compose comprueba el
-   modelo sin iniciar contenedores ni contactar proveedores. No ejecutar el
-   perfil `external-delivery` solo para validar configuración.
-5. **Pruebas externas, cada una autorizada y controlada:** ejecutar primero
-   `delivery-preflight-r2` con `--r2-write` y el nombre exacto del bucket; luego,
-   por separado, `delivery-preflight-oci` con `--smtp-verify
---confirm-smtp-connect`. R2 puede consumir operaciones de la cuota compartida
-   y SMTP intenta una autenticación real. Estos comandos no migran documentos
-   ni envían correo. Después de revisarlos, una prueba de entrega real requiere
-   autorización distinta, destinatario de prueba conocido y medición del
-   resultado; Mail Sink permanece como destino de todo test automatizado.
-   En un checkout ya actualizado mediante el ciclo canónico, como `ubuntu`, la
-   forma reproducible es:
+
+3. **Custodia por proveedor:** usar la raíz fuera de Git
+   `/home/ubuntu/dusema-delivery-preflight`; cada comando crea bajo ella un
+   directorio de laboratorio único con SHA y hora. Mantener cada laboratorio
+   privado (`ubuntu`, `0700`) y cada
+   directorio `secrets` como `root:1000`, `0750`. El laboratorio R2 contiene solo
+   `r2-access-key-id` y `r2-secret-access-key`; el de OCI solo
+   `oci-smtp-user` y `oci-smtp-password`. Cada archivo debe ser regular, no
+   symlink, `root:1000`, modo `0440`. Su entorno no secreto se guarda por
+   separado en `runner.env`, `ubuntu`, modo `0600`. Nunca colocar valores
+   secretos en el env-file, argumentos, logs, Git o chat. No usar el directorio
+   combinado de credenciales del runtime para estas pruebas.
+4. **Contrato de ejecución:** los dos archivos
+   `compose.delivery-preflight-r2.yaml` y
+   `compose.delivery-preflight-oci.yaml` son Compose independientes. Cada uno
+   modela un único servicio, sus dos secretos, una red de egreso propia y sin
+   dependencias, volúmenes ni puertos. El servicio va como UID:GID `1000:1000`,
+   ARM64, sistema de archivos de solo lectura, sin capacidades, con límite de
+   128 MiB y 0,20 CPU, y `restart: no`. Usar una etiqueta de proyecto única por
+   intento. La imagen debe existir localmente como
+   `dusema-dev-clean-api:<SHA>`, construida desde el checkout fijado; cada
+   Compose deriva el tag del mismo `DUSEMA_PREFLIGHT_SHA` y
+   `--pull never` impide buscar una imagen remota.
+   No cargar `compose.yaml`, `compose.demo.yaml`, `compose.external-delivery.yaml`
+   ni `demo.env` al ejecutar un preflight. Compose interpola los archivos de
+   forma independiente y los elementos de nivel superior no se desactivan por
+   perfiles; separar los archivos evita que la configuración de un proveedor
+   exija variables o archivos inertes del otro ([perfiles](https://docs.docker.com/reference/compose-file/profiles/),
+   [interpolación](https://docs.docker.com/reference/compose-file/interpolation/)).
+5. **R2 — procedimiento independiente (requiere autorización explícita para
+   una única escritura de objeto):** la llamada escribe 32 bytes aleatorios,
+   los lee, compara SHA-256 y longitud, elimina el objeto y verifica su ausencia.
+   Usa el bucket dedicado `dusema-dev-private`, el endpoint exacto conservado
+   por el propietario y el token limitado a ese bucket. Son varias operaciones
+   R2 compartidas; detenerse si el uso o el presupuesto acumulado de USD 5 no
+   se puede confirmar. No repetir una ejecución fallida o ambigua. Si informa
+   `R2_CLEANUP_FAILED`, conservar la clave sintética mostrada, no volver a
+   ejecutar el preflight y conciliar/eliminar solo esa clave bajo autorización.
+
+   Ejemplo para ejecutarse manualmente en el host aprobado, después de que el
+   propietario haya introducido los dos secretos de R2 por un canal seguro:
 
    ```bash
    set -Eeuo pipefail
+   set +x
+   SHA='<SHA-40-hex-del-release-aprobado>'
+   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+   SOURCE=/home/ubuntu/dusema-dev-clean/source
+   BASE=/home/ubuntu/dusema-delivery-preflight
+   RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+   LAB="$BASE/r2-${SHA:0:12}-$RUN_ID"
+   ENV_FILE="$LAB/runner.env"
+   SECRETS="$LAB/secrets"
+   IMAGE="dusema-dev-clean-api:$SHA"
+   COMPOSE=()
+   COMPOSE_RUN_STARTED=0
+   cleanup_lab() {
+     local original_status=$? cleanup_status=0
+     trap - EXIT INT TERM HUP
+     if [[ "$COMPOSE_RUN_STARTED" == 1 && ${#COMPOSE[@]} -gt 0 ]]; then
+       set +e
+       "${COMPOSE[@]}" down --remove-orphans >/dev/null
+       cleanup_status=$?
+       set -e
+       if [[ "$cleanup_status" != 0 ]]; then
+         printf '%s\n' 'Compose cleanup failed; preserve this lab and its files, then inspect only this unique project.' >&2
+         exit 1
+       fi
+     fi
+     if ! sudo rm -f -- "$SECRETS/r2-access-key-id" "$SECRETS/r2-secret-access-key" ||
+       ! rm -f -- "$ENV_FILE"; then
+       printf '%s\n' 'Local secret cleanup failed; preserve this lab and inspect its exact paths.' >&2
+       exit 1
+     fi
+     if [[ -d "$SECRETS" ]] && ! sudo rmdir -- "$SECRETS"; then
+       printf '%s\n' 'Secret directory is not empty; preserve this lab and inspect it manually.' >&2
+       exit 1
+     fi
+     if [[ -d "$LAB" ]] && ! rmdir "$LAB"; then
+       printf '%s\n' 'Lab directory is not empty; preserve it and inspect it manually.' >&2
+       exit 1
+     fi
+     exit "$original_status"
+   }
+   trap cleanup_lab EXIT
+   trap 'exit 130' INT
+   trap 'exit 129' HUP
+   trap 'exit 143' TERM
    [[ "$(id -un)" == ubuntu ]]
-   ROOT=/home/ubuntu/dusema-dev-clean
-   SOURCE="$ROOT/source"
-   DEMO_ENV="$ROOT/config/demo.env"
-   EXTERNAL_ENV="$ROOT/config/external-delivery.env"
-   LOCK_FILE="$ROOT/config/.dusema-lifecycle.lock"
-   [[ -f "$LOCK_FILE" && ! -L "$LOCK_FILE" ]]
-   [[ "$(stat -c '%u:%a' "$LOCK_FILE")" == "$(id -u):600" ]]
-   exec {lifecycle_lock_fd}>"$LOCK_FILE"
-   flock -n "$lifecycle_lock_fd"
-   COMPOSE=(docker compose --project-name dusema-dev-clean-demo \
-     --env-file "$DEMO_ENV" --env-file "$EXTERNAL_ENV" \
-     --file "$SOURCE/deploy/local-staging/compose.yaml" \
-     --file "$SOURCE/deploy/vps-dev/compose.demo.yaml" \
-     --file "$SOURCE/deploy/vps-dev/compose.external-delivery.yaml")
-
+   [[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$SHA" ]]
+   DOCKER_CONTEXT="$(docker context show)"
+   DOCKER_ENDPOINT="$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}')"
+   [[ "$DOCKER_ENDPOINT" == unix://* ]]
+   IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+   [[ -n "$IMAGE_ID" ]]
+   [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")" == linux/arm64 ]]
+   printf 'Pinned image: %s %s\n' "$IMAGE" "$IMAGE_ID"
+   if [[ ! -e "$BASE" && ! -L "$BASE" ]]; then mkdir -m 0700 "$BASE"; fi
+   [[ -d "$BASE" && ! -L "$BASE" && "$(stat -c '%u:%a' "$BASE")" == "$(id -u):700" ]]
+   [[ ! -e "$LAB" && ! -L "$LAB" ]]
+   mkdir -m 0700 "$LAB"
+   sudo install -d -o root -g 1000 -m 0750 "$SECRETS"
+   read -r -p 'R2 endpoint (non-secret, exact HTTPS endpoint): ' R2_ENDPOINT
+   [[ "$R2_ENDPOINT" =~ ^https://[A-Fa-f0-9]{32}(\.(eu|us|fedramp))?\.r2\.cloudflarestorage\.com$ ]]
+   cat >"$ENV_FILE" <<EOF
+   DUSEMA_PREFLIGHT_SHA=$SHA
+   DUSEMA_R2_PREFLIGHT_SECRETS_DIR=$SECRETS
+   DUSEMA_R2_ENDPOINT=$R2_ENDPOINT
+   DUSEMA_R2_BUCKET=dusema-dev-private
+   EOF
+   chmod 0600 "$ENV_FILE"
+   sudo install -o root -g 1000 -m 000 /dev/null "$SECRETS/r2-access-key-id"
+   sudo install -o root -g 1000 -m 000 /dev/null "$SECRETS/r2-secret-access-key"
+   PROJECT="dusema-r2-preflight-${SHA:0:12}-$RUN_ID"
+   printf 'LAB=%s PROJECT=%s\n' "$LAB" "$PROJECT"
+   unset DUSEMA_PREFLIGHT_SHA DUSEMA_R2_PREFLIGHT_SECRETS_DIR DUSEMA_R2_ENDPOINT DUSEMA_R2_BUCKET
+   COMPOSE=(docker compose --project-name "$PROJECT" --env-file "$ENV_FILE"
+     --file "$SOURCE/deploy/vps-dev/compose.delivery-preflight-r2.yaml")
    "${COMPOSE[@]}" config --quiet
-   "${COMPOSE[@]}" --profile delivery-preflight-r2 run --rm --no-deps \
-     delivery-preflight-r2 --r2-write \
-     --confirm-r2-bucket=REPLACE_WITH_EXACT_BUCKET_NAME
-   "${COMPOSE[@]}" --profile delivery-preflight-oci run --rm --no-deps \
-     delivery-preflight-oci --smtp-verify --confirm-smtp-connect
+   write_secret() {
+     local prompt="$1" target="$2" value
+     [[ -f "$target" && ! -L "$target" ]]
+     IFS= read -r -s -p "$prompt: " value </dev/tty
+     printf '\n' >/dev/tty
+     printf '%s' "$value" | sudo tee "$target" >/dev/null
+     unset value
+     sudo chmod 0440 "$target"
+   }
+   write_secret 'R2 access key ID' "$SECRETS/r2-access-key-id"
+   write_secret 'R2 secret access key' "$SECRETS/r2-secret-access-key"
+   COMPOSE_RUN_STARTED=1
+   set +e
+   "${COMPOSE[@]}" run --pull never --rm --no-deps delivery-preflight-r2 \
+     --r2-write --confirm-r2-bucket=dusema-dev-private
+   PREFLIGHT_STATUS=$?
+   set -e
+   [[ "$PREFLIGHT_STATUS" == 0 ]]
    ```
 
-   Ejecutar el bloque únicamente bajo el lock de ciclo de vida ya creado por
-   Dusema y después de autorización para las dos operaciones reales. El nombre
-   del bucket no es secreto; nunca sustituir los placeholders con credenciales.
+   El éxito esperado es `R2 round-trip, SHA-256 and cleanup: PASS (...)`. Ante
+   cualquier error, conservar la salida sanitizada, no reintentar y comprobar
+   primero el estado del objeto únicamente si el preflight reporta fallo de
+   limpieza. En ese caso, el proceso retira las credenciales locales al parar el
+   contenedor; cualquier borrado posterior necesita autorización separada y
+   volver a introducir el token de forma segura. No volver a ejecutar el
+   preflight. El trap registra `LAB` y `PROJECT` para inspección. Tras una
+   ejecución normal, elimina los archivos de secreto y `runner.env`; el borrado
+   no garantiza borrado físico seguro. Si `docker compose down` falla, conserva
+   el laboratorio y sus archivos para inspección dirigida.
 
-6. **Activación runtime (bloqueada para la demo persistente actual):** no ejecutar
+6. **OCI — procedimiento independiente (requiere autorización explícita para
+   una única conexión/autenticación SMTP; no envía correo):** el preflight usa el
+   endpoint `smtp.email.sa-bogota-1.oci.oraclecloud.com`, el remitente aprobado
+   `no-reply@dusema.com`, puerto 587, `secure=false` y `requireTLS=true`.
+   Introducir únicamente el usuario y la contraseña SMTP generados para
+   `dusema-dev-smtp`; no usar credenciales de consola/API. No añadir destinatario,
+   MIME ni comando de envío. La salida esperada es
+   `SMTP TLS connection and authentication: PASS (no email sent)`. Detenerse
+   tras cualquier error/timeout; OCI puede limitar fallos de autenticación y no
+   debe repetirse la conexión sin entender la causa.
+
+   ```bash
+   set -Eeuo pipefail
+   set +x
+   SHA='<SHA-40-hex-del-release-aprobado>'
+   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+   SOURCE=/home/ubuntu/dusema-dev-clean/source
+   BASE=/home/ubuntu/dusema-delivery-preflight
+   RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+   LAB="$BASE/oci-${SHA:0:12}-$RUN_ID"
+   ENV_FILE="$LAB/runner.env"
+   SECRETS="$LAB/secrets"
+   IMAGE="dusema-dev-clean-api:$SHA"
+   COMPOSE=()
+   COMPOSE_RUN_STARTED=0
+   cleanup_lab() {
+     local original_status=$? cleanup_status=0
+     trap - EXIT INT TERM HUP
+     if [[ "$COMPOSE_RUN_STARTED" == 1 && ${#COMPOSE[@]} -gt 0 ]]; then
+       set +e
+       "${COMPOSE[@]}" down --remove-orphans >/dev/null
+       cleanup_status=$?
+       set -e
+       if [[ "$cleanup_status" != 0 ]]; then
+         printf '%s\n' 'Compose cleanup failed; preserve this lab and its files, then inspect only this unique project.' >&2
+         exit 1
+       fi
+     fi
+     if ! sudo rm -f -- "$SECRETS/oci-smtp-user" "$SECRETS/oci-smtp-password" ||
+       ! rm -f -- "$ENV_FILE"; then
+       printf '%s\n' 'Local secret cleanup failed; preserve this lab and inspect its exact paths.' >&2
+       exit 1
+     fi
+     if [[ -d "$SECRETS" ]] && ! sudo rmdir -- "$SECRETS"; then
+       printf '%s\n' 'Secret directory is not empty; preserve this lab and inspect it manually.' >&2
+       exit 1
+     fi
+     if [[ -d "$LAB" ]] && ! rmdir "$LAB"; then
+       printf '%s\n' 'Lab directory is not empty; preserve it and inspect it manually.' >&2
+       exit 1
+     fi
+     exit "$original_status"
+   }
+   trap cleanup_lab EXIT
+   trap 'exit 130' INT
+   trap 'exit 129' HUP
+   trap 'exit 143' TERM
+   [[ "$(id -un)" == ubuntu ]]
+   [[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$SHA" ]]
+   DOCKER_CONTEXT="$(docker context show)"
+   DOCKER_ENDPOINT="$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}')"
+   [[ "$DOCKER_ENDPOINT" == unix://* ]]
+   IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+   [[ -n "$IMAGE_ID" ]]
+   [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")" == linux/arm64 ]]
+   printf 'Pinned image: %s %s\n' "$IMAGE" "$IMAGE_ID"
+   if [[ ! -e "$BASE" && ! -L "$BASE" ]]; then mkdir -m 0700 "$BASE"; fi
+   [[ -d "$BASE" && ! -L "$BASE" && "$(stat -c '%u:%a' "$BASE")" == "$(id -u):700" ]]
+   [[ ! -e "$LAB" && ! -L "$LAB" ]]
+   mkdir -m 0700 "$LAB"
+   sudo install -d -o root -g 1000 -m 0750 "$SECRETS"
+   cat >"$ENV_FILE" <<EOF
+   DUSEMA_PREFLIGHT_SHA=$SHA
+   DUSEMA_OCI_PREFLIGHT_SECRETS_DIR=$SECRETS
+   DUSEMA_EXTERNAL_EMAIL_FROM=no-reply@dusema.com
+   DUSEMA_OCI_SMTP_HOST=smtp.email.sa-bogota-1.oci.oraclecloud.com
+   EOF
+   chmod 0600 "$ENV_FILE"
+   sudo install -o root -g 1000 -m 000 /dev/null "$SECRETS/oci-smtp-user"
+   sudo install -o root -g 1000 -m 000 /dev/null "$SECRETS/oci-smtp-password"
+   PROJECT="dusema-oci-preflight-${SHA:0:12}-$RUN_ID"
+   printf 'LAB=%s PROJECT=%s\n' "$LAB" "$PROJECT"
+   unset DUSEMA_PREFLIGHT_SHA DUSEMA_OCI_PREFLIGHT_SECRETS_DIR DUSEMA_EXTERNAL_EMAIL_FROM DUSEMA_OCI_SMTP_HOST
+   COMPOSE=(docker compose --project-name "$PROJECT" --env-file "$ENV_FILE"
+     --file "$SOURCE/deploy/vps-dev/compose.delivery-preflight-oci.yaml")
+   "${COMPOSE[@]}" config --quiet
+   write_secret() {
+     local prompt="$1" target="$2" value
+     [[ -f "$target" && ! -L "$target" ]]
+     IFS= read -r -s -p "$prompt: " value </dev/tty
+     printf '\n' >/dev/tty
+     printf '%s' "$value" | sudo tee "$target" >/dev/null
+     unset value
+     sudo chmod 0440 "$target"
+   }
+   write_secret 'OCI SMTP username' "$SECRETS/oci-smtp-user"
+   write_secret 'OCI SMTP password' "$SECRETS/oci-smtp-password"
+   COMPOSE_RUN_STARTED=1
+   set +e
+   "${COMPOSE[@]}" run --pull never --rm --no-deps delivery-preflight-oci \
+     --smtp-verify --confirm-smtp-connect
+   PREFLIGHT_STATUS=$?
+   set -e
+   [[ "$PREFLIGHT_STATUS" == 0 ]]
+   ```
+
+   Al terminar, retirar solo los archivos `oci-smtp-user`,
+   `oci-smtp-password` y `runner.env` de ese laboratorio; no dejar credenciales
+   SMTP en la demo. El borrado no garantiza eliminación física segura. Ninguno
+   de estos comandos inicia el runtime externo ni modifica PostgreSQL, Web,
+   Mail Sink, volúmenes de la demo, DNS, IAM o credenciales del proveedor.
+
+7. **Activación runtime (bloqueada para la demo persistente actual):** no ejecutar
    el comando siguiente en la demo mientras exista el bloqueo de compatibilidad
    de `uploads` indicado abajo. Solo podría considerarse en un entorno vacío o
    después de resolverlo mediante un cambio y validación aprobados. Si esa

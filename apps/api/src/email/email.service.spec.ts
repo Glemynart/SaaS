@@ -43,7 +43,7 @@ describe('EmailService', () => {
         user: 'smtp-user',
         pass: 'smtp-password',
       },
-      tls: { minVersion: 'TLSv1.2' },
+      tls: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
     });
     expect(service.getReadiness()).toEqual({ status: 'up' });
   });
@@ -127,7 +127,34 @@ describe('EmailService', () => {
         port: 465,
         secure: true,
         requireTLS: false,
-        tls: { minVersion: 'TLSv1.2' },
+        tls: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
+      }),
+    );
+    expect(service.getReadiness()).toEqual({ status: 'up' });
+  });
+
+  it('uses mandatory STARTTLS on the configured OCI 587 endpoint with certificate validation', () => {
+    mockTransport(jest.fn());
+    const service = createService({
+      ...smtpConfig(),
+      appEnvironment: 'staging',
+      'email.fakeStagingSmtp': false,
+      'email.requireReal': true,
+      'email.smtp.host': 'smtp.email.sa-bogota-1.oci.oraclecloud.com',
+      'email.smtp.port': 587,
+      'email.smtp.secure': false,
+      'email.smtp.requireTls': true,
+    });
+
+    service.onModuleInit();
+
+    expect(createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: 'smtp.email.sa-bogota-1.oci.oraclecloud.com',
+        port: 587,
+        secure: false,
+        requireTLS: true,
+        tls: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
       }),
     );
     expect(service.getReadiness()).toEqual({ status: 'up' });

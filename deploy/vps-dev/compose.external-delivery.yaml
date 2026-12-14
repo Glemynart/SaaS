@@ -1,9 +1,3 @@
-x-external-delivery-bounded-logs: &external_delivery_bounded_logs
-  driver: json-file
-  options:
-    max-size: 10m
-    max-file: '3'
-
 services:
   api:
     profiles: [external-delivery]
@@ -23,11 +17,11 @@ services:
       EMAIL_FROM: ${DUSEMA_EXTERNAL_EMAIL_FROM:?Set DUSEMA_EXTERNAL_EMAIL_FROM to an approved sender}
       EMAIL_FROM_NAME: Dusema
       EMAIL_SMTP_HOST: ${DUSEMA_OCI_SMTP_HOST:?Set DUSEMA_OCI_SMTP_HOST from the OCI regional configuration}
-      EMAIL_SMTP_PORT: '465'
+      EMAIL_SMTP_PORT: '587'
       EMAIL_SMTP_USER_FILE: /run/secrets/oci-smtp-user
       EMAIL_SMTP_PASSWORD_FILE: /run/secrets/oci-smtp-password
-      EMAIL_SMTP_SECURE: 'true'
-      EMAIL_SMTP_REQUIRE_TLS: 'false'
+      EMAIL_SMTP_SECURE: 'false'
+      EMAIL_SMTP_REQUIRE_TLS: 'true'
       DUSEMA_ENVIRONMENT_ID: dusema-dev-clean-demo
       DUSEMA_EXTERNAL_DELIVERY_CONFIRMATION: ${DUSEMA_EXTERNAL_DELIVERY_CONFIRMATION:?Explicit external-delivery confirmation is required}
     secrets:
@@ -45,75 +39,6 @@ services:
 
   web:
     profiles: [external-delivery]
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
-
-  delivery-preflight-r2:
-    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
-    platform: linux/arm64
-    profiles: [delivery-preflight-r2]
-    user: '1000:1000'
-    entrypoint: ['node', 'apps/api/dist/src/ops/delivery-preflight-cli.js']
-    environment:
-      APP_ENVIRONMENT: staging
-      NODE_ENV: production
-      STAGING_SECRET_FILE_OWNER_UID: '0'
-      STAGING_SECRET_FILE_GROUP_GID: '1000'
-      R2_ENDPOINT: ${DUSEMA_R2_ENDPOINT:?Set DUSEMA_R2_ENDPOINT}
-      R2_BUCKET: ${DUSEMA_R2_BUCKET:?Set DUSEMA_R2_BUCKET}
-      R2_ACCESS_KEY_ID_FILE: /run/secrets/r2-access-key-id
-      R2_SECRET_ACCESS_KEY_FILE: /run/secrets/r2-secret-access-key
-    secrets:
-      - r2-access-key-id
-      - r2-secret-access-key
-    networks: [external_egress]
-    restart: 'no'
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m,mode=1777
-    security_opt:
-      - no-new-privileges:true
-    cap_drop: [ALL]
-    mem_limit: 128m
-    cpus: 0.20
-    logging: *external_delivery_bounded_logs
-    labels:
-      com.dusema.owner: dusema-dev-clean
-      com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}
-
-  delivery-preflight-oci:
-    image: ${DUSEMA_API_IMAGE:?Set DUSEMA_API_IMAGE}
-    platform: linux/arm64
-    profiles: [delivery-preflight-oci]
-    user: '1000:1000'
-    entrypoint: ['node', 'apps/api/dist/src/ops/delivery-preflight-cli.js']
-    environment:
-      APP_ENVIRONMENT: staging
-      NODE_ENV: production
-      STAGING_SECRET_FILE_OWNER_UID: '0'
-      STAGING_SECRET_FILE_GROUP_GID: '1000'
-      EMAIL_FROM: ${DUSEMA_EXTERNAL_EMAIL_FROM:?Set DUSEMA_EXTERNAL_EMAIL_FROM}
-      EMAIL_SMTP_HOST: ${DUSEMA_OCI_SMTP_HOST:?Set DUSEMA_OCI_SMTP_HOST}
-      EMAIL_SMTP_PORT: '465'
-      EMAIL_SMTP_USER_FILE: /run/secrets/oci-smtp-user
-      EMAIL_SMTP_PASSWORD_FILE: /run/secrets/oci-smtp-password
-      EMAIL_SMTP_SECURE: 'true'
-      EMAIL_SMTP_REQUIRE_TLS: 'false'
-    secrets:
-      - oci-smtp-user
-      - oci-smtp-password
-    networks: [external_egress]
-    restart: 'no'
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m,mode=1777
-    security_opt:
-      - no-new-privileges:true
-    cap_drop: [ALL]
-    mem_limit: 128m
-    cpus: 0.20
-    logging: *external_delivery_bounded_logs
     labels:
       com.dusema.owner: dusema-dev-clean
       com.dusema.source-sha: ${DUSEMA_SOURCE_SHA:?Set DUSEMA_SOURCE_SHA}

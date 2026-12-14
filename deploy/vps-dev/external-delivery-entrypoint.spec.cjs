@@ -26,10 +26,10 @@ function validEnvironment() {
     EMAIL_FAKE_STAGING_SMTP: 'false',
     R2_ENDPOINT: `https://${'a'.repeat(32)}.r2.cloudflarestorage.com`,
     R2_BUCKET: 'dusema-test-private-bucket',
-    EMAIL_SMTP_HOST: 'smtp.email.us-ashburn-1.oci.oraclecloud.com',
-    EMAIL_SMTP_PORT: '465',
-    EMAIL_SMTP_SECURE: 'true',
-    EMAIL_SMTP_REQUIRE_TLS: 'false',
+    EMAIL_SMTP_HOST: 'smtp.email.sa-bogota-1.oci.oraclecloud.com',
+    EMAIL_SMTP_PORT: '587',
+    EMAIL_SMTP_SECURE: 'false',
+    EMAIL_SMTP_REQUIRE_TLS: 'true',
     EMAIL_FROM: 'no-reply@example.test',
     ...SECRET_PATHS,
   };
@@ -69,7 +69,13 @@ test('rejects missing confirmation, wrong target, local defaults and plaintext c
       env.R2_ENDPOINT = 'https://attacker.invalid';
     },
     (env) => {
-      env.EMAIL_SMTP_PORT = '587';
+      env.EMAIL_SMTP_PORT = '465';
+    },
+    (env) => {
+      env.EMAIL_SMTP_SECURE = 'true';
+    },
+    (env) => {
+      env.EMAIL_SMTP_REQUIRE_TLS = 'false';
     },
     (env) => {
       env.EMAIL_FROM = 'sender@example.test\nBcc: attacker@example.test';
