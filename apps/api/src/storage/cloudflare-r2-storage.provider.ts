@@ -240,7 +240,7 @@ export class CloudflareR2StorageProvider implements StorageProvider {
 
   async list(prefix: string): Promise<StorageObjectMetadata[]> {
     this.validateConfiguration();
-    this.validateKey(prefix);
+    this.validateKey(prefix, true);
 
     const credentials = createR2TenantPrefixCredentials({
       endpoint: this.endpoint!,
@@ -305,17 +305,26 @@ export class CloudflareR2StorageProvider implements StorageProvider {
     await this.exists('__health__/storage-probe');
   }
 
-  private validateKey(key: string): void {
+  private validateKey(key: string, isPrefix = false): void {
     if (!key || key.trim() === '') {
       throw new InvalidStorageKeyError(key, 'la key está vacía');
     }
 
-    const cleaned = key.replace(/\\/g, '/').replace(/^\/+/, '');
-    const segments = cleaned.split('/').filter((segment) => segment.length > 0);
-    if (segments.length === 0 || segments.some((segment) => segment === '..')) {
+    const rawSegments = key.split('/');
+    if (isPrefix && key.endsWith('/')) rawSegments.pop();
+    if (
+      key.startsWith('/') ||
+      key.includes('\\') ||
+      (isPrefix && !key.endsWith('/')) ||
+      rawSegments.length === 0 ||
+      rawSegments.some(
+        (segment) =>
+          segment.length === 0 || segment === '.' || segment === '..',
+      )
+    ) {
       throw new InvalidStorageKeyError(
         key,
-        'no resuelve a una key lógica válida',
+        'la key debe usar segmentos relativos, canónicos y no ambiguos',
       );
     }
   }

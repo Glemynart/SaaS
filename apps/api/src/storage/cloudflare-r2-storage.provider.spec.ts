@@ -79,6 +79,35 @@ describe('CloudflareR2StorageProvider', () => {
     );
   });
 
+  it.each([
+    ['/tenants/tenant-a/document.pdf'],
+    ['tenants\\tenant-a\\document.pdf'],
+    ['tenants//tenant-a/document.pdf'],
+    ['tenants/./tenant-a/document.pdf'],
+    ['tenants/tenant-a/../tenant-b/document.pdf'],
+    ['tenants/tenant-a/document.pdf/'],
+  ])(
+    'rechaza keys de objeto no canónicas antes de llamar R2: %s',
+    async (key) => {
+      const provider = new CloudflareR2StorageProvider();
+
+      await expect(provider.get(key)).rejects.toThrow('storageKey inválida');
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['/tenants/11111111-2222-4333-8444-555555555555/pila-exports/'],
+    ['tenants//11111111-2222-4333-8444-555555555555/pila-exports/'],
+    ['tenants/./11111111-2222-4333-8444-555555555555/pila-exports/'],
+    ['tenants/11111111-2222-4333-8444-555555555555/pila-exports'],
+  ])('rechaza prefijos R2 no canónicos: %s', async (prefix) => {
+    const provider = new CloudflareR2StorageProvider();
+
+    await expect(provider.list(prefix)).rejects.toThrow('storageKey inválida');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('lee dentro de un prefijo tenant con un cliente temporal distinto del cliente general', async () => {
     const body = Buffer.from('private tenant object');
     send.mockResolvedValueOnce({
