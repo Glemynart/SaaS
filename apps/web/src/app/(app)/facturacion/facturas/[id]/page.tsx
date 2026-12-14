@@ -21,6 +21,7 @@ import type {
   CustomerReceiptMethod,
   InvoiceReceiptApplication,
 } from '@/features/billing/services/billing-api';
+import { currentBillingBusinessDate } from '@/features/billing/lib/business-date';
 import {
   customerReceiptRequestHash,
   legacyCustomerReceiptRequestHash,
@@ -36,11 +37,6 @@ function cop(n: number) {
     currency: 'COP',
     minimumFractionDigits: 0,
   }).format(n);
-}
-
-function localToday() {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
 function calendarDate(value: string) {
@@ -90,7 +86,7 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
   const receiptSubmissionInFlight = useRef(false);
 
   useEffect(() => {
-    setFechaRecibo((current) => current || localToday());
+    setFechaRecibo((current) => current || currentBillingBusinessDate());
   }, []);
 
   useEffect(() => {
@@ -464,12 +460,14 @@ export default function FacturaDetailPage({ params }: { params: Promise<{ id: st
                   <span className="text-muted-foreground">Estado</span>
                   <strong
                     className={
-                      inv.fechaVencimiento.slice(0, 10) < localToday()
+                      inv.fechaVencimiento.slice(0, 10) < currentBillingBusinessDate()
                         ? 'text-destructive'
                         : 'text-foreground'
                     }
                   >
-                    {inv.fechaVencimiento.slice(0, 10) < localToday() ? 'Vencida' : 'Al día'}
+                    {inv.fechaVencimiento.slice(0, 10) < currentBillingBusinessDate()
+                      ? 'Vencida'
+                      : 'Al día'}
                   </strong>
                 </>
               )}
