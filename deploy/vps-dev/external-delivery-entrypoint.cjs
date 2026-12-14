@@ -60,11 +60,11 @@ function validateExternalDeliveryEnvironment(environment, args) {
     return 'OCI regional SMTP endpoint is invalid';
   }
   if (
-    environment.EMAIL_SMTP_PORT !== '465' ||
-    environment.EMAIL_SMTP_SECURE !== 'true' ||
-    environment.EMAIL_SMTP_REQUIRE_TLS !== 'false'
+    environment.EMAIL_SMTP_PORT !== '587' ||
+    environment.EMAIL_SMTP_SECURE !== 'false' ||
+    environment.EMAIL_SMTP_REQUIRE_TLS !== 'true'
   ) {
-    return 'SMTP must use implicit TLS on port 465';
+    return 'SMTP must use mandatory STARTTLS on port 587';
   }
   if (
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(environment.EMAIL_FROM ?? '') ||

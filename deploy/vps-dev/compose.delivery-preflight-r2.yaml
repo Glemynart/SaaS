@@ -1,0 +1,54 @@
+x-delivery-preflight-bounded-logs: &delivery_preflight_bounded_logs
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
+services:
+  delivery-preflight-r2:
+    image: dusema-dev-clean-api:${DUSEMA_PREFLIGHT_SHA:?Set the exact 40-character source SHA}
+    platform: linux/arm64
+    user: '1000:1000'
+    entrypoint: ['node', 'apps/api/dist/src/ops/delivery-preflight-cli.js']
+    environment:
+      APP_ENVIRONMENT: staging
+      NODE_ENV: production
+      STAGING_SECRET_FILE_OWNER_UID: '0'
+      STAGING_SECRET_FILE_GROUP_GID: '1000'
+      R2_ENDPOINT: ${DUSEMA_R2_ENDPOINT:?Set the exact private bucket account endpoint}
+      R2_BUCKET: ${DUSEMA_R2_BUCKET:?Set the exact private test bucket}
+      R2_ACCESS_KEY_ID_FILE: /run/secrets/r2-access-key-id
+      R2_SECRET_ACCESS_KEY_FILE: /run/secrets/r2-secret-access-key
+    secrets:
+      - r2-access-key-id
+      - r2-secret-access-key
+    networks: [external_egress]
+    restart: 'no'
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 128m
+    cpus: 0.20
+    logging: *delivery_preflight_bounded_logs
+    labels:
+      com.dusema.owner: dusema-delivery-preflight
+      com.dusema.source-sha: ${DUSEMA_PREFLIGHT_SHA:?Set the exact 40-character source SHA}
+      com.dusema.preflight.provider: r2
+
+secrets:
+  r2-access-key-id:
+    file: ${DUSEMA_R2_PREFLIGHT_SECRETS_DIR:?Set the isolated R2 secret directory}/r2-access-key-id
+  r2-secret-access-key:
+    file: ${DUSEMA_R2_PREFLIGHT_SECRETS_DIR:?Set the isolated R2 secret directory}/r2-secret-access-key
+
+networks:
+  external_egress:
+    driver: bridge
+    internal: false
+    labels:
+      com.dusema.owner: dusema-delivery-preflight
+      com.dusema.source-sha: ${DUSEMA_PREFLIGHT_SHA:?Set the exact 40-character source SHA}
+      com.dusema.preflight.provider: r2

@@ -128,7 +128,7 @@ export class EmailService implements OnModuleInit {
         user: smtpUser,
         pass: smtpPassword,
       },
-      tls: { minVersion: 'TLSv1.2' },
+      tls: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
     });
     this.logger.log(`EmailService listo — from: ${this.from}`);
   }

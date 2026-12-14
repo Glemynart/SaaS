@@ -332,10 +332,10 @@ describe('delivery preflight', () => {
 
       expect(factory).toHaveBeenCalledWith(
         expect.objectContaining({
-          host: 'smtp.email.us-ashburn-1.oci.oraclecloud.com',
+          host: 'smtp.email.sa-bogota-1.oci.oraclecloud.com',
           secure: false,
           requireTLS: true,
-          tls: { minVersion: 'TLSv1.2' },
+          tls: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
           auth: {
             user: 'file-backed-smtp-user',
             pass: 'file-backed-smtp-password',
@@ -482,7 +482,7 @@ function r2Environment(): NodeJS.ProcessEnv {
 
 function smtpEnvironment(): NodeJS.ProcessEnv {
   return {
-    EMAIL_SMTP_HOST: 'smtp.email.us-ashburn-1.oci.oraclecloud.com',
+    EMAIL_SMTP_HOST: 'smtp.email.sa-bogota-1.oci.oraclecloud.com',
     EMAIL_SMTP_PORT: '587',
     EMAIL_SMTP_USER: 'smtp-user',
     EMAIL_SMTP_PASSWORD: 'smtp-password',

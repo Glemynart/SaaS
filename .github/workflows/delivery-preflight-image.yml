@@ -4,26 +4,36 @@ on:
   pull_request:
     paths:
       - 'apps/api/src/ops/delivery-preflight*.ts'
+      - 'apps/api/src/email/email.service.ts'
+      - 'apps/api/src/email/email.service.spec.ts'
       - 'apps/api/scripts/delivery-preflight.ts'
       - 'apps/api/src/config/secret-files.ts'
       - 'deploy/Dockerfile.api'
       - 'deploy/vps-dev/compose.external-delivery.yaml'
+      - 'deploy/vps-dev/compose.delivery-preflight-r2.yaml'
+      - 'deploy/vps-dev/compose.delivery-preflight-oci.yaml'
       - 'deploy/vps-dev/external-delivery-entrypoint.cjs'
       - 'deploy/vps-dev/external-delivery-entrypoint.spec.cjs'
       - 'deploy/vps-dev/verify-compose-contract.cjs'
+      - 'deploy/vps-dev/README.md'
       - '.github/workflows/delivery-preflight-image.yml'
   push:
     branches:
       - main
     paths:
       - 'apps/api/src/ops/delivery-preflight*.ts'
+      - 'apps/api/src/email/email.service.ts'
+      - 'apps/api/src/email/email.service.spec.ts'
       - 'apps/api/scripts/delivery-preflight.ts'
       - 'apps/api/src/config/secret-files.ts'
       - 'deploy/Dockerfile.api'
       - 'deploy/vps-dev/compose.external-delivery.yaml'
+      - 'deploy/vps-dev/compose.delivery-preflight-r2.yaml'
+      - 'deploy/vps-dev/compose.delivery-preflight-oci.yaml'
       - 'deploy/vps-dev/external-delivery-entrypoint.cjs'
       - 'deploy/vps-dev/external-delivery-entrypoint.spec.cjs'
       - 'deploy/vps-dev/verify-compose-contract.cjs'
+      - 'deploy/vps-dev/README.md'
       - '.github/workflows/delivery-preflight-image.yml'
 
 permissions:

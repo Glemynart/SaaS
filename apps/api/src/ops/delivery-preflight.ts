@@ -23,7 +23,7 @@ export interface SmtpPreflightTransportOptions {
   secure: boolean;
   requireTLS: boolean;
   auth: { user: string; pass: string };
-  tls: { minVersion: 'TLSv1.2' };
+  tls: { minVersion: 'TLSv1.2'; rejectUnauthorized: true };
   connectionTimeout: number;
   greetingTimeout: number;
   socketTimeout: number;
@@ -235,7 +235,7 @@ export async function verifySmtpAccess(
     secure: secure === 'true',
     requireTLS: requireTls === 'true',
     auth: { user, pass: password },
-    tls: { minVersion: 'TLSv1.2' },
+    tls: { minVersion: 'TLSv1.2', rejectUnauthorized: true },
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
     socketTimeout: 15_000,

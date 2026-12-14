@@ -231,7 +231,10 @@ function assertExternalDeliveryContract(model, secretDirectory) {
       apiEnvironment.DUSEMA_EXTERNAL_DELIVERY_CONFIRMATION === 'ENABLE_R2_AND_OCI_FOR_DUSEMA_DEV' &&
       apiEnvironment.STORAGE_PROVIDER === 'r2' &&
       apiEnvironment.REQUIRE_REAL_EMAIL === 'true' &&
-      apiEnvironment.EMAIL_FAKE_STAGING_SMTP === 'false',
+      apiEnvironment.EMAIL_FAKE_STAGING_SMTP === 'false' &&
+      apiEnvironment.EMAIL_SMTP_PORT === '587' &&
+      apiEnvironment.EMAIL_SMTP_SECURE === 'false' &&
+      apiEnvironment.EMAIL_SMTP_REQUIRE_TLS === 'true',
     'External delivery startup lacks its exact environment marker and opt-in requirements.',
   );
   assert(
@@ -242,6 +245,29 @@ function assertExternalDeliveryContract(model, secretDirectory) {
       noPlaintextSecrets(apiEnvironment),
     'External runtime secrets must be file-backed and absent from plaintext environment entries.',
   );
+  assert(
+    secretSources(api).sort().join(',') ===
+      ['oci-smtp-password', 'oci-smtp-user', 'r2-access-key-id', 'r2-secret-access-key'].join(','),
+    'External runtime must mount only its four file-backed provider credentials.',
+  );
+  for (const secretName of [
+    'r2-access-key-id',
+    'r2-secret-access-key',
+    'oci-smtp-user',
+    'oci-smtp-password',
+  ]) {
+    const source = model.secrets?.[secretName]?.file;
+    assert(
+      typeof source === 'string' &&
+        path.dirname(source) === secretDirectory &&
+        path.basename(source) === secretName,
+      `${secretName} must come from its dedicated secret file directory.`,
+    );
+    if (process.platform === 'linux') {
+      const mode = fs.statSync(source).mode & 0o777;
+      assert(mode === 0o440, `${secretName} synthetic secret file mode must be 0440.`);
+    }
+  }
   assert(
     apiNetworks.join(',') === 'database,external_egress,frontend' &&
       Object.keys(api.depends_on ?? {}).join(',') === 'postgres' &&
@@ -271,71 +297,143 @@ function assertExternalDeliveryContract(model, secretDirectory) {
     'Web must remain on the private frontend network only.',
   );
 
-  for (const [serviceName, expectedSecrets, forbiddenNames] of [
-    [
-      'delivery-preflight-r2',
-      ['r2-access-key-id', 'r2-secret-access-key'],
-      ['EMAIL_SMTP_USER_FILE', 'EMAIL_SMTP_PASSWORD_FILE'],
-    ],
-    [
-      'delivery-preflight-oci',
-      ['oci-smtp-password', 'oci-smtp-user'],
-      ['R2_ACCESS_KEY_ID_FILE', 'R2_SECRET_ACCESS_KEY_FILE'],
-    ],
-  ]) {
-    const service = model.services?.[serviceName];
-    assert(service, `${serviceName} one-shot runner is missing.`);
-    const env = service.environment ?? {};
-    assert(
-      service.profiles?.includes(serviceName) &&
-        service.restart === 'no' &&
-        service.read_only === true &&
-        service.security_opt?.includes('no-new-privileges:true') &&
-        service.cap_drop?.includes('ALL') &&
-        service.user === '1000:1000' &&
-        serviceNetworkNames(service).join(',') === 'external_egress' &&
-        !(service.ports ?? []).length &&
-        Object.keys(service.depends_on ?? {}).length === 0,
-      `${serviceName} must be an isolated, unprivileged, one-shot operation with no published ports.`,
-    );
-    assert(
-      secretSources(service).join(',') === expectedSecrets.join(',') &&
-        noPlaintextSecrets(env) &&
-        forbiddenNames.every((name) => !Object.hasOwn(env, name)),
-      `${serviceName} receives secrets outside its provider-specific minimum scope.`,
-    );
-    assert(
-      service.entrypoint?.join(' ') === 'node apps/api/dist/src/ops/delivery-preflight-cli.js' &&
-        !service.command,
-      `${serviceName} must run the bundled CLI with no default operation flags.`,
-    );
-  }
-
-  for (const secretName of [
-    'r2-access-key-id',
-    'r2-secret-access-key',
-    'oci-smtp-user',
-    'oci-smtp-password',
-  ]) {
-    const source = model.secrets?.[secretName]?.file;
-    assert(
-      typeof source === 'string' &&
-        path.dirname(source) === secretDirectory &&
-        path.basename(source) === secretName,
-      `${secretName} must come from its dedicated secret file directory.`,
-    );
-    if (process.platform === 'linux') {
-      const mode = fs.statSync(source).mode & 0o777;
-      assert(mode === 0o440, `${secretName} synthetic secret file mode must be 0440.`);
-    }
-  }
-
   assert(
     model.networks.frontend.internal === true &&
       model.networks.database.internal === true &&
       model.networks.mail.internal === true,
     'External delivery must not change the existing internal networks.',
   );
+}
+
+function assertStandaloneDeliveryPreflight(
+  model,
+  {
+    provider,
+    serviceName,
+    expectedSecrets,
+    secretDirectory,
+    sourceSha,
+    image,
+  },
+) {
+  const service = model.services?.[serviceName];
+  const network = model.networks?.external_egress;
+  const secretSources = (serviceValue) =>
+    (serviceValue?.secrets ?? [])
+      .map((secret) => (typeof secret === 'string' ? secret : secret.source))
+      .sort();
+  const expectedEnvironmentKeys =
+    provider === 'r2'
+      ? [
+          'APP_ENVIRONMENT',
+          'NODE_ENV',
+          'R2_ACCESS_KEY_ID_FILE',
+          'R2_BUCKET',
+          'R2_ENDPOINT',
+          'R2_SECRET_ACCESS_KEY_FILE',
+          'STAGING_SECRET_FILE_GROUP_GID',
+          'STAGING_SECRET_FILE_OWNER_UID',
+        ]
+      : [
+          'APP_ENVIRONMENT',
+          'EMAIL_FROM',
+          'EMAIL_SMTP_HOST',
+          'EMAIL_SMTP_PASSWORD_FILE',
+          'EMAIL_SMTP_PORT',
+          'EMAIL_SMTP_REQUIRE_TLS',
+          'EMAIL_SMTP_SECURE',
+          'EMAIL_SMTP_USER_FILE',
+          'NODE_ENV',
+          'STAGING_SECRET_FILE_GROUP_GID',
+          'STAGING_SECRET_FILE_OWNER_UID',
+        ];
+  assert(
+    Object.keys(model.services ?? {}).join(',') === serviceName,
+    `${serviceName} Compose file must model only its own one-shot runner.`,
+  );
+  assert(service, `${serviceName} one-shot runner is missing.`);
+  const env = service.environment ?? {};
+  assert(
+    service.image === image &&
+      /^[0-9a-f]{40}$/u.test(sourceSha) &&
+      image === `dusema-dev-clean-api:${sourceSha}` &&
+      service.platform === 'linux/arm64' &&
+      service.user === '1000:1000' &&
+      service.entrypoint?.join(' ') === 'node apps/api/dist/src/ops/delivery-preflight-cli.js' &&
+      !service.command &&
+      service.restart === 'no' &&
+      service.read_only === true &&
+      service.security_opt?.includes('no-new-privileges:true') &&
+      service.cap_drop?.includes('ALL') &&
+      service.mem_limit === '128m' &&
+      Number(service.cpus) === 0.2 &&
+      service.tmpfs?.includes('/tmp:size=16m,mode=1777') &&
+      serviceNetworkNames(service).join(',') === 'external_egress' &&
+      !(service.ports ?? []).length &&
+      !(service.volumes ?? []).length &&
+      Object.keys(service.depends_on ?? {}).length === 0 &&
+      !service.privileged &&
+      !service.build &&
+      service.logging?.driver === 'json-file' &&
+      service.logging?.options?.['max-size'] === '10m' &&
+      service.logging?.options?.['max-file'] === '3',
+    `${serviceName} must be a restricted, isolated, one-shot ARM64 runner.`,
+  );
+  assert(
+    Object.keys(env).sort().join(',') === expectedEnvironmentKeys.join(',') &&
+      env.APP_ENVIRONMENT === 'staging' &&
+      env.NODE_ENV === 'production' &&
+      env.STAGING_SECRET_FILE_OWNER_UID === '0' &&
+      env.STAGING_SECRET_FILE_GROUP_GID === '1000' &&
+      (provider !== 'r2' ||
+        (env.R2_ENDPOINT === `https://${'a'.repeat(32)}.r2.cloudflarestorage.com` &&
+          env.R2_BUCKET === 'dusema-contract-r2-bucket')) &&
+      (provider !== 'oci' ||
+        (env.EMAIL_SMTP_HOST === 'smtp.email.sa-bogota-1.oci.oraclecloud.com' &&
+          env.EMAIL_SMTP_PORT === '587' &&
+          env.EMAIL_SMTP_SECURE === 'false' &&
+          env.EMAIL_SMTP_REQUIRE_TLS === 'true' &&
+          env.EMAIL_FROM === 'no-reply@example.test')) &&
+      !(provider === 'r2' && Object.keys(env).some((key) => key.startsWith('EMAIL_'))) &&
+      !(provider === 'oci' && Object.keys(env).some((key) => key.startsWith('R2_'))),
+    `${serviceName} must require only its provider's configuration and its standard runtime identity.`,
+  );
+  assert(
+    secretSources(service).join(',') === [...expectedSecrets].sort().join(',') &&
+      Object.keys(model.secrets ?? {}).sort().join(',') === [...expectedSecrets].sort().join(','),
+    `${serviceName} Compose file must declare only its own two credential files.`,
+  );
+  assert(
+    network &&
+      network.driver === 'bridge' &&
+      network.internal === false &&
+      network.external !== true &&
+      network.labels?.['com.dusema.owner'] === 'dusema-delivery-preflight' &&
+      network.labels?.['com.dusema.source-sha'] === sourceSha &&
+      network.labels?.['com.dusema.preflight.provider'] === provider &&
+      Object.keys(model.networks ?? {}).join(',') === 'external_egress' &&
+      Object.keys(model.volumes ?? {}).length === 0,
+    `${serviceName} must use only its own disposable outbound network and no named volumes.`,
+  );
+  assert(
+    service.labels?.['com.dusema.owner'] === 'dusema-delivery-preflight' &&
+      service.labels?.['com.dusema.source-sha'] === sourceSha &&
+      service.labels?.['com.dusema.preflight.provider'] === provider,
+    `${serviceName} must carry a provider-specific ownership and source identity.`,
+  );
+  for (const secretName of expectedSecrets) {
+    const source = model.secrets?.[secretName]?.file;
+    assert(
+      typeof source === 'string' &&
+        path.dirname(source) === secretDirectory &&
+        path.basename(source) === secretName,
+      `${secretName} must come from the isolated ${provider} secret directory.`,
+    );
+    if (process.platform === 'linux') {
+      const mode = fs.statSync(source).mode & 0o777;
+      assert(mode === 0o440, `${secretName} synthetic secret file mode must be 0440.`);
+    }
+  }
 }
 
 function assertLabels(model, label, owner, networkSourceSha = sha) {
@@ -627,9 +725,13 @@ try {
   const demoSecrets = path.join(temporaryRoot, 'demo-secrets');
   const validationSecrets = path.join(temporaryRoot, 'validation-secrets');
   const externalDeliverySecrets = path.join(temporaryRoot, 'external-delivery-secrets');
+  const r2PreflightSecrets = path.join(temporaryRoot, 'r2-preflight-secrets');
+  const ociPreflightSecrets = path.join(temporaryRoot, 'oci-preflight-secrets');
   fs.mkdirSync(demoSecrets, { mode: 0o700 });
   fs.mkdirSync(validationSecrets, { mode: 0o700 });
   fs.mkdirSync(externalDeliverySecrets, { mode: 0o700 });
+  fs.mkdirSync(r2PreflightSecrets, { mode: 0o700 });
+  fs.mkdirSync(ociPreflightSecrets, { mode: 0o700 });
   for (const directory of [demoSecrets, validationSecrets]) {
     for (const name of secretNames) {
       fs.writeFileSync(path.join(directory, name), 'synthetic-contract-placeholder', {
@@ -649,6 +751,16 @@ try {
     'oci-smtp-password',
   ]) {
     fs.writeFileSync(path.join(externalDeliverySecrets, name), 'synthetic-only-placeholder', {
+      mode: 0o440,
+    });
+  }
+  for (const name of ['r2-access-key-id', 'r2-secret-access-key']) {
+    fs.writeFileSync(path.join(r2PreflightSecrets, name), 'synthetic-r2-placeholder', {
+      mode: 0o440,
+    });
+  }
+  for (const name of ['oci-smtp-user', 'oci-smtp-password']) {
+    fs.writeFileSync(path.join(ociPreflightSecrets, name), 'synthetic-oci-placeholder', {
       mode: 0o440,
     });
   }
@@ -698,9 +810,25 @@ try {
     DUSEMA_R2_ENDPOINT: `https://${'a'.repeat(32)}.r2.cloudflarestorage.com`,
     DUSEMA_R2_BUCKET: 'dusema-contract-private-bucket',
     DUSEMA_EXTERNAL_EMAIL_FROM: 'no-reply@example.test',
-    DUSEMA_OCI_SMTP_HOST: 'smtp.email.us-ashburn-1.oci.oraclecloud.com',
+    DUSEMA_OCI_SMTP_HOST: 'smtp.email.sa-bogota-1.oci.oraclecloud.com',
     DUSEMA_EXTERNAL_DELIVERY_CONFIRMATION: 'ENABLE_R2_AND_OCI_FOR_DUSEMA_DEV',
     DUSEMA_EXTERNAL_EGRESS_NETWORK_SOURCE_SHA: sha,
+  });
+
+  const r2PreflightEnv = path.join(temporaryRoot, 'r2-preflight.env');
+  writeEnv(r2PreflightEnv, {
+    DUSEMA_PREFLIGHT_SHA: sha,
+    DUSEMA_R2_PREFLIGHT_SECRETS_DIR: r2PreflightSecrets,
+    DUSEMA_R2_ENDPOINT: `https://${'a'.repeat(32)}.r2.cloudflarestorage.com`,
+    DUSEMA_R2_BUCKET: 'dusema-contract-r2-bucket',
+  });
+
+  const ociPreflightEnv = path.join(temporaryRoot, 'oci-preflight.env');
+  writeEnv(ociPreflightEnv, {
+    DUSEMA_PREFLIGHT_SHA: sha,
+    DUSEMA_OCI_PREFLIGHT_SECRETS_DIR: ociPreflightSecrets,
+    DUSEMA_EXTERNAL_EMAIL_FROM: 'no-reply@example.test',
+    DUSEMA_OCI_SMTP_HOST: 'smtp.email.sa-bogota-1.oci.oraclecloud.com',
   });
 
   const demo = config('dusema-contract-demo', demoEnv, [base, demoOverride], ['demo']);
@@ -726,7 +854,7 @@ try {
     'dusema-contract-demo-external-delivery',
     demoEnv,
     [base, demoOverride, externalDeliveryOverride],
-    ['external-delivery', 'delivery-preflight-r2', 'delivery-preflight-oci'],
+    ['external-delivery'],
     [externalDeliveryEnv],
   );
   const externalDeliveryDefault = config(
@@ -735,6 +863,16 @@ try {
     [base, demoOverride, externalDeliveryOverride],
     [],
     [externalDeliveryEnv],
+  );
+  const r2Preflight = config(
+    'dusema-contract-preflight-r2',
+    r2PreflightEnv,
+    [path.join(__dirname, 'compose.delivery-preflight-r2.yaml')],
+  );
+  const ociPreflight = config(
+    'dusema-contract-preflight-oci',
+    ociPreflightEnv,
+    [path.join(__dirname, 'compose.delivery-preflight-oci.yaml')],
   );
 
   assertAllNetworksInternal(demo, 'Persistent demo');
@@ -767,6 +905,22 @@ try {
   assertFileBackedRuntime(demoAllProfiles, 'Persistent demo with validation services modeled');
   assertFileBackedRuntime(validation, 'Disposable validation', 'test');
   assertExternalDeliveryContract(externalDelivery, externalDeliverySecrets);
+  assertStandaloneDeliveryPreflight(r2Preflight, {
+    provider: 'r2',
+    serviceName: 'delivery-preflight-r2',
+    expectedSecrets: ['r2-access-key-id', 'r2-secret-access-key'],
+    secretDirectory: r2PreflightSecrets,
+    sourceSha: sha,
+    image: `dusema-dev-clean-api:${sha}`,
+  });
+  assertStandaloneDeliveryPreflight(ociPreflight, {
+    provider: 'oci',
+    serviceName: 'delivery-preflight-oci',
+    expectedSecrets: ['oci-smtp-user', 'oci-smtp-password'],
+    secretDirectory: ociPreflightSecrets,
+    sourceSha: sha,
+    image: `dusema-dev-clean-api:${sha}`,
+  });
   assert(
     !externalDeliveryDefault.services.api &&
       !externalDeliveryDefault.services.web &&
