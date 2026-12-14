@@ -74,7 +74,63 @@ describe('delivery preflight', () => {
       expect(send).not.toHaveBeenCalled();
     });
 
+    it.each(['eu', 'fedramp', 'us'])(
+      'accepts the documented %s jurisdiction endpoint form',
+      async (jurisdiction) => {
+        const environment = r2Environment();
+        environment.R2_ENDPOINT = `https://${'a'.repeat(32)}.${jurisdiction}.r2.cloudflarestorage.com`;
+        const send = jest.fn<Promise<unknown>, [R2PreflightCommand]>();
+        let payload = Buffer.alloc(0);
+        send.mockImplementation((command) => {
+          if (command instanceof PutObjectCommand) {
+            payload = Buffer.from(command.input.Body as Uint8Array);
+            return Promise.resolve({});
+          }
+          if (command instanceof GetObjectCommand) {
+            return Promise.resolve({
+              Body: {
+                transformToByteArray: () =>
+                  Promise.resolve(Uint8Array.from(payload)),
+              },
+            });
+          }
+          if (command instanceof HeadObjectCommand) {
+            if (
+              send.mock.calls.some(
+                ([item]) => item instanceof DeleteObjectCommand,
+              )
+            ) {
+              return Promise.reject(
+                Object.assign(new Error('missing'), { name: 'NotFound' }),
+              );
+            }
+            return Promise.resolve({ ContentLength: payload.length });
+          }
+          return Promise.resolve({});
+        });
+
+        const result = await verifyR2WriteAccess(
+          environment,
+          'preflight-test-bucket',
+          send,
+        );
+        expect(result.sha256).toMatch(/^[a-f0-9]{64}$/);
+        expect(
+          send.mock.calls.map(([command]) => command.constructor.name),
+        ).toEqual([
+          'PutObjectCommand',
+          'GetObjectCommand',
+          'HeadObjectCommand',
+          'DeleteObjectCommand',
+          'HeadObjectCommand',
+        ]);
+      },
+    );
+
     it.each([
+      'https://account.r2.cloudflarestorage.com',
+      `https://attacker.${'a'.repeat(32)}.r2.cloudflarestorage.com`,
+      `https://${'a'.repeat(32)}.ap.r2.cloudflarestorage.com`,
       'https://account.r2.cloudflarestorage.com:8443',
       'https://account.r2.cloudflarestorage.com/?unexpected=1',
       'https://account.r2.cloudflarestorage.com/#unexpected',
@@ -417,7 +473,7 @@ describe('delivery preflight', () => {
 
 function r2Environment(): NodeJS.ProcessEnv {
   return {
-    R2_ENDPOINT: 'https://account.r2.cloudflarestorage.com',
+    R2_ENDPOINT: `https://${'a'.repeat(32)}.r2.cloudflarestorage.com`,
     R2_ACCESS_KEY_ID: 'test-access-key',
     R2_SECRET_ACCESS_KEY: 'test-secret-key',
     R2_BUCKET: 'preflight-test-bucket',

@@ -55,6 +55,7 @@ COPY --from=build --chown=node:node /workspace/apps/api/prisma ./apps/api/prisma
 COPY --from=build --chown=node:node /workspace/apps/api/package.json ./apps/api/package.json
 COPY --from=build --chown=node:node /workspace/apps/api/tsconfig.json ./apps/api/tsconfig.json
 COPY --from=build --chown=node:node /workspace/packages/types ./packages/types
+COPY --chown=node:node deploy/vps-dev/external-delivery-entrypoint.cjs /opt/dusema-external-delivery-entrypoint.cjs
 
 USER node
 

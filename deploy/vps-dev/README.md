@@ -15,9 +15,12 @@ usan proyectos Compose, redes, volúmenes, puertos e identidades distintos.
   a redes Compose internas. PostgreSQL no publica puertos.
 - API/Web/mail sink publican, respectivamente, `127.0.0.1:4000`,
   `127.0.0.1:3310` y `127.0.0.1:8025` en demo. La validación usa 4010, 3311 y 8026. La UI se abre desde el computador del propietario mediante túnel SSH.
-- No hay gateway de salida en las redes de runtime. MATIAS, DIAN y R2 no se
-  configuran. SMTP apunta a un Mail Sink local y los archivos usan un volumen
-  privado `uploads`.
+- En la configuración predeterminada no hay gateway de salida en las redes de
+  runtime: MATIAS, DIAN y R2 no se configuran, SMTP apunta al Mail Sink local y
+  los archivos usan el volumen privado `uploads`. El overlay opcional
+  `compose.external-delivery.yaml` agrega una red de salida de propiedad Dusema
+  únicamente a la API con el perfil `external-delivery` y a runners one-shot de
+  preflight; nunca conecta PostgreSQL, Web o Mail Sink a esa red.
 - Redis se omite: el código API de este SHA no tiene un consumidor runtime
   demostrado.
 - La demo usa PostgreSQL 17.11, `staging_migrator` para migraciones y
@@ -29,6 +32,216 @@ La red `internal` no es una regla de firewall del host. Por ello se valida en
 Linux que el túnel entra solo por loopback, que PostgreSQL no tiene binding y
 que los servicios no comparten redes con `la-oficina-nitida`. La compilación y
 las descargas de dependencias ocurren antes de iniciar los servicios.
+
+## Preparación opcional de R2 y OCI (deshabilitada por defecto)
+
+El archivo `compose.external-delivery.yaml` solo debe añadirse a los dos
+Compose canónicos de Dusema (`deploy/local-staging/compose.yaml` y
+`deploy/vps-dev/compose.demo.yaml`). No usar
+`deploy/docker-compose.staging.yml`: es una composición histórica que se une a
+la red compartida `la-oficina-nitida`.
+
+Sin perfil, el overlay no activa API ni Web y no añade el servicio de salida al
+modelo Compose efectivo. El modo externo exige el perfil
+`external-delivery`, el identificador exacto `dusema-dev-clean-demo`, una marca
+de confirmación literal y validaciones fail-closed en
+`external-delivery-entrypoint.cjs`. La marca es un control técnico, no una
+autorización del propietario. El lanzamiento seguiría sujeto a autorización
+independiente y al proceso de ciclo de vida del entorno.
+
+El runtime recibe credenciales como archivos Docker Compose, no como valores de
+entorno. Los runners one-shot están separados: R2 solo recibe sus dos archivos;
+OCI solo recibe las credenciales SMTP. Ambos se ejecutan sin privilegios, sin
+puertos publicados, en la red Dusema de salida y sin iniciar base de datos,
+Mail Sink ni otros servicios. Sin argumentos, el CLI solo imprime ayuda, sale
+con código 2 y no realiza llamadas. Los preflights reales requieren flags
+explícitos: R2 hace una escritura, lectura, comprobación de hash e intento de
+borrado de un objeto aleatorio; SMTP realiza una conexión TLS y autenticación,
+sin enviar correo.
+
+### Preparación posterior por el propietario
+
+No realizar estos pasos hasta aprobar explícitamente el uso externo y comprobar
+el gasto vigente de las cuentas. Este cambio no crea buckets, usuarios OCI,
+credenciales, registros DNS, conexiones de proveedor ni cargos.
+
+1. **Cloudflare R2:** verificar cuenta, suscripción y facturación. Crear un
+   bucket Standard privado dedicado a Dusema Dev; no habilitar `r2.dev`, dominios
+   públicos ni CORS para el navegador. Crear un token S3 `Object Read & Write`
+   aplicado únicamente a ese bucket, con expiración si está disponible. Obtener
+   endpoint y nombre del bucket desde la consola. El guard admite el endpoint
+   estándar y los endpoints jurisdiccionales documentados EU, US y FedRAMP; se
+   debe usar exactamente el endpoint que corresponda al bucket. Cloudflare
+   requiere una suscripción para crear credenciales y el nivel de permiso del token es por
+   bucket, no por tenant. La tarifa y las cuotas se comparten según la cuenta;
+   revisar el uso existente antes de cualquier prueba y detenerse si no se puede
+   mantener el límite de USD 5. La cuota gratuita publicada no es un tope de
+   gasto ni garantiza una factura de USD 0 ([documentación S3](https://developers.cloudflare.com/r2/get-started/s3/),
+   [autenticación](https://developers.cloudflare.com/r2/api/tokens/),
+   [precios](https://developers.cloudflare.com/r2/pricing/)).
+2. **OCI Email Delivery:** seleccionar la región y copiar el endpoint SMTP
+   regional desde la consola. Crear un usuario IAM dedicado a envío y generar
+   credenciales SMTP Oracle; no usar credenciales de consola/API ni un usuario
+   administrador. El administrador OCI debe asignar una política para enviar
+   mediante el Approved Sender en su compartimento. La referencia de políticas
+   asigna `SmtpSend` a `APPROVED_SENDER_USE`; el grupo de envío puede empezar
+   con `Allow group '<identity-domain>'/'<smtp-send-group>' to use
+approved-senders in compartment '<email-compartment>'`. No conceder
+   `manage email-family` al usuario runtime. OCI documenta además la política
+   del principal `EmailDelivery` para leer la configuración de correo; configurarla
+   conforme a la guía oficial. La identidad administrativa que crea el dominio,
+   DKIM y Approved Sender debe ser separada y limitada al compartimento
+   ([referencia de políticas de Email Delivery](https://docs.oracle.com/en-us/iaas/Content/Identity/policyreference/emailpolicyreference.htm)).
+   Crear el Email Domain, configurar DKIM con el CNAME generado,
+   publicar el SPF correspondiente a la región sin duplicar un registro SPF
+   existente, y definir DMARC con un buzón atendido para reportes. Crear y
+   verificar el Approved Sender exacto. El código usa TLS implícito en el
+   puerto 465, que OCI documenta para Email Delivery; el endpoint sigue siendo
+   regional ([guía inicial](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted.htm),
+   [SMTP](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-Configure_the_SMTP_connection.htm),
+   [credenciales](https://docs.oracle.com/en-us/iaas/Content/Identity/access/working-with-smtp-credentials.htm),
+   [SPF](https://docs.oracle.com/en-us/iaas/Content/Email/Tasks/configurespf.htm),
+   [DKIM](https://docs.oracle.com/en-us/iaas/Content/Email/Tasks/configure-dkim-using-the-console.htm),
+   [dominio y DMARC](https://docs.oracle.com/en-us/iaas/Content/Email/Reference/gettingstarted_topic-create-email-domain.htm)).
+3. **Custodia:** después de la autorización operativa y de preparar el release,
+   guardar cuatro archivos fuera de Git en
+   `/home/ubuntu/dusema-dev-clean/config/external-delivery-secrets/`:
+   `r2-access-key-id`, `r2-secret-access-key`, `oci-smtp-user` y
+   `oci-smtp-password`. El directorio debe ser `root:1000`, modo `0750`; cada
+   archivo debe ser regular, no symlink, `root:1000`, modo `0440`, legible por
+   el usuario de runtime. Guardar solo endpoint, bucket, remitente, host regional,
+   ubicación de secretos e identificador de activación en
+   `config/external-delivery.env` (`ubuntu`, modo `0600`). Nunca poner valores
+   secretos en ese env-file, argumentos de comandos, logs, Git o este chat.
+   Fijar `DUSEMA_EXTERNAL_EGRESS_NETWORK_SOURCE_SHA` una sola vez al release
+   que crea la red y conservar ese valor en actualizaciones posteriores.
+4. **Comprobación de configuración:** `docker compose config --quiet` con
+   `demo.env`, `external-delivery.env` y los tres archivos Compose comprueba el
+   modelo sin iniciar contenedores ni contactar proveedores. No ejecutar el
+   perfil `external-delivery` solo para validar configuración.
+5. **Pruebas externas, cada una autorizada y controlada:** ejecutar primero
+   `delivery-preflight-r2` con `--r2-write` y el nombre exacto del bucket; luego,
+   por separado, `delivery-preflight-oci` con `--smtp-verify
+--confirm-smtp-connect`. R2 puede consumir operaciones de la cuota compartida
+   y SMTP intenta una autenticación real. Estos comandos no migran documentos
+   ni envían correo. Después de revisarlos, una prueba de entrega real requiere
+   autorización distinta, destinatario de prueba conocido y medición del
+   resultado; Mail Sink permanece como destino de todo test automatizado.
+   En un checkout ya actualizado mediante el ciclo canónico, como `ubuntu`, la
+   forma reproducible es:
+
+   ```bash
+   set -Eeuo pipefail
+   [[ "$(id -un)" == ubuntu ]]
+   ROOT=/home/ubuntu/dusema-dev-clean
+   SOURCE="$ROOT/source"
+   DEMO_ENV="$ROOT/config/demo.env"
+   EXTERNAL_ENV="$ROOT/config/external-delivery.env"
+   LOCK_FILE="$ROOT/config/.dusema-lifecycle.lock"
+   [[ -f "$LOCK_FILE" && ! -L "$LOCK_FILE" ]]
+   [[ "$(stat -c '%u:%a' "$LOCK_FILE")" == "$(id -u):600" ]]
+   exec {lifecycle_lock_fd}>"$LOCK_FILE"
+   flock -n "$lifecycle_lock_fd"
+   COMPOSE=(docker compose --project-name dusema-dev-clean-demo \
+     --env-file "$DEMO_ENV" --env-file "$EXTERNAL_ENV" \
+     --file "$SOURCE/deploy/local-staging/compose.yaml" \
+     --file "$SOURCE/deploy/vps-dev/compose.demo.yaml" \
+     --file "$SOURCE/deploy/vps-dev/compose.external-delivery.yaml")
+
+   "${COMPOSE[@]}" config --quiet
+   "${COMPOSE[@]}" --profile delivery-preflight-r2 run --rm --no-deps \
+     delivery-preflight-r2 --r2-write \
+     --confirm-r2-bucket=REPLACE_WITH_EXACT_BUCKET_NAME
+   "${COMPOSE[@]}" --profile delivery-preflight-oci run --rm --no-deps \
+     delivery-preflight-oci --smtp-verify --confirm-smtp-connect
+   ```
+
+   Ejecutar el bloque únicamente bajo el lock de ciclo de vida ya creado por
+   Dusema y después de autorización para las dos operaciones reales. El nombre
+   del bucket no es secreto; nunca sustituir los placeholders con credenciales.
+
+6. **Activación runtime (bloqueada para la demo persistente actual):** no ejecutar
+   el comando siguiente en la demo mientras exista el bloqueo de compatibilidad
+   de `uploads` indicado abajo. Solo podría considerarse en un entorno vacío o
+   después de resolverlo mediante un cambio y validación aprobados. Si esa
+   precondición se satisface en el futuro, aplicar además bucket privado, scopes,
+   permisos de archivos, pruebas reales de aislamiento y recuperación, DNS,
+   prueba controlada de correo y presupuesto. En una ventana separada, como
+   `ubuntu`, repetir la validación y adquisición exclusiva del lock del paso 5,
+   cargar las mismas rutas y ejecutar únicamente:
+
+   ```bash
+   docker compose --project-name dusema-dev-clean-demo \
+     --env-file "$ROOT/config/demo.env" \
+     --env-file "$ROOT/config/external-delivery.env" \
+     --file "$ROOT/source/deploy/local-staging/compose.yaml" \
+     --file "$ROOT/source/deploy/vps-dev/compose.demo.yaml" \
+     --file "$ROOT/source/deploy/vps-dev/compose.external-delivery.yaml" \
+     --profile external-delivery \
+     up -d --no-deps --pull never api web
+   ```
+
+   API y Web mantienen sus puertos en loopback; `--no-deps` impide reiniciar
+   PostgreSQL o Mail Sink. Para volver a local, mantener otra vez el lock y usar
+   solo los dos Compose canónicos sin el overlay:
+
+   ```bash
+   docker compose --project-name dusema-dev-clean-demo \
+     --env-file "$ROOT/config/demo.env" \
+     --file "$ROOT/source/deploy/local-staging/compose.yaml" \
+     --file "$ROOT/source/deploy/vps-dev/compose.demo.yaml" \
+     up -d --no-deps --pull never api web
+   ```
+
+   Si el gasto, el comportamiento del proveedor o una prueba resulta incierto,
+   detener únicamente API y Web del perfil externo mientras se conserva el lock;
+   luego devolver ambos servicios al perfil local:
+
+   ```bash
+   docker compose --project-name dusema-dev-clean-demo \
+     --env-file "$ROOT/config/demo.env" \
+     --env-file "$ROOT/config/external-delivery.env" \
+     --file "$ROOT/source/deploy/local-staging/compose.yaml" \
+     --file "$ROOT/source/deploy/vps-dev/compose.demo.yaml" \
+     --file "$ROOT/source/deploy/vps-dev/compose.external-delivery.yaml" \
+     --profile external-delivery stop api web
+   ```
+
+   No repetir preflights ambiguos. Para R2, conservar la clave sintética que el
+   preflight indique solo si la limpieza falló y comprobar/remediar ese objeto
+   antes de continuar. Si no se puede verificar gasto dentro de USD 5, mantener
+   API/Web locales y no ejecutar nuevas operaciones externas.
+
+   Si cualquier preflight falla, no activar el runtime externo, conservar logs
+   sanitizados y no reintentar hasta entender la causa. La parada no elimina
+   bucket, objetos, red ni secretos.
+
+### Alcance de las credenciales y limitaciones
+
+Los documentos generales usan claves canónicas `pdfs/<tenantId>-<documentId>.pdf`.
+La lectura carga el documento mediante la consulta `tenantId` de la sesión,
+reconstruye su clave canónica y verifica tamaño/checksum antes de entregar bytes.
+Las credenciales R2 del proveedor son, sin embargo, de bucket completo: un token
+filtrado no queda aislado por tenant. El helper de credenciales temporales
+actualmente cubre prefijos de PILA y desembolsos; no habilita documentos
+generales. Por eso el aislamiento tenant-scoped de esta ruta depende del API y
+de su control de acceso, no de R2. La prueba de preflight no acredita que el
+proveedor imponga un namespace por tenant. La opción de credenciales temporales
+para documentos generales queda como limitación independiente que requiere
+diseño/prueba antes de una afirmación de aislamiento a nivel proveedor.
+
+La eliminación/retención de documentos y los objetos huérfanos siguen sujetos a
+decisión de Producto/Legal. No configurar lifecycle/purga automática ni migrar
+el volumen `uploads` en este incremento.
+
+**Bloqueo conocido de runtime:** `STORAGE_PROVIDER` selecciona el almacén de
+documentos para la API completa. La demo actual conserva archivos en el volumen
+local `uploads` y no tiene lectura dual local/R2. Activar este overlay sobre
+esa demo sin resolver antes esa compatibilidad puede dejar inaccesibles los
+documentos locales. Este candidato prepara el Compose y los preflights aislados;
+no ejecutar la activación runtime del paso 6 sobre la demo persistente. Para
+habilitarla hará falta una decisión posterior sobre lectura compatible o una
+migración expresamente autorizada, además de sus E2E.
 
 ## Preflight en el VPS
 

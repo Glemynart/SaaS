@@ -110,7 +110,9 @@ export async function verifyR2WriteAccess(
   }
   if (
     endpoint.protocol !== 'https:' ||
-    !endpoint.hostname.endsWith('.r2.cloudflarestorage.com') ||
+    !/^[a-f0-9]{32}(?:\.(?:eu|fedramp|us))?\.r2\.cloudflarestorage\.com$/i.test(
+      endpoint.hostname,
+    ) ||
     endpoint.port !== '' ||
     endpoint.pathname !== '/' ||
     endpoint.username !== '' ||

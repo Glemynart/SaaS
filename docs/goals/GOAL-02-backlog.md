@@ -4258,27 +4258,31 @@ siguen pendientes; MATIAS permanece NO-GO y no se transmite a DIAN.
   recuperación. No se activa R2/OCI, no se migra almacenamiento y no se cambia
   el estado de MATIAS, que permanece NO-GO.
 
-### Candidato local de integridad y activación — 2026-12-14
+### Integridad documental y preparación de entrega externa — 2026-12-14
 
-- **Integridad documental:** el candidato `codex/goal02-storage-oci-hardening-20261214`
-  agrega checksums SHA-256 opcionales para documentos generales. Comprueba hash
-  y tamaño antes de entregar bytes; la corrupción con longitud idéntica ya no
-  pasa inadvertida. Los documentos anteriores sin checksum quedan
-  `UNVERIFIED`, sin hash inventado ni backfill; las respuestas públicas exponen
-  el estado, no el digest. La prueba PostgreSQL/RLS de persistencia e
-  invisibilidad entre tenants está añadida al candidato y pendiente de CI.
-- **Claves y acceso R2:** el candidato rechaza keys no canónicas antes del SDK;
-  los accesos ordinarios de documentos continúan tenant-scoped y validados por
-  el servidor. Las credenciales temporales R2 existentes siguen limitadas a
-  exportaciones PILA y desembolsos, no a documentos generales. No hay prueba de
-  proveedor R2 real ni migración de objetos.
-- **Preflight de entrega:** el código del CLI candidato resuelve credenciales
-  `*_FILE` en memoria y no copia su contenido a `process.env`. Sin embargo, el
-  Compose remoto canónico todavía usa variables directas, no monta archivos ni
-  define `APP_ENVIRONMENT=staging`; la imagen runtime tampoco incluye el script
-  TS del preflight. Falta un candidato separado de configuración y runner
-  aislado antes de que esa operación pueda ejecutarse en el entorno remoto.
-  `local-staging` continúa con almacenamiento local y Mail Sink.
+- **Integridad documental (PR #462 integrado en `main@19232fc`):** agrega
+  checksums SHA-256 opcionales para documentos generales. Comprueba hash y tamaño
+  antes de entregar bytes; la corrupción con longitud idéntica ya no pasa
+  inadvertida. Los documentos anteriores sin checksum quedan `UNVERIFIED`, sin
+  hash inventado ni backfill; las respuestas públicas exponen el estado, no el
+  digest. CI ejecutó persistencia e invisibilidad entre tenants con PostgreSQL/RLS.
+- **Claves y acceso R2:** el código integrado rechaza keys no canónicas antes del
+  SDK; los accesos ordinarios de documentos consultan `tenantId`, reconstruyen
+  la clave canónica y verifican tamaño/checksum. Las credenciales temporales R2
+  existentes siguen limitadas a exportaciones PILA y desembolsos, no a
+  documentos generales. Una credencial de servidor limitada al bucket conserva
+  alcance sobre todos sus objetos; la separación entre tenants depende del API
+  y no constituye aislamiento a nivel de credencial del proveedor.
+- **Candidato de Compose/runner, PR pendiente:** añade un overlay explícito de
+  Dusema Dev que deja local/Mail Sink como default, habilita R2/OCI solo por
+  perfil, reserva una red Dusema de salida para API y runners one-shot, monta
+  secretos con `*_FILE` y exige una guarda de identidad/confirmación antes de
+  iniciar el API. El preflight empaquetado en la imagen no realiza llamadas si
+  se ejecuta sin flags. Su validación de Compose/imagen en red `none` no equivale
+  a preflight real de R2, autenticación SMTP ni entrega de correo. No se activa
+  proveedor, no hay migración de objetos y no se modifica VPS. La activación del
+  runtime R2 sobre la demo persistente queda bloqueada: `STORAGE_PROVIDER` es
+  global para la API y aún no hay lectura dual de objetos locales en `uploads`.
 - **Retención propuesta, pendiente de Producto/Legal:** mantener la eliminación
   física desactivada. La acción actual puede borrar una fila y dejar el objeto
   almacenado; una referencia de expediente puede quedar desacoplada. Antes de
@@ -4287,12 +4291,13 @@ siguen pendientes; MATIAS permanece NO-GO y no se transmite a DIAN.
   lectura; cualquier tombstone, purga o reparación debe preservar auditoría y
   referencias publicadas y requerirá reglas aprobadas. No se implementa una
   política comercial de retención por inferencia.
-- **Activación externa finita:** requiere (1) autorización del entorno y gasto
-  dentro de USD 5 sin contratar servicios; (2) configuración aislada con
-  secretos por archivo y runner versionado; (3) bucket R2 privado por entorno,
-  token mínimo y revisión del namespace/permisos de documentos; (4) identidad
-  OCI SMTP dedicada, región/remitente aprobados y SPF/DKIM/DMARC; (5) preflight
-  R2 sintético con limpieza comprobada, autenticación SMTP TLS y una entrega
-  controlada autorizada; y (6) pruebas de recuperación, aislamiento, logs y
-  gasto antes de declarar el piloto habilitado. Ninguna activación ocurrió en
-  este candidato.
+- **Activación externa finita:** requiere (1) confirmar la suscripción y el uso
+  de Cloudflare/OCI vigentes y poder mantener el límite de USD 5; (2) bucket R2
+  Standard privado por entorno y token de lectura/escritura limitado a ese
+  bucket; (3) identidad IAM SMTP dedicada, endpoint regional, remitente aprobado
+  y SPF/DKIM/DMARC en DNS; (4) custodia fuera de Git con propietario/grupo/modo
+  exigidos; (5) autorización separada para el preflight R2 (escritura/lectura/
+  borrado), autenticación SMTP y un correo de prueba; y (6) pruebas de acceso
+  cruzado, integridad/recuperación, logs y consumo antes de declarar el piloto
+  habilitado. La cuenta/bucket-level credencial R2 no ofrece límites por tenant
+  para documentos generales. Ninguna activación ocurrió en el candidato.
