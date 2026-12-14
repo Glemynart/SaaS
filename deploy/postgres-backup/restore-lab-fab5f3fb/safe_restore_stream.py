@@ -1250,6 +1250,12 @@ def _stream_restore(kind):
             stream_limit = config_stream_byte_limit()
             if os.path.lexists(CONFIG_EVIDENCE) or os.path.lexists(CONFIG_PAYLOAD):
                 fail("protected config archive destination already exists")
+        # The digest header is framing, not archive data. Validate it while the
+        # exclusive lock is held but before committing the one-shot marker or
+        # creating evidence directories. A malformed transport header therefore
+        # leaves no false restore attempt behind. Once accepted, the marker is
+        # written before the TAR body is read, preserving the one-shot boundary.
+        expected_stream_sha256 = read_stream_digest_header(sys.stdin.buffer)
         start = {
             "kind": kind,
             "state": "IN_PROGRESS",
@@ -1288,7 +1294,6 @@ def _stream_restore(kind):
         wal_segments = []
         manifest_hash = None
         stream_sha256 = None
-        expected_stream_sha256 = read_stream_digest_header(sys.stdin.buffer)
         stream_reader = HashingReader(sys.stdin.buffer, max_bytes=stream_limit)
         guarded_tar_reader = TarHeaderGuard(stream_reader, kind)
         try:

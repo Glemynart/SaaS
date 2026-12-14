@@ -191,7 +191,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
 
     def run_synthetic_success(
         self, kind, archive_bytes, volume_specs=None, expected_stream_sha256=None, header_newline=b"\n",
-        volume_set_responses=None, volume_byte_limit=1 << 30,
+        volume_set_responses=None, volume_byte_limit=1 << 30, header_bytes=None,
     ):
         """Exercise the stream parser/orchestrator while replacing filesystem writes."""
         base = Path(tempfile.gettempdir()) / "dusema-restore-synthetic-test-state"
@@ -246,6 +246,8 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             return pinned, list(pinned.values())
 
         def fake_write_regular(tf, ti, root_fd, parts, _created, root_key, digest=None):
+            self.assertIn(marker_paths["in_progress"], state)
+            self.assertEqual(state[marker_paths["in_progress"]]["state"], "IN_PROGRESS")
             source = tf.extractfile(ti)
             if source is None:
                 raise AssertionError("synthetic regular member has no body")
@@ -271,7 +273,9 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             "complete": base / f"{kind}-restore-complete.json",
         }
         expected_stream_sha256 = expected_stream_sha256 or hashlib.sha256(archive_bytes).hexdigest()
-        header = b"SHA256=" + expected_stream_sha256.encode("ascii") + header_newline
+        header = header_bytes if header_bytes is not None else (
+            b"SHA256=" + expected_stream_sha256.encode("ascii") + header_newline
+        )
         stdin = types.SimpleNamespace(buffer=io.BytesIO(header + archive_bytes))
         overrides = [
             mock.patch.object(restore, "BASE", base),
@@ -313,6 +317,21 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             error = exc
         self.last_volume_set_calls = volume_set_calls
         return marker_paths, state, writes, inventories, mountpoints, opened_paths, open_calls, error
+
+    def test_malformed_transport_header_leaves_no_attempt_marker_or_evidence(self):
+        with (
+            mock.patch.object(restore, "VOLUMES", {}),
+            mock.patch.object(restore, "TOTAL_VOLUME_MEMBERS", 0),
+            mock.patch.object(restore, "TOTAL_VOLUME_ROOT_MEMBERS", 0),
+        ):
+            marker_paths, state, writes, _inventories, _mountpoints, _opened, _calls, error = self.run_synthetic_success(
+                "volumes", b"", {}, header_bytes=b"SHA256=malformed\n"
+            )
+        self.assertIsInstance(error, restore.RestoreError)
+        self.assertEqual(writes, [])
+        self.assertEqual(state, {})
+        self.assertNotIn(marker_paths["in_progress"], state)
+        self.assertNotIn(marker_paths["awaiting"], state)
 
     def test_successful_volume_stream_maps_all_nine_roots(self):
         original_specs = restore.VOLUMES
@@ -1231,6 +1250,11 @@ class RestoreStreamHardeningTests(unittest.TestCase):
                 mock.patch.object(restore, "write_new", side_effect=fake_write_new),
                 mock.patch.object(restore, "atomic_json", side_effect=fake_atomic_json),
                 mock.patch.object(restore, "ensure_protected_dir", side_effect=OSError("synthetic failure")),
+                mock.patch.object(
+                    restore.sys,
+                    "stdin",
+                    types.SimpleNamespace(buffer=io.BytesIO(b"SHA256=" + b"0" * 64 + b"\n")),
+                ),
             ):
                 with self.assertRaises(OSError):
                     restore.stream_restore("volumes")
