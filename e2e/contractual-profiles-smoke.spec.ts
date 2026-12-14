@@ -257,7 +257,7 @@ test('crea un perfil contractual y lo vincula a un empleado desde la UI', async 
   await individualContractDialog.getByRole('button', { name: 'Crear contrato' }).click();
 
   const individualContractRow = page.getByRole('row').filter({ hasText: individualCedula });
-  await expect(individualContractRow).toContainText('VIGENTE');
+  await expect(individualContractRow).toContainText('Vigente');
   await individualContractRow.getByRole('link', { name: 'Lucía Gómez' }).click();
   await expect(page).toHaveURL(/\/contratos\/[0-9a-f-]+$/);
   await expect(page.getByRole('button', { name: 'Generar documento', exact: true })).toBeVisible();
