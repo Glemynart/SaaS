@@ -2,13 +2,19 @@
 
 import hashlib
 import io
+import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if os.name == "nt":
+    sys.modules.setdefault("fcntl", types.ModuleType("fcntl"))
+sys.dont_write_bytecode = True
+import safe_restore_stream as restore  # noqa: E402
 import binary_stream_sender as sender  # noqa: E402
 
 
@@ -59,6 +65,18 @@ class BinaryStreamSenderTests(unittest.TestCase):
         self.assertNotIn("open(", source)
         self.assertNotIn("write_bytes", source)
 
+    def test_sender_frame_is_accepted_by_effective_restore_digest_parser_to_eof(self):
+        payload = sender.synthetic_bytes(2 * 65536 + 139)
+        digest = hashlib.sha256(payload).hexdigest()
+        framed = io.BytesIO(sender.digest_header(digest) + payload)
+        expected = restore.read_stream_digest_header(framed)
+        reader = restore.HashingReader(framed)
+        actual = reader.drain()
+        self.assertEqual(expected, digest)
+        self.assertEqual(actual, digest)
+        self.assertEqual(reader.byte_count, len(payload))
+        self.assertTrue(reader.eof)
+
     def test_ciphertext_hash_mismatch_fails_before_spawning_a_process(self):
         with tempfile.TemporaryDirectory() as directory:
             ciphertext = Path(directory) / "ciphertext.synthetic"
@@ -98,6 +116,110 @@ class BinaryStreamSenderTests(unittest.TestCase):
             with self.assertRaises(sender.SenderError):
                 sender.send_restore("volumes", Path("synthetic-key"), "gpg.exe")
         stream_sender.assert_not_called()
+
+    def test_interrupted_ssh_closes_gpg_and_returns_uncertain_without_retry_or_finalize(self):
+        class BrokenSink:
+            def write(self, _value):
+                raise BrokenPipeError("synthetic SSH receiver closed")
+
+            def close(self):
+                return None
+
+        class FakeSSH:
+            def __init__(self):
+                self.stdin = BrokenSink()
+                self.stdout = io.BytesIO()
+                self.returncode = None
+
+            def terminate(self):
+                self.returncode = 255
+
+            def communicate(self, timeout=None):
+                return b"", b""
+
+            def kill(self):
+                self.returncode = -9
+
+        class FakeGPG:
+            def __init__(self):
+                self.stdout = io.BytesIO(b"synthetic plaintext")
+                self.returncode = None
+                self.killed = False
+
+            def terminate(self):
+                return None
+
+            def wait(self, timeout=None):
+                if timeout is not None:
+                    raise sender.subprocess.TimeoutExpired("gpg", timeout)
+                self.returncode = -9
+                return self.returncode
+
+            def kill(self):
+                self.killed = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            ciphertext = Path(directory) / "ciphertext.synthetic"
+            ciphertext.write_bytes(b"encrypted test bytes")
+            ssh = FakeSSH()
+            gpg = FakeGPG()
+            with mock.patch.object(sender.subprocess, "Popen", side_effect=(ssh, gpg)) as popen:
+                with self.assertRaisesRegex(sender.SenderError, "do not retry or finalize"):
+                    sender.send_to_remote_stream(
+                        ssh_executable="ssh.exe",
+                        key_path=Path("synthetic-key"),
+                        remote_command="sudo -n fixed-stream-launcher",
+                        ciphertext_path=ciphertext,
+                        expected_ciphertext_sha256=hashlib.sha256(b"encrypted test bytes").hexdigest(),
+                        expected_plaintext_sha256="1" * 64,
+                        gpg_executable="gpg.exe",
+                    )
+            self.assertEqual(popen.call_count, 2)
+            self.assertIn("fixed-stream-launcher", popen.call_args_list[0].args[0][-1])
+            self.assertFalse(any("finalize" in str(call.args[0]) for call in popen.call_args_list))
+            self.assertTrue(gpg.killed)
+
+    def test_gpg_start_failure_reaps_ssh_with_a_bounded_wait(self):
+        class FakeSSH:
+            def __init__(self):
+                self.stdin = io.BytesIO()
+                self.stdout = io.BytesIO()
+                self.returncode = None
+                self.terminated = False
+
+            def terminate(self):
+                self.terminated = True
+                self.returncode = 255
+
+            def communicate(self, timeout=None):
+                self.timeout = timeout
+                return b"", b""
+
+            def kill(self):
+                self.returncode = -9
+
+        with tempfile.TemporaryDirectory() as directory:
+            ciphertext = Path(directory) / "ciphertext.synthetic"
+            ciphertext.write_bytes(b"encrypted test bytes")
+            ssh = FakeSSH()
+            with mock.patch.object(
+                sender.subprocess,
+                "Popen",
+                side_effect=(ssh, OSError("synthetic GPG launch failure")),
+            ) as popen:
+                with self.assertRaisesRegex(sender.SenderError, "GPG process could not be started"):
+                    sender.send_to_remote_stream(
+                        ssh_executable="ssh.exe",
+                        key_path=Path("synthetic-key"),
+                        remote_command="sudo -n fixed-stream-launcher",
+                        ciphertext_path=ciphertext,
+                        expected_ciphertext_sha256=hashlib.sha256(b"encrypted test bytes").hexdigest(),
+                        expected_plaintext_sha256="1" * 64,
+                        gpg_executable="gpg.exe",
+                    )
+            self.assertEqual(popen.call_count, 2)
+            self.assertTrue(ssh.terminated)
+            self.assertEqual(ssh.timeout, 15)
 
 
 if __name__ == "__main__":

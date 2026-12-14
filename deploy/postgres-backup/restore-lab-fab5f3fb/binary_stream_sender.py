@@ -289,8 +289,15 @@ def send_to_remote_stream(
                 bufsize=0,
             )
         except OSError as exc:
-            ssh.terminate()
-            ssh.communicate()
+            try:
+                ssh.terminate()
+            except OSError:
+                pass
+            try:
+                ssh.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                ssh.kill()
+                ssh.communicate()
             raise SenderError("GPG process could not be started; SSH stream was closed") from exc
 
         bytes_streamed = 0
@@ -319,7 +326,27 @@ def send_to_remote_stream(
                 gpg.terminate()
             except OSError:
                 pass
-        gpg_returncode = gpg.wait()
+        try:
+            gpg_returncode = gpg.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            try:
+                gpg.kill()
+            except OSError:
+                pass
+            gpg_returncode = gpg.wait()
+            try:
+                ssh.terminate()
+            except OSError:
+                pass
+            try:
+                ssh.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                ssh.kill()
+                ssh.communicate()
+            raise SenderError(
+                f"stream outcome uncertain (gpg_exit={gpg_returncode}, ssh_exit={ssh.returncode}, "
+                f"bytes_streamed={bytes_streamed}); do not retry or finalize"
+            )
         try:
             stdout, _ = ssh.communicate(timeout=300)
         except subprocess.TimeoutExpired:

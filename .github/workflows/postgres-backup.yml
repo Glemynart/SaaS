@@ -23,8 +23,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Test synthetic restore stream and POSIX filesystem guards
-        run: python3 -B -m unittest -v deploy.postgres-backup.restore-lab-fab5f3fb.test_safe_restore_stream
+      - name: Test synthetic restore stream, sender framing, and POSIX filesystem guards
+        run: >-
+          python3 -B -m unittest -v
+          deploy.postgres-backup.restore-lab-fab5f3fb.test_safe_restore_stream
+          deploy.postgres-backup.restore-lab-fab5f3fb.test_binary_stream_sender
 
   validate:
     runs-on: ubuntu-24.04
@@ -61,7 +64,7 @@ jobs:
           bash -n deploy/postgres-backup/test-uploads-backup-restore-roundtrip.sh
           bash -n deploy/postgres-backup/restore-lab-fab5f3fb/dusema-restore-fab5f3fb-volumes-preflight.sh
           bash -n deploy/postgres-backup/restore-lab-fab5f3fb/dusema-restore-fab5f3fb-config-preflight.sh
-          python3 -c "import ast, pathlib; [ast.parse(pathlib.Path(path).read_text(encoding='utf-8')) for path in ('deploy/postgres-backup/uploads-archive.py', 'deploy/postgres-backup/backup-set-manifest.py', 'deploy/postgres-backup/test-backup-set-manifest.py', 'deploy/postgres-backup/test-backup-set.py')]"
+          python3 -c "import ast, pathlib; [ast.parse(pathlib.Path(path).read_text(encoding='utf-8')) for path in ('deploy/postgres-backup/uploads-archive.py', 'deploy/postgres-backup/backup-set-manifest.py', 'deploy/postgres-backup/test-backup-set-manifest.py', 'deploy/postgres-backup/test-backup-set.py', 'deploy/postgres-backup/restore-lab-fab5f3fb/safe_restore_stream.py', 'deploy/postgres-backup/restore-lab-fab5f3fb/binary_stream_sender.py')]"
 
       - name: Run mocked backup checks
         run: bash deploy/postgres-backup/test-backup-postgres.sh

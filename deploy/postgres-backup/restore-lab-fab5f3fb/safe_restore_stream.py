@@ -32,6 +32,24 @@ from pathlib import Path
 PROJECT = Path("/home/ubuntu/dusema-restore-fab5f3fb")
 BASE = Path("/var/lib/dusema-restore-fab5f3fb")
 HELPER_PATH = BASE / "safe_restore_stream.py"
+RESTORE_ATTEMPT_ID = "attempt-02"
+PREVIOUS_ATTEMPT_ID = "attempt-01"
+PREVIOUS_FAILED_UTC = "2026-12-14T01:30:33.096619+00:00"
+PREVIOUS_FAILURE_REASON = "stream digest header is missing or malformed"
+PREVIOUS_HELPER_SHA256 = "9879d03b1dbc629cb43975abdcf592917aa190c7ac3791f2439ebcd1ba33e51f"
+PREVIOUS_HELPER_BACKUP = BASE / "versions" / PREVIOUS_ATTEMPT_ID / "safe_restore_stream.py"
+PREVIOUS_VOLUME_MARKER = BASE / "volumes-restore-in-progress.json"
+PREVIOUS_VOLUME_EVIDENCE = BASE / "evidence" / "volume-archive"
+PREVIOUS_CONFIG_EVIDENCE = BASE / "evidence" / "config-archive"
+TRANSITION_PATH = BASE / (RESTORE_ATTEMPT_ID + "-transition.json")
+RESTORE_LAUNCHERS = {
+    "volumes_preflight": Path("/usr/local/sbin/dusema-restore-fab5f3fb-volumes-preflight"),
+    "config_preflight": Path("/usr/local/sbin/dusema-restore-fab5f3fb-config-preflight"),
+    "volumes_stream": Path("/usr/local/sbin/dusema-restore-fab5f3fb-volumes-stream"),
+    "config_stream": Path("/usr/local/sbin/dusema-restore-fab5f3fb-config-stream"),
+    "volumes_finalize": Path("/usr/local/sbin/dusema-restore-fab5f3fb-volumes-finalize"),
+    "config_finalize": Path("/usr/local/sbin/dusema-restore-fab5f3fb-config-finalize"),
+}
 PYTHON_PATH = Path("/usr/bin/python3")
 DOCKER_PATH = Path("/usr/bin/docker")
 DOCKER_SOCKET_PATH = Path("/var/run/docker.sock")
@@ -47,8 +65,8 @@ PROJECT_OWNER_HOME = "/home/ubuntu"
 VOLUME_ROOT = "/var/lib/docker/volumes"
 LOCK_PATH = BASE / ".restore-stream.lock"
 EVIDENCE = BASE / "evidence"
-VOLUME_EVIDENCE = EVIDENCE / "volume-archive"
-CONFIG_EVIDENCE = EVIDENCE / "config-archive"
+VOLUME_EVIDENCE = EVIDENCE / "volume-archive-attempt-02"
+CONFIG_EVIDENCE = EVIDENCE / "config-archive-attempt-02"
 CONFIG_PAYLOAD = CONFIG_EVIDENCE / "payload"
 
 VOLUMES = {
@@ -346,10 +364,15 @@ def checked_directory_expectations():
         "/var": (0, 0, 0o0755, 0),
         "/var/lib": (0, 0, 0o0755, 0),
         "/var/lib/docker": (0, 0, None, 0o0022),
+        str(EVIDENCE): (0, 0, 0o0700, 0),
+        str(BASE / "versions"): (0, 0, 0o0700, 0),
+        str(BASE / "versions" / PREVIOUS_ATTEMPT_ID): (0, 0, 0o0700, 0),
         VOLUME_ROOT: (0, 0, None, 0o0022),
         str(BASE): (0, 0, 0o0700, 0),
         "/usr": (0, 0, 0o0755, 0),
         "/usr/bin": (0, 0, 0o0755, 0),
+        "/usr/local": (0, 0, 0o0755, 0),
+        "/usr/local/sbin": (0, 0, 0o0755, 0),
         "/etc": (0, 0, 0o0755, 0),
         "/run": (0, 0, 0o0755, 0),
     }
@@ -607,9 +630,9 @@ def lock():
 
 def markers(kind):
     return {
-        "in_progress": BASE / (kind + "-restore-in-progress.json"),
-        "awaiting": BASE / (kind + "-restore-awaiting-owner-gpg-confirmation.json"),
-        "complete": BASE / (kind + "-restore-complete.json"),
+        "in_progress": BASE / (RESTORE_ATTEMPT_ID + "-" + kind + "-restore-in-progress.json"),
+        "awaiting": BASE / (RESTORE_ATTEMPT_ID + "-" + kind + "-restore-awaiting-owner-gpg-confirmation.json"),
+        "complete": BASE / (RESTORE_ATTEMPT_ID + "-" + kind + "-restore-complete.json"),
     }
 
 
@@ -656,6 +679,212 @@ def verify_protected_directory_if_present(path):
     return True
 
 
+def read_root_file(path, expected_mode, max_bytes=128 * 1024):
+    """Read a fixed root-owned file through checked parent descriptors."""
+    held_fds = []
+    try:
+        parent_fd = open_checked_directory_chain(path.parent, checked_directory_expectations(), held_fds)
+        file_fd = open_regular_at(
+            parent_fd, path.name, held_fds, 0, 0, expected_mode,
+            "protected restore metadata owner or mode changed",
+        )
+        chunks = []
+        byte_count = 0
+        while True:
+            chunk = os.read(file_fd, min(65536, max_bytes + 1 - byte_count))
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            byte_count += len(chunk)
+            if byte_count > max_bytes:
+                fail("protected restore metadata exceeds its fixed size bound")
+    finally:
+        close_guard_fds(held_fds)
+
+
+def sha256_root_file(path, expected_mode):
+    return hashlib.sha256(read_root_file(path, expected_mode, max_bytes=2 * 1024 * 1024)).hexdigest()
+
+
+def protected_directory_entries(path):
+    held_fds = []
+    try:
+        parent_fd = open_checked_directory_chain(path.parent, checked_directory_expectations(), held_fds)
+        fd = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=parent_fd)
+        held_fds.append(fd)
+        verify_directory_fd(fd, (0, 0, 0o0700, 0), str(path))
+        with os.scandir(fd) as entries:
+            return sorted(entry.name for entry in entries)
+    except FileNotFoundError:
+        fail("previous restore evidence directory is missing")
+    finally:
+        close_guard_fds(held_fds)
+
+
+def inspect_previous_attempt():
+    marker_bytes = read_root_file(PREVIOUS_VOLUME_MARKER, 0o0600)
+    try:
+        marker = json.loads(marker_bytes)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        fail("previous failed-attempt marker is malformed")
+    if (
+        marker.get("kind") != "volumes"
+        or marker.get("state") != "FAILED_INCOMPLETE"
+        or marker.get("source_sha") != SOURCE_SHA
+        or marker.get("target_sha") != TARGET_SHA
+        or marker.get("failed_utc") != PREVIOUS_FAILED_UTC
+    ):
+        fail("previous failed-attempt identity differs from the fixed record")
+    for path in (
+        BASE / "volumes-restore-awaiting-owner-gpg-confirmation.json",
+        BASE / "volumes-restore-complete.json",
+        BASE / "config-restore-in-progress.json",
+        BASE / "config-restore-awaiting-owner-gpg-confirmation.json",
+        BASE / "config-restore-complete.json",
+    ):
+        if os.path.lexists(path):
+            fail("unexpected marker exists outside the fixed failed attempt")
+    if os.path.lexists(PREVIOUS_CONFIG_EVIDENCE):
+        fail("unexpected configuration evidence exists outside the fixed failed attempt")
+    evidence_entries = protected_directory_entries(PREVIOUS_VOLUME_EVIDENCE)
+    if evidence_entries:
+        fail("previous volume evidence is not empty; a new attempt cannot reuse these targets")
+    previous_helper_sha256 = sha256_root_file(PREVIOUS_HELPER_BACKUP, 0o0500)
+    if previous_helper_sha256 != PREVIOUS_HELPER_SHA256:
+        fail("preserved previous helper hash differs from the failed attempt")
+    return {
+        "marker_sha256": hashlib.sha256(marker_bytes).hexdigest(),
+        "marker": marker,
+        "evidence_entries": evidence_entries,
+        "previous_helper_sha256": previous_helper_sha256,
+    }
+
+
+def installed_restore_code_sha256():
+    return {
+        "helper": sha256_root_file(HELPER_PATH, 0o0500),
+        **{
+            name: sha256_root_file(path, 0o0500)
+            for name, path in RESTORE_LAUNCHERS.items()
+        },
+    }
+
+
+def validate_attempt_transition_record(record, previous, new_code_sha256):
+    expected_code_names = {"helper", *RESTORE_LAUNCHERS}
+    if (
+        not isinstance(new_code_sha256, dict)
+        or set(new_code_sha256) != expected_code_names
+        or any(not isinstance(value, str) or not SHA256_NAME.fullmatch(value) for value in new_code_sha256.values())
+    ):
+        fail("attempt transition code hash set is incomplete or malformed")
+    expected = {
+        "schema": 1,
+        "previous_attempt_id": PREVIOUS_ATTEMPT_ID,
+        "new_attempt_id": RESTORE_ATTEMPT_ID,
+        "source_sha": SOURCE_SHA,
+        "target_sha": TARGET_SHA,
+        "previous_failure_state": "FAILED_INCOMPLETE",
+        "previous_failure_utc": PREVIOUS_FAILED_UTC,
+        "previous_failure_reason": PREVIOUS_FAILURE_REASON,
+        "previous_helper_sha256": PREVIOUS_HELPER_SHA256,
+        "previous_helper_backup": str(PREVIOUS_HELPER_BACKUP),
+        "previous_marker_path": str(PREVIOUS_VOLUME_MARKER),
+        "previous_marker_sha256": previous["marker_sha256"],
+        "previous_evidence_path": str(PREVIOUS_VOLUME_EVIDENCE),
+        "previous_evidence_entry_count": 0,
+        "tar_member_write_count": 0,
+        "pristine_volume_roots_verified": True,
+        "volume_names": sorted(spec["name"] for spec in VOLUMES.values()),
+        "new_code_sha256": new_code_sha256,
+        "actor": PROJECT_OWNER_NAME,
+        "actor_basis": "configured SSH principal; not independently attested by helper",
+        "administrator_euid": 0,
+    }
+    if (
+        not isinstance(record, dict)
+        or set(record) != set(expected) | {"transition_utc"}
+        or any(record.get(key) != value for key, value in expected.items())
+    ):
+        fail("attempt transition record does not match the fixed previous and new identities")
+    if previous["evidence_entries"] or previous["previous_helper_sha256"] != PREVIOUS_HELPER_SHA256:
+        fail("previous attempt evidence or helper preservation is not verified")
+    transition_utc = record.get("transition_utc")
+    try:
+        parsed = datetime.datetime.fromisoformat(transition_utc)
+    except (TypeError, ValueError):
+        fail("attempt transition timestamp is invalid")
+    if parsed.utcoffset() != datetime.timedelta(0):
+        fail("attempt transition timestamp is not UTC")
+    return record
+
+
+def create_attempt_transition_record(previous, new_code_sha256):
+    return {
+        "schema": 1,
+        "previous_attempt_id": PREVIOUS_ATTEMPT_ID,
+        "new_attempt_id": RESTORE_ATTEMPT_ID,
+        "source_sha": SOURCE_SHA,
+        "target_sha": TARGET_SHA,
+        "previous_failure_state": "FAILED_INCOMPLETE",
+        "previous_failure_utc": PREVIOUS_FAILED_UTC,
+        "previous_failure_reason": PREVIOUS_FAILURE_REASON,
+        "previous_helper_sha256": PREVIOUS_HELPER_SHA256,
+        "previous_helper_backup": str(PREVIOUS_HELPER_BACKUP),
+        "previous_marker_path": str(PREVIOUS_VOLUME_MARKER),
+        "previous_marker_sha256": previous["marker_sha256"],
+        "previous_evidence_path": str(PREVIOUS_VOLUME_EVIDENCE),
+        "previous_evidence_entry_count": 0,
+        "tar_member_write_count": 0,
+        "pristine_volume_roots_verified": True,
+        "volume_names": sorted(spec["name"] for spec in VOLUMES.values()),
+        "new_code_sha256": new_code_sha256,
+        "actor": PROJECT_OWNER_NAME,
+        "actor_basis": "configured SSH principal; not independently attested by helper",
+        "administrator_euid": os.geteuid(),
+        "transition_utc": utc_now(),
+    }
+
+
+def verify_attempt_transition():
+    record_bytes = read_root_file(TRANSITION_PATH, 0o0600)
+    try:
+        record = json.loads(record_bytes)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        fail("new attempt transition record is malformed")
+    previous = inspect_previous_attempt()
+    validate_attempt_transition_record(record, previous, installed_restore_code_sha256())
+
+
+def prepare_attempt_02():
+    """Create one fixed transition record without modifying volumes or old evidence."""
+    guard_fds = safe_project()
+    lock_fd = None
+    try:
+        lock_fd = lock()
+        if os.path.lexists(TRANSITION_PATH):
+            fail("attempt-02 transition already exists; no reset or replay is available")
+        refuse_existing_markers("volumes")
+        refuse_existing_markers("config")
+        if os.path.lexists(VOLUME_EVIDENCE) or os.path.lexists(CONFIG_EVIDENCE) or os.path.lexists(CONFIG_PAYLOAD):
+            fail("attempt-02 evidence destination already exists")
+        before = inspect_previous_attempt()
+        verify_volume_set(True)
+        after = inspect_previous_attempt()
+        if before != after:
+            fail("previous attempt evidence changed during transition preflight")
+        code_sha256 = installed_restore_code_sha256()
+        record = create_attempt_transition_record(after, code_sha256)
+        validate_attempt_transition_record(record, after, code_sha256)
+        write_new(TRANSITION_PATH, json_bytes(record), 0o0600, 0, 0)
+        verify_attempt_transition()
+        return record
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        close_guard_fds(guard_fds)
+
+
 def preflight(kind):
     """Check a restore operation without consuming stdin or changing the filesystem."""
     if kind not in ("volumes", "config"):
@@ -665,6 +894,7 @@ def preflight(kind):
     try:
         verify_restore_lock_available()
         refuse_existing_markers(kind)
+        verify_attempt_transition()
         verify_protected_directory_if_present(EVIDENCE)
         if kind == "volumes":
             mountpoints = verify_volume_set(True)
@@ -1232,6 +1462,7 @@ def _stream_restore(kind):
     evidence_fd = None
     try:
         refuse_existing_markers(kind)
+        verify_attempt_transition()
         if kind == "volumes":
             mountpoints = verify_volume_set(True)
             roots_fds, volume_guard_fds = pin_volume_roots(
@@ -1685,6 +1916,7 @@ def _finalize(kind, confirmed):
         fail("explicit owner GPG_OK confirmation is required")
     lock_fd = lock()
     try:
+        verify_attempt_transition()
         paths = markers(kind)
         if os.path.lexists(paths["complete"]):
             fail("restore is already complete")
@@ -1752,11 +1984,16 @@ def finalize(kind, confirmed):
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("kind", choices=("volumes", "config"))
-    parser.add_argument("action", choices=("preflight", "stream", "finalize"))
+    parser.add_argument("action", choices=("preflight", "stream", "finalize", "prepare-attempt-02"))
     parser.add_argument("--confirm-gpg-ok", action="store_true")
     args = parser.parse_args()
     try:
-        if args.action == "preflight":
+        if args.action == "prepare-attempt-02":
+            if args.kind != "volumes" or args.confirm_gpg_ok:
+                fail("attempt-02 preparation accepts only the fixed volumes action")
+            result = prepare_attempt_02()
+            print("ATTEMPT_TRANSITION_READY " + json.dumps(result, sort_keys=True, separators=(",", ":")))
+        elif args.action == "preflight":
             if args.confirm_gpg_ok:
                 fail("GPG confirmation flag is valid only for finalization")
             result = preflight(args.kind)

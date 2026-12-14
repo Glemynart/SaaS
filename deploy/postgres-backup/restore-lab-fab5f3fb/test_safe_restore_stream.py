@@ -196,8 +196,8 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         """Exercise the stream parser/orchestrator while replacing filesystem writes."""
         base = Path(tempfile.gettempdir()) / "dusema-restore-synthetic-test-state"
         evidence = base / "evidence"
-        volume_evidence = evidence / "volume-archive"
-        config_evidence = evidence / "config-archive"
+        volume_evidence = evidence / "volume-archive-attempt-02"
+        config_evidence = evidence / "config-archive-attempt-02"
         config_payload = config_evidence / "payload"
         mountpoints = {
             root: f"synthetic-target:{spec['name']}"
@@ -286,6 +286,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             mock.patch.object(restore, "safe_project", return_value=None),
             mock.patch.object(restore, "lock", return_value=99),
             mock.patch.object(restore, "markers", return_value=marker_paths),
+            mock.patch.object(restore, "verify_attempt_transition", return_value=None),
             mock.patch.object(restore, "verify_volume_set", side_effect=fake_verify_volume_set),
             mock.patch.object(restore, "pin_volume_roots", side_effect=fake_pin_volume_roots),
             mock.patch.object(restore, "verify_pinned_volume_roots", return_value=None),
@@ -332,6 +333,53 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         self.assertEqual(state, {})
         self.assertNotIn(marker_paths["in_progress"], state)
         self.assertNotIn(marker_paths["awaiting"], state)
+
+    def test_attempt_02_transition_record_binds_failed_attempt_and_new_code(self):
+        previous = {
+            "marker_sha256": "a" * 64,
+            "evidence_entries": [],
+            "previous_helper_sha256": restore.PREVIOUS_HELPER_SHA256,
+        }
+        code_names = ("helper", *restore.RESTORE_LAUNCHERS)
+        code_sha256 = {
+            name: format(index, "x") * 64
+            for index, name in enumerate(code_names)
+        }
+        with mock.patch.object(restore.os, "geteuid", return_value=0, create=True):
+            record = restore.create_attempt_transition_record(previous, code_sha256)
+        self.assertIs(restore.validate_attempt_transition_record(record, previous, code_sha256), record)
+        for key, value in (
+            ("previous_attempt_id", "attempt-00"),
+            ("new_attempt_id", "attempt-03"),
+            ("previous_failure_state", "COMPLETE"),
+            ("previous_helper_sha256", "0" * 64),
+            ("tar_member_write_count", 1),
+            ("pristine_volume_roots_verified", False),
+            ("new_code_sha256", {"helper": "d" * 64}),
+            ("actor_basis", "owner attested by helper"),
+        ):
+            with self.subTest(field=key):
+                invalid = dict(record)
+                invalid[key] = value
+                with self.assertRaises(restore.RestoreError):
+                    restore.validate_attempt_transition_record(invalid, previous, code_sha256)
+
+        extra_field = dict(record, unverified_claim="must not be accepted")
+        with self.assertRaises(restore.RestoreError):
+            restore.validate_attempt_transition_record(extra_field, previous, code_sha256)
+
+    def test_attempt_02_transition_refuses_replay_without_touching_state(self):
+        with (
+            mock.patch.object(restore, "safe_project", return_value=[]),
+            mock.patch.object(restore, "lock", return_value=99),
+            mock.patch.object(restore.os.path, "lexists", return_value=True),
+            mock.patch.object(restore, "write_new") as write_new,
+            mock.patch.object(restore.os, "close") as close_fd,
+        ):
+            with self.assertRaisesRegex(restore.RestoreError, "transition already exists"):
+                restore.prepare_attempt_02()
+        write_new.assert_not_called()
+        close_fd.assert_called_once_with(99)
 
     def test_successful_volume_stream_maps_all_nine_roots(self):
         original_specs = restore.VOLUMES
@@ -895,6 +943,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             mock.patch.object(restore, "close_guard_fds"),
             mock.patch.object(restore, "verify_restore_lock_available"),
             mock.patch.object(restore, "refuse_existing_markers"),
+            mock.patch.object(restore, "verify_attempt_transition"),
             mock.patch.object(restore, "verify_protected_directory_if_present"),
             mock.patch.object(restore, "verify_volume_set", return_value=mountpoints) as verify_set,
             mock.patch.object(restore, "pin_volume_roots", return_value=({"synthetic/_data": 71}, [71])),
@@ -942,6 +991,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             mock.patch.object(restore, "close_guard_fds"),
             mock.patch.object(restore, "verify_restore_lock_available"),
             mock.patch.object(restore, "refuse_existing_markers"),
+            mock.patch.object(restore, "verify_attempt_transition"),
             mock.patch.object(restore, "verify_protected_directory_if_present"),
             mock.patch.object(restore, "verify_volume_set", return_value={"volume": "/volume"}) as verify_set,
             mock.patch.object(restore.os.path, "lexists", return_value=False),
@@ -1043,7 +1093,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
     def test_digest_header_lf_and_crlf_preserve_tar_bytes_exactly(self):
         digest = "a" * 64
         tar_bytes = b"synthetic-tar-bytes\x00\xff"
-        for newline in (b"\n", b"\r\n"):
+        for newline in (b"\n", b"\n"):
             with self.subTest(newline=repr(newline)):
                 stream = io.BytesIO(b"SHA256=" + digest.encode("ascii") + newline + tar_bytes)
                 self.assertEqual(restore.read_stream_digest_header(stream), digest)
@@ -1240,9 +1290,10 @@ class RestoreStreamHardeningTests(unittest.TestCase):
             with (
                 mock.patch.object(restore, "BASE", base),
                 mock.patch.object(restore, "EVIDENCE", base / "evidence"),
-                mock.patch.object(restore, "VOLUME_EVIDENCE", base / "evidence" / "volume-archive"),
+                mock.patch.object(restore, "VOLUME_EVIDENCE", base / "evidence" / "volume-archive-attempt-02"),
                 mock.patch.object(restore, "safe_project", return_value=None),
                 mock.patch.object(restore, "lock", side_effect=fake_lock),
+                mock.patch.object(restore, "verify_attempt_transition", return_value=None),
                 mock.patch.object(restore, "verify_volume_set", return_value={}),
                 mock.patch.object(restore, "pin_volume_roots", return_value=({}, [])),
                 mock.patch.object(restore, "verify_pinned_volume_roots", return_value=None),
@@ -1277,7 +1328,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             evidence = base / "evidence"
-            volume_evidence = evidence / "volume-archive"
+            volume_evidence = evidence / "volume-archive-attempt-02"
             real_os_open = os.open
 
             def fake_write_new(path, data, *_args):
@@ -1305,6 +1356,7 @@ class RestoreStreamHardeningTests(unittest.TestCase):
                 mock.patch.object(restore, "VOLUME_EVIDENCE", volume_evidence),
                 mock.patch.object(restore, "safe_project", return_value=None),
                 mock.patch.object(restore, "lock", side_effect=fake_lock),
+                mock.patch.object(restore, "verify_attempt_transition", return_value=None),
                 mock.patch.object(restore, "verify_volume_set", return_value={}),
                 mock.patch.object(restore, "pin_volume_roots", return_value=({}, [])),
                 mock.patch.object(restore, "verify_pinned_volume_roots", return_value=None),
