@@ -3,6 +3,7 @@
 import hashlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,6 +21,71 @@ import binary_stream_sender as sender  # noqa: E402
 
 
 class BinaryStreamSenderTests(unittest.TestCase):
+    def test_local_process_blocked_write_timeout_reaps_process_and_writer(self):
+        """Use a real local child which never reads stdin; no GPG, SSH or network."""
+        payload = bytearray(b"x" * (4 * 1024 * 1024))
+        digest = hashlib.sha256(payload).hexdigest()
+        config = {"plaintext_sha256": digest, "stream": "/synthetic-only"}
+        real_popen = subprocess.Popen
+        children = []
+        before = set(threading.enumerate())
+
+        def launch(*args, **kwargs):
+            child = real_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+            children.append(child)
+            return child
+
+        with mock.patch.dict(sender.STREAMS, {"volumes": config}), mock.patch.object(
+            sender, "run_preflight"
+        ), mock.patch.object(sender.subprocess, "Popen", side_effect=launch):
+            prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            with self.assertRaisesRegex(sender.SenderError, "do not retry or finalize"):
+                sender.transfer_prepared_backup(prepared, "synthetic", Path("unused"), timeout=0.3)
+
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].poll())
+        self.assertTrue(all(pipe.closed for pipe in (children[0].stdin, children[0].stdout, children[0].stderr)))
+        remaining = [thread for thread in threading.enumerate() if thread not in before and thread.is_alive()]
+        self.assertEqual(remaining, [], "transfer left live reader or writer threads")
+
+    def test_local_process_cancellation_reaps_process_and_writer(self):
+        """Inject cancellation while a real local child is blocked on stdin."""
+        payload = bytearray(b"x" * (4 * 1024 * 1024))
+        digest = hashlib.sha256(payload).hexdigest()
+        config = {"plaintext_sha256": digest, "stream": "/synthetic-only"}
+        real_popen = subprocess.Popen
+        children = []
+        before = set(threading.enumerate())
+
+        def launch(*args, **kwargs):
+            child = real_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+            children.append(child)
+            real_wait = child.wait
+            interrupted = False
+
+            def interrupt_once(timeout=None):
+                nonlocal interrupted
+                if not interrupted:
+                    interrupted = True
+                    raise KeyboardInterrupt()
+                return real_wait(timeout=timeout)
+
+            child.wait = interrupt_once
+            return child
+
+        with mock.patch.dict(sender.STREAMS, {"volumes": config}), mock.patch.object(
+            sender, "run_preflight"
+        ), mock.patch.object(sender.subprocess, "Popen", side_effect=launch):
+            prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            with self.assertRaises(KeyboardInterrupt):
+                sender.transfer_prepared_backup(prepared, "synthetic", Path("unused"), timeout=1)
+
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].poll())
+        self.assertTrue(all(pipe.closed for pipe in (children[0].stdin, children[0].stdout, children[0].stderr)))
+        remaining = [thread for thread in threading.enumerate() if thread not in before and thread.is_alive()]
+        self.assertEqual(remaining, [], "cancellation left live reader or writer threads")
+
     def test_prepared_backup_owns_immutable_content_and_metadata(self):
         original = bytearray(b"synthetic")
         digest = hashlib.sha256(original).hexdigest()
@@ -277,7 +343,7 @@ class BinaryStreamSenderTests(unittest.TestCase):
             with mock.patch.object(sender, "MAX_PLAINTEXT_BYTES", 4), mock.patch.object(
                 sender.subprocess, "Popen", return_value=FakeGPG()
             ) as popen:
-                self.assertEqual(sender.prepare_backup(ciphertext, cipher_hash, plain_hash, "gpg"), b"abcd")
+                self.assertEqual(b"".join(sender.prepare_backup(ciphertext, cipher_hash, plain_hash, "gpg")), b"abcd")
                 self.assertEqual(popen.call_count, 1)
             child = FakeGPG()
             with mock.patch.object(sender, "MAX_PLAINTEXT_BYTES", 3), mock.patch.object(
@@ -297,6 +363,9 @@ class BinaryStreamSenderTests(unittest.TestCase):
                 self.released.wait(2)
                 return b""
 
+            def close(self):
+                self.released.set()
+
         class FakeGPG:
             def __init__(self, failure):
                 self.released = threading.Event()
@@ -306,7 +375,7 @@ class BinaryStreamSenderTests(unittest.TestCase):
                 self.killed = False
 
             def wait(self, timeout=None):
-                if timeout is not None:
+                if timeout is not None and not self.killed:
                     raise self.failure
                 return -9
 

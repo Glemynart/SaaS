@@ -11,6 +11,7 @@ import argparse
 import base64
 import hashlib
 import hmac
+import itertools
 import json
 import re
 import shlex
@@ -92,6 +93,17 @@ class BoundedPipeCapture:
                     return bytes(self._captured)
         with self._lock:
             return bytes(self._captured)
+
+    def close_if_idle(self) -> bool:
+        """Close only after the reader has exited; closing a busy pipe may block."""
+        if self._thread is not None and self._thread.is_alive():
+            return False
+        if self._stream is not None:
+            try:
+                self._stream.close()
+            except OSError:
+                return False
+        return True
 
 
 def classify_diagnostic(process: str, diagnostic: bytes) -> str:
@@ -551,7 +563,7 @@ def io_bytes(data: bytes) -> BinaryIO:
 
 
 def prepare_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha256: str,
-                   gpg_executable: str, timeout: float = 300) -> bytearray:
+                   gpg_executable: str, timeout: float = 300) -> list[bytes]:
     """Validate and decrypt locally with a fixed memory limit, before any SSH process."""
     result, _ = _read_local_backup(ciphertext_path, ciphertext_sha256, plaintext_sha256,
                                    gpg_executable, timeout, MAX_PLAINTEXT_BYTES, True)
@@ -572,15 +584,18 @@ _PREPARED_PROOF = object()
 class PreparedBackup:
     """A verified in-memory archive with explicit identity and a one-use buffer."""
 
-    def __init__(self, payload: bytearray, digest: str, identity: str, *, _proof: object) -> None:
+    def __init__(self, payload: list[bytes] | bytearray, digest: str, identity: str, *, _proof: object) -> None:
         if (_proof is not _PREPARED_PROOF or identity not in STREAMS or
                 digest != STREAMS[identity]["plaintext_sha256"]):
             raise SenderError("prepared archive identity does not match the fixed restore target")
-        self._payload = bytes(payload)
+        # The real preparation already yields immutable blocks; do not duplicate the archive.
+        self._payload = tuple(payload) if isinstance(payload, list) else tuple(
+            bytes(payload[offset:offset + CHUNK_SIZE]) for offset in range(0, len(payload), CHUNK_SIZE)
+        )
         payload.clear()
         self._digest = digest
         self._identity = identity
-        self._length = len(self._payload)
+        self._length = sum(map(len, self._payload))
         self._claimed = False
         self._claim_lock = threading.Lock()
 
@@ -603,12 +618,17 @@ class PreparedBackup:
             self._claimed = True
 
     def verify(self) -> None:
-        if (not self._payload or len(self._payload) != self.length or
-                not hmac.compare_digest(hashlib.sha256(self._payload).hexdigest(), self.digest)):
+        hasher = hashlib.sha256()
+        for block in self._payload:
+            if type(block) is not bytes:
+                raise SenderError("prepared archive integrity check failed; SSH was not started")
+            hasher.update(block)
+        if (not self._payload or sum(map(len, self._payload)) != self.length or
+                not hmac.compare_digest(hasher.hexdigest(), self.digest)):
             raise SenderError("prepared archive integrity check failed; SSH was not started")
 
     def release(self) -> None:
-        self._payload = b""
+        self._payload = ()
 
 
 def prepare_restore(kind: str, gpg_executable: str) -> PreparedBackup:
@@ -654,7 +674,7 @@ def transfer_prepared_backup(prepared: PreparedBackup, ssh_executable: str, key_
     def write_payload() -> None:
         try:
             assert ssh.stdin is not None
-            for index, block in enumerate((digest_header(digest), memoryview(payload))):
+            for index, block in itertools.chain(((0, digest_header(digest)),), ((1, part) for part in payload)):
                 view = memoryview(block)
                 while view:
                     n = ssh.stdin.write(view[:CHUNK_SIZE])
@@ -705,13 +725,17 @@ def transfer_prepared_backup(prepared: PreparedBackup, ssh_executable: str, key_
                 ssh.wait(timeout=10)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        output.finish(timeout=10)
+        errors.finish(timeout=10)
+        output.close_if_idle()
+        errors.close_if_idle()
         if not writer.is_alive():
             prepared.release()
 
 
 def _read_local_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha256: str,
                        gpg_executable: str, timeout: float, limit: int,
-                       retain: bool) -> tuple[bytearray, int]:
+                       retain: bool) -> tuple[list[bytes], int]:
     deadline = time.monotonic() + timeout
     with ciphertext_path.open("rb") as ciphertext:
         cipher_digest = hashlib.sha256()
@@ -734,7 +758,7 @@ def _read_local_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_
             raise SenderError("GPG could not be started; SSH was not started") from exc
         diagnostics = BoundedPipeCapture(child.stderr)
         diagnostics.start()
-        result = bytearray()
+        result: list[bytes] = []
         digest = hashlib.sha256()
         errors: list[str] = []
         count = 0
@@ -753,7 +777,7 @@ def _read_local_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_
                         break
                     count += len(block)
                     if retain:
-                        result.extend(block)
+                        result.append(block)
                     digest.update(block)
             except Exception:
                 errors.append("plaintext read failed")
@@ -761,19 +785,31 @@ def _read_local_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_
         reader = threading.Thread(target=read_plaintext, daemon=True)
         reader.start()
         try:
-            code = child.wait(timeout=max(0, deadline - time.monotonic()))
-        except BaseException:
-            child.kill()
-            child.wait()
+            try:
+                code = child.wait(timeout=max(0, deadline - time.monotonic()))
+            except BaseException:
+                try:
+                    child.kill()
+                    child.wait(timeout=10)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                raise
             reader.join(timeout=10)
-            raise
-        reader.join(timeout=10)
-        if reader.is_alive():
-            raise SenderError("GPG output reader did not finish; SSH was not started")
-        category = classify_diagnostic("gpg", diagnostics.finish())
-        if errors or code != 0 or not count or not hmac.compare_digest(digest.hexdigest(), plaintext_sha256):
-            raise SenderError(f"local preparation failed (gpg_exit={code}, gpg_error={category}); SSH was not started")
-        return result, count
+            if reader.is_alive():
+                raise SenderError("GPG output reader did not finish; SSH was not started")
+            category = classify_diagnostic("gpg", diagnostics.finish())
+            if errors or code != 0 or not count or not hmac.compare_digest(digest.hexdigest(), plaintext_sha256):
+                raise SenderError(f"local preparation failed (gpg_exit={code}, gpg_error={category}); SSH was not started")
+            return result, count
+        finally:
+            reader.join(timeout=10)
+            diagnostics.finish(timeout=10)
+            if not reader.is_alive() and child.stdout is not None and hasattr(child.stdout, "close"):
+                try:
+                    child.stdout.close()
+                except OSError:
+                    pass
+            diagnostics.close_if_idle()
 
 
 def send_to_remote_stream(
