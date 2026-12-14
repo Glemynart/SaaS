@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import BinaryIO
 
@@ -575,10 +576,31 @@ class PreparedBackup:
         if (_proof is not _PREPARED_PROOF or identity not in STREAMS or
                 digest != STREAMS[identity]["plaintext_sha256"]):
             raise SenderError("prepared archive identity does not match the fixed restore target")
-        self._payload = payload
-        self.digest = digest
-        self.identity = identity
-        self.length = len(payload)
+        self._payload = bytes(payload)
+        payload.clear()
+        self._digest = digest
+        self._identity = identity
+        self._length = len(self._payload)
+        self._claimed = False
+        self._claim_lock = threading.Lock()
+
+    @property
+    def digest(self) -> str:
+        return self._digest
+
+    @property
+    def identity(self) -> str:
+        return self._identity
+
+    @property
+    def length(self) -> int:
+        return self._length
+
+    def claim(self) -> None:
+        with self._claim_lock:
+            if self._claimed:
+                raise SenderError("prepared archive already consumed; SSH was not started")
+            self._claimed = True
 
     def verify(self) -> None:
         if (not self._payload or len(self._payload) != self.length or
@@ -586,7 +608,7 @@ class PreparedBackup:
             raise SenderError("prepared archive integrity check failed; SSH was not started")
 
     def release(self) -> None:
-        self._payload.clear()
+        self._payload = b""
 
 
 def prepare_restore(kind: str, gpg_executable: str) -> PreparedBackup:
@@ -604,12 +626,18 @@ def transfer_prepared_backup(prepared: PreparedBackup, ssh_executable: str, key_
     """Send a validated buffer once; the caller must separately finalize the restore."""
     if type(prepared) is not PreparedBackup:
         raise SenderError("a prepared backup is required; SSH was not started")
+    prepared.claim()
     try:
         prepared.verify()
-        run_preflight(ssh_executable, key_path, prepared.identity)
+        payload = prepared._payload
+        identity, digest, length = prepared.identity, prepared.digest, prepared.length
+        run_preflight(ssh_executable, key_path, identity)
         # Verify again after preflight to prevent a modified buffer reaching the stream.
         prepared.verify()
-        command = f"sudo -n {STREAMS[prepared.identity]['stream']}"
+        if (prepared._payload is not payload or prepared.identity != identity or
+                prepared.digest != digest or prepared.length != length):
+            raise SenderError("prepared archive changed before transfer; SSH was not started")
+        command = f"sudo -n {STREAMS[identity]['stream']}"
         ssh = subprocess.Popen(ssh_base_args(ssh_executable, key_path) + [command],
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, bufsize=0)
@@ -626,7 +654,7 @@ def transfer_prepared_backup(prepared: PreparedBackup, ssh_executable: str, key_
     def write_payload() -> None:
         try:
             assert ssh.stdin is not None
-            for index, block in enumerate((digest_header(prepared.digest), memoryview(prepared._payload))):
+            for index, block in enumerate((digest_header(digest), memoryview(payload))):
                 view = memoryview(block)
                 while view:
                     n = ssh.stdin.write(view[:CHUNK_SIZE])
@@ -656,7 +684,7 @@ def transfer_prepared_backup(prepared: PreparedBackup, ssh_executable: str, key_
         stdout = output.finish()
         category = classify_diagnostic("ssh", errors.finish() + b"\n" + stdout)
         marker = b"TAR member allowlist and metadata validated; awaiting owner GPG_OK confirmation. No services started."
-        if writer.is_alive() or failures or code != 0 or written != [len(digest_header(prepared.digest)), prepared.length] or marker not in stdout:
+        if writer.is_alive() or failures or code != 0 or written != [len(digest_header(digest)), length] or marker not in stdout:
             raise SenderError(f"stream failed or is uncertain (ssh_exit={code}, header_bytes_sent={written[0]}, bytes_streamed={written[1]}, ssh_error={category}); do not retry or finalize")
         try:
             prepared.verify()
@@ -684,8 +712,19 @@ def transfer_prepared_backup(prepared: PreparedBackup, ssh_executable: str, key_
 def _read_local_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_sha256: str,
                        gpg_executable: str, timeout: float, limit: int,
                        retain: bool) -> tuple[bytearray, int]:
+    deadline = time.monotonic() + timeout
     with ciphertext_path.open("rb") as ciphertext:
-        if not hmac.compare_digest(sha256_file(ciphertext), ciphertext_sha256):
+        cipher_digest = hashlib.sha256()
+        while True:
+            if time.monotonic() >= deadline:
+                raise SenderError("ciphertext hash timed out; GPG and SSH were not started")
+            block = ciphertext.read(CHUNK_SIZE)
+            if not block:
+                break
+            cipher_digest.update(block)
+        if time.monotonic() >= deadline:
+            raise SenderError("ciphertext hash timed out; GPG and SSH were not started")
+        if not hmac.compare_digest(cipher_digest.hexdigest(), ciphertext_sha256):
             raise SenderError("ciphertext SHA-256 mismatch; GPG and SSH were not started")
         ciphertext.seek(0)
         try:
@@ -722,7 +761,7 @@ def _read_local_backup(ciphertext_path: Path, ciphertext_sha256: str, plaintext_
         reader = threading.Thread(target=read_plaintext, daemon=True)
         reader.start()
         try:
-            code = child.wait(timeout=timeout)
+            code = child.wait(timeout=max(0, deadline - time.monotonic()))
         except BaseException:
             child.kill()
             child.wait()

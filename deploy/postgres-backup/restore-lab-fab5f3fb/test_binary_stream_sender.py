@@ -20,6 +20,56 @@ import binary_stream_sender as sender  # noqa: E402
 
 
 class BinaryStreamSenderTests(unittest.TestCase):
+    def test_prepared_backup_owns_immutable_content_and_metadata(self):
+        original = bytearray(b"synthetic")
+        digest = hashlib.sha256(original).hexdigest()
+        with mock.patch.dict(sender.STREAMS, {"volumes": {"plaintext_sha256": digest}}):
+            prepared = sender.PreparedBackup(original, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            original.extend(b"different")
+            prepared.verify()
+            for field, replacement in (("digest", "0" * 64), ("identity", "config"), ("length", 1)):
+                with self.subTest(field=field), self.assertRaises((AttributeError, TypeError)):
+                    setattr(prepared, field, replacement)
+
+    def test_consumed_payload_cannot_be_reused_or_initiate_preflight(self):
+        payload = bytearray(b"synthetic")
+        digest = hashlib.sha256(payload).hexdigest()
+        with mock.patch.dict(sender.STREAMS, {"volumes": {"plaintext_sha256": digest}}):
+            prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            prepared.release()
+            with mock.patch.object(sender, "run_preflight") as preflight, mock.patch.object(
+                sender.subprocess, "Popen"
+            ) as popen:
+                with self.assertRaises(sender.SenderError):
+                    sender.transfer_prepared_backup(prepared, "ssh", Path("synthetic-key"))
+                preflight.assert_not_called()
+                popen.assert_not_called()
+
+    def test_only_one_concurrent_claim_succeeds(self):
+        payload = bytearray(b"synthetic")
+        digest = hashlib.sha256(payload).hexdigest()
+        with mock.patch.dict(sender.STREAMS, {"volumes": {"plaintext_sha256": digest}}):
+            prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
+            barrier = threading.Barrier(3)
+            results = []
+
+            def claim():
+                barrier.wait()
+                try:
+                    prepared.claim()
+                    results.append("claimed")
+                except sender.SenderError:
+                    results.append("rejected")
+
+            threads = [threading.Thread(target=claim) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            barrier.wait()
+            for thread in threads:
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+            self.assertCountEqual(results, ["claimed", "rejected"])
+
     def test_prepared_transfer_sends_exact_frame_and_releases_buffer(self):
         payload = bytearray(b"synthetic\x00\xff")
         digest = hashlib.sha256(payload).hexdigest()
@@ -65,7 +115,7 @@ class BinaryStreamSenderTests(unittest.TestCase):
         self.assertEqual(popen.call_count, 1)
         self.assertEqual(popen.call_args.args[0][0], "ssh")
 
-    def test_modified_prepared_payload_never_opens_preflight_or_stream(self):
+    def test_modified_prepared_metadata_never_opens_preflight_or_stream(self):
         payload = bytearray(b"synthetic")
         digest = hashlib.sha256(payload).hexdigest()
         config = {"plaintext_sha256": digest, "stream": "/synthetic-only"}
@@ -73,9 +123,8 @@ class BinaryStreamSenderTests(unittest.TestCase):
             sender, "run_preflight"
         ) as preflight, mock.patch.object(sender.subprocess, "Popen") as popen:
             prepared = sender.PreparedBackup(payload, digest, "volumes", _proof=sender._PREPARED_PROOF)
-            payload[0] ^= 1
-            with self.assertRaises(sender.SenderError):
-                sender.transfer_prepared_backup(prepared, "ssh", Path("synthetic-key"))
+            with self.assertRaises((AttributeError, TypeError)):
+                prepared.digest = "0" * 64
             preflight.assert_not_called()
             popen.assert_not_called()
 
