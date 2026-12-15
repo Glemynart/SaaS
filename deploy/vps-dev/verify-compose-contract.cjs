@@ -930,7 +930,7 @@ try {
     expectedSecrets: ['r2-access-key-id', 'r2-secret-access-key'],
     secretDirectory: r2PreflightSecrets,
     sourceSha: sha,
-    image: `dusema-dev-clean-api:${sha}`,
+    image: `dusema-delivery-preflight-api:${sha}-20261214235959-12345`,
   });
   assertStandaloneDeliveryPreflight(ociPreflight, {
     provider: 'oci',
@@ -938,7 +938,7 @@ try {
     expectedSecrets: ['oci-smtp-user', 'oci-smtp-password'],
     secretDirectory: ociPreflightSecrets,
     sourceSha: sha,
-    image: `dusema-dev-clean-api:${sha}`,
+    image: `dusema-delivery-preflight-api:${sha}-20261214235959-12345`,
   });
   assert(
     !externalDeliveryDefault.services.api &&
