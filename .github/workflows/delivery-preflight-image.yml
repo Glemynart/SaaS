@@ -16,6 +16,8 @@ on:
       - 'deploy/vps-dev/external-delivery-entrypoint.spec.cjs'
       - 'deploy/vps-dev/verify-compose-contract.cjs'
       - 'deploy/vps-dev/run-delivery-preflight-lab.sh'
+      - 'deploy/vps-dev/delivery-preflight-secret-ops.sh'
+      - 'deploy/vps-dev/delivery-preflight-secret-ops.integration.sh'
       - 'deploy/vps-dev/delivery-preflight-lab.spec.cjs'
       - 'deploy/vps-dev/README.md'
       - '.github/workflows/delivery-preflight-image.yml'
@@ -36,6 +38,8 @@ on:
       - 'deploy/vps-dev/external-delivery-entrypoint.spec.cjs'
       - 'deploy/vps-dev/verify-compose-contract.cjs'
       - 'deploy/vps-dev/run-delivery-preflight-lab.sh'
+      - 'deploy/vps-dev/delivery-preflight-secret-ops.sh'
+      - 'deploy/vps-dev/delivery-preflight-secret-ops.integration.sh'
       - 'deploy/vps-dev/delivery-preflight-lab.spec.cjs'
       - 'deploy/vps-dev/README.md'
       - '.github/workflows/delivery-preflight-image.yml'
@@ -60,6 +64,9 @@ jobs:
 
       - name: Validate isolated one-shot preflight lab runner and runbook
         run: node --test deploy/vps-dev/delivery-preflight-lab.spec.cjs
+
+      - name: Exercise protected secret operations across the operator/container identity boundary
+        run: bash deploy/vps-dev/delivery-preflight-secret-ops.integration.sh
 
       - name: Build Dusema API image locally in the ephemeral runner
         run: docker build --pull=false --tag dusema-delivery-preflight-ci:${{ github.sha }} --file deploy/Dockerfile.api .

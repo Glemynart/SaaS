@@ -111,15 +111,11 @@ cleanup_lab() {
   fi
 
   for index in "${!SECRET_PATHS[@]}"; do
-    local secret_path="${SECRET_PATHS[$index]}" expected_id="${SECRET_IDS[$index]}" observed_id=''
-    if sudo test -e "$secret_path"; then
-      observed_id="$(sudo stat -c '%d:%i' -- "$secret_path" 2>/dev/null)" || observed_id=''
-      if [[ ! -f "$secret_path" || -L "$secret_path" || "$observed_id" != "$expected_id" ]]; then
-        printf 'Secret file identity changed; preserving it: %s\n' "$secret_path" >&2
-        cleanup_failed=1
-        continue
-      fi
-      sudo rm -- "$secret_path" || cleanup_failed=1
+    local secret_path="${SECRET_PATHS[$index]}" expected_id="${SECRET_IDS[$index]}"
+    local secret_name="${secret_path#"$SECRETS"/}"
+    if ! delivery_secret_remove_file "$SECRETS" "$SECRETS_ID" "$secret_name" "$expected_id"; then
+      printf 'Secret file identity or metadata changed; preserving it: %s\n' "$secret_path" >&2
+      cleanup_failed=1
     fi
   done
 
@@ -133,9 +129,7 @@ cleanup_lab() {
   fi
 
   if [[ "$cleanup_failed" == 0 && "$SECRETS_CREATED" == 1 ]]; then
-    if [[ -d "$SECRETS" && ! -L "$SECRETS" && "$(sudo stat -c '%d:%i' -- "$SECRETS" 2>/dev/null)" == "$SECRETS_ID" ]]; then
-      sudo rmdir -- "$SECRETS" || cleanup_failed=1
-    else
+    if ! delivery_secret_remove_directory "$SECRETS" "$SECRETS_ID"; then
       printf '%s\n' 'Secrets directory identity changed; preserving it.' >&2
       cleanup_failed=1
     fi
@@ -212,6 +206,7 @@ trap 'exit 143' TERM
 [[ "$(realpath -e -- "$SOURCE")" == "$EXPECTED_LAB/source" ]] || die 'source resolved outside the one-shot lab.'
 [[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$SHA" ]] || die 'isolated source HEAD does not equal the approved SHA.'
 [[ -z "$(git -C "$SOURCE" status --porcelain)" ]] || die 'isolated source checkout is not clean.'
+source "$SOURCE/deploy/vps-dev/delivery-preflight-secret-ops.sh" || die 'secret operations helper is unavailable.'
 
 [[ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}${BUILDX_BUILDER:-}" ]] ||
   die 'Docker host, context, or builder environment override is set; clear it in this shell and retry with a new run ID.'
@@ -273,30 +268,18 @@ else
   [[ "$resource_status" == 1 ]] || die 'could not verify absence of generated Compose project resources.'
 fi
 [[ ! -e "$ENV_FILE" && ! -L "$ENV_FILE" ]] || die 'runner.env path collision; preserving the existing path.'
-[[ ! -e "$SECRETS" && ! -L "$SECRETS" ]] || die 'secrets directory path collision; preserving the existing path.'
-sudo mkdir -- "$SECRETS"
+delivery_secret_assert_absent "$SECRETS" || die 'secrets directory path collision; preserving the existing path.'
+SECRETS_ID="$(delivery_secret_create_directory "$SECRETS")" || die 'could not create or verify the protected secrets directory.'
 SECRETS_CREATED=1
-SECRETS_ID="$(sudo stat -c '%d:%i' -- "$SECRETS")"
-sudo chown root:1000 -- "$SECRETS"
-sudo chmod 0750 -- "$SECRETS"
+delivery_secret_assert_directory "$SECRETS" "$SECRETS_ID" || die 'secrets directory owner or permissions are invalid.'
 
 create_secret_file() {
-  local target="$1" identity
-  [[ "$target" == "$SECRETS/"* && ! -e "$target" && ! -L "$target" ]] || die 'secret file path collision or invalid scope.'
-  identity="$(sudo sh -eu -c '
-    path=$1
-    umask 077
-    set -C
-    : >"$path"
-    created=1
-    cleanup_created() { status=$?; if [ "$created" = 1 ]; then rm -f -- "$path"; fi; exit "$status"; }
-    trap cleanup_created EXIT
-    chown root:1000 -- "$path"
-    chmod 000 -- "$path"
-    stat -c "%d:%i" -- "$path"
-    created=0
-    trap - EXIT
-  ' sh "$target")"
+  local target="$1" identity name
+  [[ "$target" == "$SECRETS/"* ]] || die 'secret file path is outside the protected directory.'
+  name="${target#"$SECRETS"/}"
+  [[ "$name" != */ ]] || die 'secret file name is invalid.'
+  identity="$(delivery_secret_create_file "$SECRETS" "$SECRETS_ID" "$name")" ||
+    die 'secret file collision, type, owner, or permission validation failed.'
   [[ "$identity" =~ ^[0-9]+:[0-9]+$ ]] || die 'could not record the exclusive secret file identity.'
   SECRET_PATHS+=("$target")
   SECRET_IDS+=("$identity")
@@ -307,16 +290,20 @@ write_secret() {
   for index in "${!SECRET_PATHS[@]}"; do
     if [[ "${SECRET_PATHS[$index]}" == "$target" ]]; then expected_id="${SECRET_IDS[$index]}"; fi
   done
-  [[ -n "$expected_id" && -f "$target" && ! -L "$target" ]] || die 'secret file is not an exclusively created regular file.'
-  [[ "$(sudo stat -c '%d:%i' -- "$target")" == "$expected_id" ]] || die 'secret file identity changed.'
+  [[ -n "$expected_id" && "$target" == "$SECRETS/"* ]] || die 'secret file is not an exclusively created path.'
+  local name="${target#"$SECRETS"/}"
+  delivery_secret_assert_file "$SECRETS" "$SECRETS_ID" "$name" "$expected_id" 000 ||
+    die 'secret file identity, type, owner, or permissions changed.'
   IFS= read -r -s -p "$prompt: " value </dev/tty
   printf '\n' >/dev/tty
   [[ -n "$value" ]] || die 'empty credential input is refused.'
-  printf '%s' "$value" | sudo tee "$target" >/dev/null
+  if ! printf '%s' "$value" | delivery_secret_write_from_stdin "$SECRETS" "$SECRETS_ID" "$name" "$expected_id"; then
+    unset value
+    die 'secret write or post-write metadata validation failed.'
+  fi
   unset value
-  sudo chown root:1000 -- "$target"
-  sudo chmod 0440 -- "$target"
-  [[ "$(sudo stat -c '%u:%g:%a' -- "$target")" == '0:1000:440' ]] || die 'secret file owner or permissions are invalid.'
+  delivery_secret_assert_file "$SECRETS" "$SECRETS_ID" "$name" "$expected_id" 440 ||
+    die 'secret file owner or permissions are invalid.'
 }
 
 if [[ "$PROVIDER" == r2 ]]; then

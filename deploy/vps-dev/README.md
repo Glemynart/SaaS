@@ -137,7 +137,12 @@ credenciales, registros DNS, conexiones de proveedor ni cargos.
    symlink, `root:1000`, modo `0440`. Su entorno no secreto se guarda por
    separado en `runner.env`, `ubuntu`, modo `0600`. Nunca colocar valores
    secretos en el env-file, argumentos, logs, Git o chat. No usar el directorio
-   combinado de credenciales del runtime para estas pruebas.
+   combinado de credenciales del runtime para estas pruebas. El operador
+   `ubuntu` no necesita pertenecer al GID `1000`: las comprobaciones de
+   existencia, tipo, identidad, propietario, modo y la limpieza de archivos y
+   directorio protegidos se ejecutan mediante el `sudo` ya utilizado por el
+   runner. Si esas operaciones privilegiadas no están autorizadas, detenerse;
+   no ampliar grupos o permisos ni ejecutar el runner completo como root.
 4. **Contrato de ejecución:** los dos archivos
    `compose.delivery-preflight-r2.yaml` y
    `compose.delivery-preflight-oci.yaml` son Compose independientes. Cada uno
