@@ -98,10 +98,15 @@ credenciales, registros DNS, conexiones de proveedor ni cargos.
    Sustituir el compartimento por el que realmente contiene ese Approved
    Sender y validar la política con el administrador IAM antes de cambiarla.
    OCI indica que el filtro de dirección no se aplica a `ListSenders`; este
-   candidato no se ha desplegado ni probado. No conceder `manage email-family`
-   a la identidad runtime. OCI documenta además la política del principal
-   `EmailDelivery` para leer la configuración de correo; configurarla conforme
-   a la guía oficial. La identidad administrativa que crea el dominio,
+   candidato no se ha desplegado ni probado. La referencia de permisos mapea
+   `SmtpSend` a `APPROVED_SENDER_USE`, pero la guía de seguridad de OCI también
+   recomienda permisos `manage` para `approved-senders` y `suppressions` a un
+   usuario SMTP separado. Esa diferencia requiere revisión del administrador
+   IAM antes de aplicar una política más estrecha; no se cambió la política
+   actual. No conceder `manage email-family` a la identidad runtime. OCI
+   documenta además la política del principal `EmailDelivery` para leer la
+   configuración de correo; configurarla conforme a la guía oficial. La
+   identidad administrativa que crea el dominio,
    DKIM y Approved Sender debe ser separada y limitada al compartimento
    ([referencia de políticas de Email Delivery](https://docs.oracle.com/en-us/iaas/Content/Identity/policyreference/emailpolicyreference.htm)).
    Crear el Email Domain, configurar DKIM con el CNAME generado,
@@ -141,9 +146,18 @@ credenciales, registros DNS, conexiones de proveedor ni cargos.
    ARM64, sistema de archivos de solo lectura, sin capacidades, con límite de
    128 MiB y 0,20 CPU, y `restart: no`. Usar una etiqueta de proyecto única por
    intento. La imagen debe existir localmente como
-   `dusema-dev-clean-api:<SHA>`, construida desde el checkout fijado; cada
-   Compose deriva el tag del mismo `DUSEMA_PREFLIGHT_SHA` y
-   `--pull never` impide buscar una imagen remota.
+   `dusema-delivery-preflight-api:<SHA>-<RUN_ID>`, construida desde un clone
+   efímero del commit exacto; el tag incorpora el SHA completo y el ID único.
+   El clone y la imagen no usan ni retocan el checkout persistente. `--load`
+   deja la imagen solo en Docker local; no se publica. El runner elimina esa
+   etiqueta únicamente si todavía apunta al ID que construyó y no hay
+   contenedores consumidores. Antes de construir, exige el contexto `default`,
+   el driver local Docker ARM64 ya existente y ausencia de overrides de Docker o
+   Compose. Compara los IDs de los cuatro servicios saludables de la demo antes
+   y después del build y de la prueba externa. El build comparte el Docker
+   Engine y la caché BuildKit del VPS; no purga esa caché, por lo que el margen
+   de CPU, RAM y disco debe comprobarse justo antes de ejecutarlo. La ejecución
+   actual no construyó imágenes ni creó recursos.
    No cargar `compose.yaml`, `compose.demo.yaml`, `compose.external-delivery.yaml`
    ni `demo.env` al ejecutar un preflight. Compose interpola los archivos de
    forma independiente y los elementos de nivel superior no se desactivan por
@@ -160,116 +174,80 @@ credenciales, registros DNS, conexiones de proveedor ni cargos.
    `R2_CLEANUP_FAILED`, conservar la clave sintética mostrada, no volver a
    ejecutar el preflight y conciliar/eliminar solo esa clave bajo autorización.
 
-   Ejemplo para ejecutarse manualmente en el host aprobado, después de que el
-   propietario haya introducido los dos secretos de R2 por un canal seguro:
+   Procedimiento para preparar el clone aislado y ejecutar **una sola** prueba
+   después de la autorización explícita del propietario. El mismo formato de
+   RUN_ID se usa en OCI; la validación también prueba que el nombre Compose sea
+   ASCII minúsculo y válido:
 
    ```bash
    set -Eeuo pipefail
    set +x
    SHA='<SHA-40-hex-del-release-aprobado>'
    [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
-   SOURCE=/home/ubuntu/dusema-dev-clean/source
+   PROVIDER=r2
    BASE=/home/ubuntu/dusema-delivery-preflight
-   RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-   LAB="$BASE/r2-${SHA:0:12}-$RUN_ID"
-   ENV_FILE="$LAB/runner.env"
-   SECRETS="$LAB/secrets"
-   IMAGE="dusema-dev-clean-api:$SHA"
-   COMPOSE=()
-   COMPOSE_RUN_STARTED=0
-   cleanup_lab() {
-     local original_status=$? cleanup_status=0
+   BASE_CREATED=0; BASE_ID=''; LAB_CREATED=0; LAB_ID=''; SOURCE_CREATED=0; SOURCE_ID=''
+   same_directory() { [[ -d "$1" && ! -L "$1" && "$(stat -c '%d:%i' -- "$1")" == "$2" ]]; }
+   cleanup_bootstrap() {
+     local status=$?
      trap - EXIT INT TERM HUP
-     if [[ "$COMPOSE_RUN_STARTED" == 1 && ${#COMPOSE[@]} -gt 0 ]]; then
-       set +e
-       "${COMPOSE[@]}" down --remove-orphans >/dev/null
-       cleanup_status=$?
-       set -e
-       if [[ "$cleanup_status" != 0 ]]; then
-         printf '%s\n' 'Compose cleanup failed; preserve this lab and its files, then inspect only this unique project.' >&2
-         exit 1
-       fi
+     if [[ "$SOURCE_CREATED" == 1 ]] && same_directory "$SOURCE" "$SOURCE_ID"; then
+       rmdir -- "$SOURCE" 2>/dev/null || printf 'Preserving non-empty partial source: %s\n' "$SOURCE" >&2
      fi
-     if ! sudo rm -f -- "$SECRETS/r2-access-key-id" "$SECRETS/r2-secret-access-key" ||
-       ! rm -f -- "$ENV_FILE"; then
-       printf '%s\n' 'Local secret cleanup failed; preserve this lab and inspect its exact paths.' >&2
-       exit 1
+     if [[ "$LAB_CREATED" == 1 ]] && same_directory "$LAB" "$LAB_ID"; then
+       rmdir -- "$LAB" 2>/dev/null || printf 'Preserving non-empty lab: %s\n' "$LAB" >&2
      fi
-     if [[ -d "$SECRETS" ]] && ! sudo rmdir -- "$SECRETS"; then
-       printf '%s\n' 'Secret directory is not empty; preserve this lab and inspect it manually.' >&2
-       exit 1
+     if [[ "$BASE_CREATED" == 1 ]] && same_directory "$BASE" "$BASE_ID" &&
+       [[ -z "$(find "$BASE" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+       rmdir -- "$BASE" 2>/dev/null || true
      fi
-     if [[ -d "$LAB" ]] && ! rmdir "$LAB"; then
-       printf '%s\n' 'Lab directory is not empty; preserve it and inspect it manually.' >&2
-       exit 1
-     fi
-     exit "$original_status"
+     exit "$status"
    }
-   trap cleanup_lab EXIT
+   trap cleanup_bootstrap EXIT
    trap 'exit 130' INT
    trap 'exit 129' HUP
    trap 'exit 143' TERM
    [[ "$(id -un)" == ubuntu ]]
-   [[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$SHA" ]]
-   DOCKER_CONTEXT="$(docker context show)"
-   DOCKER_ENDPOINT="$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}')"
-   [[ "$DOCKER_ENDPOINT" == unix://* ]]
-   IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
-   [[ -n "$IMAGE_ID" ]]
-   [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")" == linux/arm64 ]]
-   printf 'Pinned image: %s %s\n' "$IMAGE" "$IMAGE_ID"
-   if [[ ! -e "$BASE" && ! -L "$BASE" ]]; then mkdir -m 0700 "$BASE"; fi
+   [[ -d /home/ubuntu && ! -L /home/ubuntu && "$(stat -c '%u' /home/ubuntu)" == "$(id -u)" ]]
+   if [[ ! -e "$BASE" && ! -L "$BASE" ]]; then
+     mkdir -m 0700 "$BASE"
+     BASE_CREATED=1; BASE_ID="$(stat -c '%d:%i' -- "$BASE")"
+   fi
    [[ -d "$BASE" && ! -L "$BASE" && "$(stat -c '%u:%a' "$BASE")" == "$(id -u):700" ]]
+   RUN_ID="$(date -u +%Y%m%d%H%M%S)-$$"
+   [[ "$RUN_ID" =~ ^[0-9]{14}-[0-9]+$ ]]
+   PROJECT="dusema-${PROVIDER}-preflight-${SHA:0:12}-${RUN_ID}"
+   [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ && "${PROJECT,,}" == "$PROJECT" ]]
+   LAB="$BASE/${PROVIDER}-${SHA:0:12}-${RUN_ID}"
+   SOURCE="$LAB/source"
    [[ ! -e "$LAB" && ! -L "$LAB" ]]
    mkdir -m 0700 "$LAB"
-   sudo install -d -o root -g 1000 -m 0750 "$SECRETS"
-   read -r -p 'R2 endpoint (non-secret, exact HTTPS endpoint): ' R2_ENDPOINT
-   [[ "$R2_ENDPOINT" =~ ^https://[A-Fa-f0-9]{32}(\.(eu|us|fedramp))?\.r2\.cloudflarestorage\.com$ ]]
-   cat >"$ENV_FILE" <<EOF
-   DUSEMA_PREFLIGHT_SHA=$SHA
-   DUSEMA_R2_PREFLIGHT_SECRETS_DIR=$SECRETS
-   DUSEMA_R2_ENDPOINT=$R2_ENDPOINT
-   DUSEMA_R2_BUCKET=dusema-dev-private
-   EOF
-   chmod 0600 "$ENV_FILE"
-   sudo install -o root -g 1000 -m 000 /dev/null "$SECRETS/r2-access-key-id"
-   sudo install -o root -g 1000 -m 000 /dev/null "$SECRETS/r2-secret-access-key"
-   PROJECT="dusema-r2-preflight-${SHA:0:12}-$RUN_ID"
-   printf 'LAB=%s PROJECT=%s\n' "$LAB" "$PROJECT"
-   unset DUSEMA_PREFLIGHT_SHA DUSEMA_R2_PREFLIGHT_SECRETS_DIR DUSEMA_R2_ENDPOINT DUSEMA_R2_BUCKET
-   COMPOSE=(docker compose --project-name "$PROJECT" --env-file "$ENV_FILE"
-     --file "$SOURCE/deploy/vps-dev/compose.delivery-preflight-r2.yaml")
-   "${COMPOSE[@]}" config --quiet
-   write_secret() {
-     local prompt="$1" target="$2" value
-     [[ -f "$target" && ! -L "$target" ]]
-     IFS= read -r -s -p "$prompt: " value </dev/tty
-     printf '\n' >/dev/tty
-     printf '%s' "$value" | sudo tee "$target" >/dev/null
-     unset value
-     sudo chmod 0440 "$target"
-   }
-   write_secret 'R2 access key ID' "$SECRETS/r2-access-key-id"
-   write_secret 'R2 secret access key' "$SECRETS/r2-secret-access-key"
-   COMPOSE_RUN_STARTED=1
-   set +e
-   "${COMPOSE[@]}" run --pull never --rm --no-deps delivery-preflight-r2 \
-     --r2-write --confirm-r2-bucket=dusema-dev-private
-   PREFLIGHT_STATUS=$?
-   set -e
-   [[ "$PREFLIGHT_STATUS" == 0 ]]
+   LAB_CREATED=1; LAB_ID="$(stat -c '%d:%i' -- "$LAB")"
+   [[ ! -e "$SOURCE" && ! -L "$SOURCE" ]]
+   mkdir -m 0700 "$SOURCE"
+   SOURCE_CREATED=1; SOURCE_ID="$(stat -c '%d:%i' -- "$SOURCE")"
+   git -C "$SOURCE" init --quiet
+   git -C "$SOURCE" remote add origin https://github.com/Glemynart/SaaS.git
+   git -C "$SOURCE" fetch --depth=1 origin "$SHA"
+   git -C "$SOURCE" checkout --detach FETCH_HEAD
+   [[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$SHA" ]]
+   [[ -z "$(git -C "$SOURCE" status --porcelain)" ]]
+   bash "$SOURCE/deploy/vps-dev/run-delivery-preflight-lab.sh" \
+     "$PROVIDER" "$SHA" "$RUN_ID" "$LAB" "$LAB_ID" "$SOURCE_ID"
    ```
 
-   El éxito esperado es `R2 round-trip, SHA-256 and cleanup: PASS (...)`. Ante
-   cualquier error, conservar la salida sanitizada, no reintentar y comprobar
-   primero el estado del objeto únicamente si el preflight reporta fallo de
-   limpieza. En ese caso, el proceso retira las credenciales locales al parar el
-   contenedor; cualquier borrado posterior necesita autorización separada y
-   volver a introducir el token de forma segura. No volver a ejecutar el
-   preflight. El trap registra `LAB` y `PROJECT` para inspección. Tras una
-   ejecución normal, elimina los archivos de secreto y `runner.env`; el borrado
-   no garantiza borrado físico seguro. Si `docker compose down` falla, conserva
-   el laboratorio y sus archivos para inspección dirigida.
+   El helper imprime, antes de la operación, el SHA, tag e ID de imagen y los
+   identificadores `LAB`/`PROJECT`. El resultado esperado es
+   `R2 round-trip, SHA-256 and cleanup: PASS (...)`. Ante cualquier error,
+   conservar salida sanitizada y **no reintentar**; si informa
+   `R2_CLEANUP_FAILED`, conservar la clave sintética y conciliar solo ese objeto
+   bajo autorización separada. El journal `.dusema-r2-preflight-<...>.journal`
+   permanece tras iniciar el runner, incluso si la respuesta queda incierta;
+   nunca lo borre para reintentar. El helper elimina los secretos solo después
+   de confirmar que Compose bajó el proyecto y no quedan contenedores, redes o
+   volúmenes con su label. Si no puede demostrar identidad/inode, conserva el
+   laboratorio. El código de salida no afirma eliminación física segura de
+   credenciales ni controla la caché BuildKit compartida.
 
 6. **OCI — procedimiento independiente (requiere autorización explícita para
    una única conexión/autenticación SMTP; no envía correo):** el preflight usa el
@@ -282,106 +260,17 @@ credenciales, registros DNS, conexiones de proveedor ni cargos.
    tras cualquier error/timeout; OCI puede limitar fallos de autenticación y no
    debe repetirse la conexión sin entender la causa.
 
-   ```bash
-   set -Eeuo pipefail
-   set +x
-   SHA='<SHA-40-hex-del-release-aprobado>'
-   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
-   SOURCE=/home/ubuntu/dusema-dev-clean/source
-   BASE=/home/ubuntu/dusema-delivery-preflight
-   RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-   LAB="$BASE/oci-${SHA:0:12}-$RUN_ID"
-   ENV_FILE="$LAB/runner.env"
-   SECRETS="$LAB/secrets"
-   IMAGE="dusema-dev-clean-api:$SHA"
-   COMPOSE=()
-   COMPOSE_RUN_STARTED=0
-   cleanup_lab() {
-     local original_status=$? cleanup_status=0
-     trap - EXIT INT TERM HUP
-     if [[ "$COMPOSE_RUN_STARTED" == 1 && ${#COMPOSE[@]} -gt 0 ]]; then
-       set +e
-       "${COMPOSE[@]}" down --remove-orphans >/dev/null
-       cleanup_status=$?
-       set -e
-       if [[ "$cleanup_status" != 0 ]]; then
-         printf '%s\n' 'Compose cleanup failed; preserve this lab and its files, then inspect only this unique project.' >&2
-         exit 1
-       fi
-     fi
-     if ! sudo rm -f -- "$SECRETS/oci-smtp-user" "$SECRETS/oci-smtp-password" ||
-       ! rm -f -- "$ENV_FILE"; then
-       printf '%s\n' 'Local secret cleanup failed; preserve this lab and inspect its exact paths.' >&2
-       exit 1
-     fi
-     if [[ -d "$SECRETS" ]] && ! sudo rmdir -- "$SECRETS"; then
-       printf '%s\n' 'Secret directory is not empty; preserve this lab and inspect it manually.' >&2
-       exit 1
-     fi
-     if [[ -d "$LAB" ]] && ! rmdir "$LAB"; then
-       printf '%s\n' 'Lab directory is not empty; preserve it and inspect it manually.' >&2
-       exit 1
-     fi
-     exit "$original_status"
-   }
-   trap cleanup_lab EXIT
-   trap 'exit 130' INT
-   trap 'exit 129' HUP
-   trap 'exit 143' TERM
-   [[ "$(id -un)" == ubuntu ]]
-   [[ "$(git -C "$SOURCE" rev-parse HEAD)" == "$SHA" ]]
-   DOCKER_CONTEXT="$(docker context show)"
-   DOCKER_ENDPOINT="$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}')"
-   [[ "$DOCKER_ENDPOINT" == unix://* ]]
-   IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
-   [[ -n "$IMAGE_ID" ]]
-   [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")" == linux/arm64 ]]
-   printf 'Pinned image: %s %s\n' "$IMAGE" "$IMAGE_ID"
-   if [[ ! -e "$BASE" && ! -L "$BASE" ]]; then mkdir -m 0700 "$BASE"; fi
-   [[ -d "$BASE" && ! -L "$BASE" && "$(stat -c '%u:%a' "$BASE")" == "$(id -u):700" ]]
-   [[ ! -e "$LAB" && ! -L "$LAB" ]]
-   mkdir -m 0700 "$LAB"
-   sudo install -d -o root -g 1000 -m 0750 "$SECRETS"
-   cat >"$ENV_FILE" <<EOF
-   DUSEMA_PREFLIGHT_SHA=$SHA
-   DUSEMA_OCI_PREFLIGHT_SECRETS_DIR=$SECRETS
-   DUSEMA_EXTERNAL_EMAIL_FROM=no-reply@dusema.com
-   DUSEMA_OCI_SMTP_HOST=smtp.email.sa-bogota-1.oci.oraclecloud.com
-   EOF
-   chmod 0600 "$ENV_FILE"
-   sudo install -o root -g 1000 -m 000 /dev/null "$SECRETS/oci-smtp-user"
-   sudo install -o root -g 1000 -m 000 /dev/null "$SECRETS/oci-smtp-password"
-   PROJECT="dusema-oci-preflight-${SHA:0:12}-$RUN_ID"
-   printf 'LAB=%s PROJECT=%s\n' "$LAB" "$PROJECT"
-   unset DUSEMA_PREFLIGHT_SHA DUSEMA_OCI_PREFLIGHT_SECRETS_DIR DUSEMA_EXTERNAL_EMAIL_FROM DUSEMA_OCI_SMTP_HOST
-   COMPOSE=(docker compose --project-name "$PROJECT" --env-file "$ENV_FILE"
-     --file "$SOURCE/deploy/vps-dev/compose.delivery-preflight-oci.yaml")
-   "${COMPOSE[@]}" config --quiet
-   write_secret() {
-     local prompt="$1" target="$2" value
-     [[ -f "$target" && ! -L "$target" ]]
-     IFS= read -r -s -p "$prompt: " value </dev/tty
-     printf '\n' >/dev/tty
-     printf '%s' "$value" | sudo tee "$target" >/dev/null
-     unset value
-     sudo chmod 0440 "$target"
-   }
-   write_secret 'OCI SMTP username' "$SECRETS/oci-smtp-user"
-   write_secret 'OCI SMTP password' "$SECRETS/oci-smtp-password"
-   COMPOSE_RUN_STARTED=1
-   set +e
-   "${COMPOSE[@]}" run --pull never --rm --no-deps delivery-preflight-oci \
-     --smtp-verify --confirm-smtp-connect
-   PREFLIGHT_STATUS=$?
-   set -e
-   [[ "$PREFLIGHT_STATUS" == 0 ]]
-   ```
+   Usar el mismo bootstrap independiente anterior con `PROVIDER=oci`; el helper
+   deriva un `LAB`, un `PROJECT` y un tag de imagen únicos en minúsculas, y solo
+   carga configuración/secretos OCI. No exige endpoint, bucket ni credenciales
+   R2. Para este procedimiento no enviar correo ni repetir una autenticación
+   fallida.
 
-   Al terminar, retirar solo los archivos `oci-smtp-user`,
-   `oci-smtp-password` y `runner.env` de ese laboratorio; no dejar credenciales
-   SMTP en la demo. El borrado no garantiza eliminación física segura. Ninguno
-   de estos comandos inicia el runtime externo ni modifica PostgreSQL, Web,
-   Mail Sink, volúmenes de la demo, DNS, IAM o credenciales del proveedor.
+   El helper retira solo los archivos y recursos de su propia ejecución después
+   de verificar sus identidades. No reutilizar el SHA/RUN_ID ni borrar el
+   journal después de iniciar la autenticación. Ninguno de estos comandos
+   inicia el runtime externo ni modifica PostgreSQL, Web, Mail Sink, volúmenes
+   de la demo, DNS, IAM o credenciales del proveedor.
 
 7. **Activación runtime (bloqueada para la demo persistente actual):** no ejecutar
    el comando siguiente en la demo mientras exista el bloqueo de compatibilidad
