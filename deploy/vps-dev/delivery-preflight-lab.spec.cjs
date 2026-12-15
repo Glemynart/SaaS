@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
@@ -76,6 +77,218 @@ test('R2 and OCI project identities are lowercase Compose-safe and SHA-bound', (
     assert.ok(projectName);
     assert.equal(projectName, projectName.toLowerCase());
   }
+});
+
+test('R2 and OCI runner.env values resolve secret file paths through Compose --env-file', (t) => {
+  const source = fs.readFileSync(script, 'utf8');
+  const composeAvailable = spawnSync('docker', ['compose', 'version'], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+  });
+  const canValidateCompose = !composeAvailable.error && composeAvailable.status === 0;
+
+  const tempRoot = fs.realpathSync(os.tmpdir());
+  const labRoot = fs.mkdtempSync(path.join(tempRoot, 'dusema-compose-interpolation-'));
+  try {
+    assert.equal(path.dirname(fs.realpathSync(labRoot)), tempRoot);
+    assert.match(path.basename(labRoot), /^dusema-compose-interpolation-/u);
+
+    for (const provider of ['r2', 'oci']) {
+      const secretsDir = path.join(labRoot, provider, 'secrets');
+      fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
+      const secretNames =
+        provider === 'r2'
+          ? ['r2-access-key-id', 'r2-secret-access-key']
+          : ['oci-smtp-user', 'oci-smtp-password'];
+      for (const secretName of secretNames) {
+        fs.writeFileSync(path.join(secretsDir, secretName), '', { mode: 0o000 });
+      }
+
+      const secretsVariable =
+        provider === 'r2'
+          ? 'DUSEMA_R2_PREFLIGHT_SECRETS_DIR'
+          : 'DUSEMA_OCI_PREFLIGHT_SECRETS_DIR';
+      const printfPrefix = `printf '${secretsVariable}=`;
+      const printfCommand = source
+        .split(/\r?\n/u)
+        .find((line) => line.trimStart().startsWith(printfPrefix));
+      assert.ok(printfCommand, `${provider} env generation printf must exist.`);
+
+      const runnerEnvironment = {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        USERPROFILE: process.env.USERPROFILE,
+        SystemRoot: process.env.SystemRoot,
+        SECRETS: secretsDir.replaceAll('\\', '/'),
+        R2_ENDPOINT: 'https://synthetic-account.r2.cloudflarestorage.com',
+      };
+      const generatedProviderEnvironment = spawnSync(bash, ['-c', printfCommand.trim()], {
+        encoding: 'utf8',
+        env: runnerEnvironment,
+        timeout: 5_000,
+        windowsHide: true,
+      });
+      assert.equal(generatedProviderEnvironment.status, 0, generatedProviderEnvironment.stderr);
+      const generatedVariables = Object.fromEntries(
+        generatedProviderEnvironment.stdout
+          .trimEnd()
+          .split(/\r?\n/u)
+          .map((line) => {
+            const separator = line.indexOf('=');
+            return [line.slice(0, separator), line.slice(separator + 1)];
+          }),
+      );
+      const expectedProviderVariables =
+        provider === 'r2'
+          ? {
+              DUSEMA_R2_PREFLIGHT_SECRETS_DIR: secretsDir.replaceAll('\\', '/'),
+              DUSEMA_R2_ENDPOINT: 'https://synthetic-account.r2.cloudflarestorage.com',
+              DUSEMA_R2_BUCKET: 'dusema-dev-private',
+            }
+          : {
+              DUSEMA_OCI_PREFLIGHT_SECRETS_DIR: secretsDir.replaceAll('\\', '/'),
+              DUSEMA_EXTERNAL_EMAIL_FROM: 'no-reply@dusema.com',
+              DUSEMA_OCI_SMTP_HOST: 'smtp.email.sa-bogota-1.oci.oraclecloud.com',
+            };
+      assert.deepEqual(
+        generatedVariables,
+        expectedProviderVariables,
+        `${provider} runner.env generation must supply each required, non-empty provider value.`,
+      );
+      assert.equal(
+        generatedVariables[secretsVariable],
+        secretsDir.replaceAll('\\', '/'),
+        `${provider} runner.env must include its non-empty synthetic secret directory.`,
+      );
+
+      const runnerEnvPath = path.join(labRoot, `${provider}.runner.env`);
+      const runnerEnvLines = [
+        `DUSEMA_PREFLIGHT_SHA=${sourceSha}`,
+        `DUSEMA_PREFLIGHT_IMAGE=dusema-delivery-preflight-api:synthetic-${provider}`,
+        ...generatedProviderEnvironment.stdout.trimEnd().split(/\r?\n/u),
+        '',
+      ];
+      fs.writeFileSync(runnerEnvPath, runnerEnvLines.join('\n'), { mode: 0o600 });
+      if (!canValidateCompose) {
+        assert.notEqual(
+          process.env.CI,
+          'true',
+          'CI must provide Docker Compose so actual interpolation is exercised for both providers.',
+        );
+        t.diagnostic('Docker Compose unavailable; checked generated variables for both providers only.');
+        continue;
+      }
+
+      const composePath = path.join(__dirname, `compose.delivery-preflight-${provider}.yaml`);
+      const composeEnvironment = {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        USERPROFILE: process.env.USERPROFILE,
+        SystemRoot: process.env.SystemRoot,
+        TEMP: process.env.TEMP,
+        TMP: process.env.TMP,
+      };
+
+      const composeArgs = [
+        'compose',
+        '--project-name',
+        `dusema-${provider}-interpolation-test`,
+        '--env-file',
+        runnerEnvPath,
+        '--file',
+        composePath,
+        'config',
+        '--quiet',
+      ];
+      const composeResult = spawnSync('docker', composeArgs, {
+        encoding: 'utf8',
+        env: composeEnvironment,
+        timeout: 10_000,
+        windowsHide: true,
+      });
+      assert.equal(composeResult.status, 0, `${provider}: ${composeResult.stderr}`);
+      assert.equal(composeArgs.includes('run'), false);
+      assert.equal(composeArgs.includes('up'), false);
+
+      const requiredVariables = [
+        'DUSEMA_PREFLIGHT_SHA',
+        'DUSEMA_PREFLIGHT_IMAGE',
+        ...Object.keys(expectedProviderVariables),
+      ];
+      for (const missingVariable of requiredVariables) {
+        const incompleteRunnerEnvPath = path.join(
+          labRoot,
+          `${provider}.missing-${missingVariable}.runner.env`,
+        );
+        fs.writeFileSync(
+          incompleteRunnerEnvPath,
+          runnerEnvLines.filter((line) => !line.startsWith(`${missingVariable}=`)).join('\n'),
+          { mode: 0o600 },
+        );
+        const incompleteComposeResult = spawnSync(
+          'docker',
+          composeArgs.map((argument) =>
+            argument === runnerEnvPath ? incompleteRunnerEnvPath : argument,
+          ),
+          { encoding: 'utf8', env: composeEnvironment, timeout: 10_000, windowsHide: true },
+        );
+        assert.notEqual(
+          incompleteComposeResult.status,
+          0,
+          `${provider} Compose config must reject missing ${missingVariable}.`,
+        );
+
+        const emptyRunnerEnvPath = path.join(
+          labRoot,
+          `${provider}.empty-${missingVariable}.runner.env`,
+        );
+        fs.writeFileSync(
+          emptyRunnerEnvPath,
+          runnerEnvLines.map((line) => (line.startsWith(`${missingVariable}=`) ? `${missingVariable}=` : line)).join('\n'),
+          { mode: 0o600 },
+        );
+        const emptyComposeResult = spawnSync(
+          'docker',
+          composeArgs.map((argument) =>
+            argument === runnerEnvPath ? emptyRunnerEnvPath : argument,
+          ),
+          { encoding: 'utf8', env: composeEnvironment, timeout: 10_000, windowsHide: true },
+        );
+        assert.notEqual(
+          emptyComposeResult.status,
+          0,
+          `${provider} Compose config must reject empty ${missingVariable}.`,
+        );
+      }
+    }
+  } finally {
+    const resolvedLabRoot = fs.realpathSync(labRoot);
+    assert.equal(path.dirname(resolvedLabRoot), tempRoot);
+    assert.match(path.basename(resolvedLabRoot), /^dusema-compose-interpolation-/u);
+    fs.rmSync(resolvedLabRoot, { recursive: true, force: true });
+  }
+});
+
+test('Compose configuration is checked before prompting for provider credentials and again before run', () => {
+  const source = fs.readFileSync(script, 'utf8');
+  const secretFilesCreated = source.indexOf('for secret_name in "${SECRET_NAMES[@]}"; do create_secret_file');
+  const composeValidations = [...source.matchAll(/"\$\{COMPOSE\[@\]\}" config --quiet/gu)].map(
+    (match) => match.index,
+  );
+  const credentialPrompts = [
+    source.indexOf("write_secret 'R2 access key ID'"),
+    source.indexOf("write_secret 'OCI SMTP username'"),
+  ];
+  const credentialsRemovedFromEnvironment = source.lastIndexOf(
+    'unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES',
+  );
+
+  assert.ok(secretFilesCreated >= 0);
+  assert.equal(composeValidations.length, 2, 'Keep one pre-prompt and one final Compose validation.');
+  assert.ok(composeValidations[0] > secretFilesCreated);
+  assert.ok(credentialPrompts.every((offset) => offset > composeValidations[0]));
+  assert.ok(composeValidations[1] > credentialsRemovedFromEnvironment);
 });
 
 test('identifier validation rejects the old uppercase timestamp shape and invalid SHAs', () => {
