@@ -50,7 +50,7 @@ delivery_secret_create_directory() {
     chmod 0750 -- "$path"
     metadata=$(stat -c "%d:%i:%F:%u:%g:%a" -- "$path")
     [ "$metadata" = "$created_id:directory:0:1000:750" ]
-    printf '%s\n' "$created_id"
+    printf "%s\n" "$created_id"
     created=0
     trap - EXIT
   ' sh "$directory")" || return 1
@@ -93,7 +93,7 @@ delivery_secret_create_file() {
     chmod 000 -- "$path"
     metadata=$(stat -c "%d:%i:%F:%u:%g:%a" -- "$path")
     [ "$metadata" = "$created_id:regular empty file:0:1000:0" ]
-    printf '%s\n' "$created_id"
+    printf "%s\n" "$created_id"
     created=0
     trap - EXIT
   ' sh "$directory" "$directory_id" "$name")" || return 1
