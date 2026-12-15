@@ -19,10 +19,50 @@ validate_identifiers() {
   [[ "${project,,}" == "$project" ]] || return 1
 }
 
+normalize_arm64_architecture() {
+  case "$1" in
+    aarch64|arm64) printf 'arm64\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+is_linux_arm64() {
+  local os="$1" architecture="$2" normalized_architecture
+  [[ "$os" == Linux || "$os" == linux ]] || return 1
+  normalized_architecture="$(normalize_arm64_architecture "$architecture")" || return 1
+  [[ "$normalized_architecture" == arm64 ]]
+}
+
+is_docker_linux_arm64() {
+  local platform="$1" os architecture
+  [[ "$platform" == */* && "${platform#*/}" != */* ]] || return 1
+  os="${platform%%/*}"
+  architecture="${platform#*/}"
+  is_linux_arm64 "$os" "$architecture"
+}
+
+builder_supports_linux_arm64() {
+  grep -Eq '^Platforms:.*([[:space:],])linux/arm64\*?([,[:space:]]|$)' <<<"$1"
+}
+
+image_is_linux_arm64() {
+  [[ "$1/$2" == linux/arm64 ]]
+}
+
 if [[ "${1:-}" == --validate-identifiers ]]; then
   [[ "$#" == 4 ]] || die 'identifier validation expects provider, source SHA, and run ID.'
   validate_identifiers "$2" "$3" "$4" || die 'provider, source SHA, run ID, or generated project name is invalid.'
   printf 'IDENTIFIERS_OK project=dusema-%s-preflight-%s-%s\n' "$2" "${3:0:12}" "$4"
+  exit 0
+fi
+
+if [[ "${1:-}" == --validate-platform-contract ]]; then
+  [[ "$#" == 8 ]] || die 'platform validation expects host OS/architecture, Docker OS/architecture, builder details, and image OS/architecture.'
+  is_linux_arm64 "$2" "$3" || die 'host is not Linux ARM64.'
+  is_docker_linux_arm64 "$4/$5" || die 'Docker engine is not Linux ARM64.'
+  builder_supports_linux_arm64 "$6" || die 'BuildKit does not advertise linux/arm64.'
+  image_is_linux_arm64 "$7" "$8" || die 'image is not linux/arm64.'
+  printf '%s\n' 'PLATFORM_CONTRACT_OK'
   exit 0
 fi
 
@@ -219,8 +259,9 @@ CLAIM_CREATED=1
 CLAIM_ID="$(directory_identity "$JOURNAL")"
 chmod 0600 -- "$JOURNAL"
 
-[[ "$(uname -m)" == aarch64 ]] || die 'host architecture is not ARM64.'
-[[ "$(docker info --format '{{.OSType}}/{{.Architecture}}')" == linux/arm64 ]] || die 'Docker engine is not linux/arm64.'
+is_linux_arm64 "$(uname -s)" "$(uname -m)" || die 'host is not Linux ARM64.'
+DOCKER_PLATFORM="$(docker info --format '{{.OSType}}/{{.Architecture}}')" || die 'could not inspect Docker engine platform.'
+is_docker_linux_arm64 "$DOCKER_PLATFORM" || die 'Docker engine is not Linux ARM64.'
 DOCKER_CONTEXT="$(docker context show)"
 [[ "$DOCKER_CONTEXT" == default ]] || die 'Docker context is not the previously verified default context.'
 DOCKER_ENDPOINT="$(docker context inspect "$DOCKER_CONTEXT" --format '{{.Endpoints.docker.Host}}')"
@@ -230,7 +271,7 @@ docker buildx version
 BUILDER_INFO="$(docker buildx inspect)"
 grep -Eq '^Name:[[:space:]]+default$' <<<"$BUILDER_INFO" || die 'active Buildx builder is not the existing default builder.'
 grep -Eq '^Driver:[[:space:]]+docker$' <<<"$BUILDER_INFO" || die 'active Buildx builder is not the local Docker driver.'
-grep -Eq '^Platforms:.*linux/arm64' <<<"$BUILDER_INFO" || die 'existing default builder does not advertise linux/arm64.'
+builder_supports_linux_arm64 "$BUILDER_INFO" || die 'existing default builder does not advertise linux/arm64.'
 if project_resource_state; then
   die 'generated Compose project already has resources; refusing to build or touch them.'
 else
@@ -256,7 +297,8 @@ docker buildx build --pull=false --platform linux/arm64 --load \
 IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
 [[ -n "$IMAGE_ID" ]] || die 'built image identity is unavailable.'
 IMAGE_CREATED=1
-[[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")" == linux/arm64 ]] || die 'built image is not linux/arm64.'
+IMAGE_PLATFORM="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$IMAGE")" || die 'could not inspect the built image platform.'
+image_is_linux_arm64 "${IMAGE_PLATFORM%%/*}" "${IMAGE_PLATFORM#*/}" || die 'built image is not linux/arm64.'
 [[ "$(docker image inspect --format '{{index .Config.Labels "com.dusema.source-sha"}}' "$IMAGE")" == "$SHA" ]] ||
   die 'built image source SHA label does not match.'
 [[ "$(healthy_demo_ids)" == "$DEMO_BASELINE_IDS" ]] || die 'persistent Dusema demo health changed during the image build.'

@@ -163,6 +163,15 @@ credenciales, registros DNS, conexiones de proveedor ni cargos.
    Engine y la caché BuildKit del VPS; no purga esa caché, por lo que el margen
    de CPU, RAM y disco debe comprobarse justo antes de ejecutarlo. La ejecución
    actual no construyó imágenes ni creó recursos.
+   El runner acepta exclusivamente `aarch64` y `arm64` como alias conocidos de
+   ARM64 en `docker info`; exige Linux en host y motor, BuildKit con
+   `linux/arm64` y una imagen final `linux/arm64`. No normaliza arquitecturas
+   desconocidas ni omite las comprobaciones de contexto, socket o aislamiento.
+   La tentativa histórica del SHA `8f8c217105146676a91d7f0ac2c023a0e1420d90`
+   se detuvo antes del build porque el motor reportó `linux/aarch64` y el runner
+   comparaba literalmente con `linux/arm64`. Host y motor eran ARM64; fue una
+   discrepancia de representación, no una incompatibilidad del engine. No se
+   construyó imagen, no se introdujeron secretos ni se contactó R2.
    No cargar `compose.yaml`, `compose.demo.yaml`, `compose.external-delivery.yaml`
    ni `demo.env` al ejecutar un preflight. Compose interpola los archivos de
    forma independiente y los elementos de nivel superior no se desactivan por
@@ -185,6 +194,7 @@ credenciales, registros DNS, conexiones de proveedor ni cargos.
    ASCII minúsculo y válido:
 
    ```bash
+   (
    set -Eeuo pipefail
    set +x
    SHA='<SHA-40-hex-del-release-aprobado>'
@@ -239,7 +249,15 @@ credenciales, registros DNS, conexiones de proveedor ni cargos.
    [[ -z "$(git -C "$SOURCE" status --porcelain)" ]]
    bash "$SOURCE/deploy/vps-dev/run-delivery-preflight-lab.sh" \
      "$PROVIDER" "$SHA" "$RUN_ID" "$LAB" "$LAB_ID" "$SOURCE_ID"
+   )
    ```
+
+   El bloque se ejecuta dentro de un proceso Bash hijo: sus opciones, traps y
+   `exit` quedan confinados al subshell. Si el runner falla, su código de salida
+   vuelve al prompt y no debe cerrar ni cambiar las opciones del shell SSH padre.
+   Esto aísla el bootstrap; no afirma corregir un defecto interno de Bash. El
+   `pop_var_context` reportado no se reprodujo localmente y no se atribuye a una
+   causa interna concreta.
 
    El helper imprime, antes de la operación, el SHA, tag e ID de imagen y los
    identificadores `LAB`/`PROJECT`. El resultado esperado es

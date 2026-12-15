@@ -25,6 +25,42 @@ function runIdentifierValidation(provider, sha = sourceSha, candidateRunId = run
   });
 }
 
+function runPlatformValidation({
+  hostOs = 'Linux',
+  hostArch = 'aarch64',
+  dockerOs = 'linux',
+  dockerArch = 'aarch64',
+  builderInfo = 'Name: default\nPlatforms: linux/arm64, linux/amd64\n',
+  imageOs = 'linux',
+  imageArch = 'arm64',
+} = {}) {
+  return spawnSync(
+    bash,
+    [
+      script,
+      '--validate-platform-contract',
+      hostOs,
+      hostArch,
+      dockerOs,
+      dockerArch,
+      builderInfo,
+      imageOs,
+      imageArch,
+    ],
+    { encoding: 'utf8', timeout: 5_000, windowsHide: true },
+  );
+}
+
+function extractBootstrapBlock() {
+  const headingOffset = readme.indexOf('Procedimiento para preparar el clone aislado');
+  const openingFence = readme.indexOf('```bash', headingOffset);
+  const blockStart = openingFence + '```bash'.length;
+  const closingFence = readme.indexOf('```', blockStart);
+  return headingOffset >= 0 && openingFence >= 0 && closingFence >= 0
+    ? readme.slice(blockStart, closingFence).replace(/^\r?\n/u, '')
+    : undefined;
+}
+
 test('R2 and OCI project identities are lowercase Compose-safe and SHA-bound', () => {
   for (const provider of ['r2', 'oci']) {
     const result = runIdentifierValidation(provider);
@@ -46,6 +82,63 @@ test('identifier validation rejects the old uppercase timestamp shape and invali
   assert.notEqual(runIdentifierValidation('r2', sourceSha, '20261214T235959Z-12345').status, 0);
   assert.notEqual(runIdentifierValidation('oci', sourceSha.toUpperCase()).status, 0);
   assert.notEqual(runIdentifierValidation('unknown').status, 0);
+});
+
+test('Linux ARM64 host and Docker aliases aarch64 and arm64 are accepted', () => {
+  for (const [hostArch, dockerArch] of [
+    ['aarch64', 'aarch64'],
+    ['arm64', 'arm64'],
+    ['aarch64', 'arm64'],
+    ['arm64', 'aarch64'],
+  ]) {
+    const result = runPlatformValidation({ hostArch, dockerArch });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'PLATFORM_CONTRACT_OK\n');
+  }
+  const builderMarkedNative = runPlatformValidation({
+    builderInfo: 'Name: default\nPlatforms: linux/arm64*, linux/amd64\n',
+  });
+  assert.equal(builderMarkedNative.status, 0, builderMarkedNative.stderr);
+});
+
+test('platform contract rejects non-Linux, x86, unknown, and non-ARM64 builder/image values', () => {
+  const rejected = [
+    { hostOs: 'Darwin' },
+    { hostArch: 'amd64' },
+    { hostArch: 'armv8l' },
+    { dockerOs: 'windows' },
+    { dockerArch: 'amd64' },
+    { dockerArch: 'unknown-arch' },
+    { builderInfo: 'Name: default\nPlatforms: linux/amd64, linux/386\n' },
+    { builderInfo: 'Name: default\nPlatforms: linux/arm64v8\n' },
+    { imageOs: 'windows' },
+    { imageArch: 'amd64' },
+    { imageArch: 'aarch64' },
+  ];
+
+  for (const input of rejected) {
+    const result = runPlatformValidation(input);
+    assert.notEqual(result.status, 0, JSON.stringify(input));
+    assert.match(result.stderr, /Delivery preflight refused:/u);
+  }
+});
+
+test('platform preconditions are validated before build, credentials, or provider Compose execution', () => {
+  const source = fs.readFileSync(script, 'utf8');
+  const validation = source.indexOf('--validate-platform-contract');
+  const runnerArguments = source.indexOf('[[ "$#" == 6 ]]');
+  const hostGuard = source.indexOf('is_linux_arm64 "$(uname -s)"');
+  const builderGuard = source.indexOf('builder_supports_linux_arm64 "$BUILDER_INFO"');
+  const build = source.indexOf('docker buildx build');
+  const firstSecretPrompt = source.indexOf('read -r -s -p');
+  const providerCompose = source.indexOf('"${COMPOSE[@]}" run --pull never');
+
+  assert.ok(validation >= 0 && validation < runnerArguments);
+  assert.ok(hostGuard < builderGuard && builderGuard < build);
+  assert.ok(build < firstSecretPrompt && firstSecretPrompt < providerCompose);
+  const failedPrecondition = runPlatformValidation({ dockerArch: 'amd64' });
+  assert.notEqual(failedPrecondition.status, 0);
+  assert.doesNotMatch(failedPrecondition.stdout, /ATTEMPT_STARTED|R2|SMTP/u);
 });
 
 test('the runner shell script parses without invoking Docker or a provider', () => {
@@ -108,15 +201,10 @@ test('runbook bootstraps source in the unique lab and never depends on the persi
 });
 
 test('R2 bootstrap commands are valid Bash and carry the created directory identities', () => {
-  const headingOffset = readme.indexOf('Procedimiento para preparar el clone aislado');
-  const openingFence = readme.indexOf('```bash', headingOffset);
-  const blockStart = openingFence + '```bash'.length;
-  const closingFence = readme.indexOf('```', blockStart);
-  const block =
-    headingOffset >= 0 && openingFence >= 0 && closingFence >= 0
-      ? readme.slice(blockStart, closingFence).replace(/^\r?\n/u, '')
-      : undefined;
+  const block = extractBootstrapBlock();
   assert.ok(block, 'R2 bootstrap code block must be present.');
+  assert.match(block, /^\s*\(\s*set -Eeuo pipefail/u);
+  assert.match(block, /\n\s*\)\s*$/u);
   assert.match(block, /BASE_CREATED=0/u);
   assert.match(block, /LAB_ID="\$\(stat -c '%d:%i' -- "\$LAB"\)"/u);
   assert.match(block, /SOURCE_ID="\$\(stat -c '%d:%i' -- "\$SOURCE"\)"/u);
@@ -127,6 +215,82 @@ test('R2 bootstrap commands are valid Bash and carry the created directory ident
     windowsHide: true,
   });
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('bootstrap failure is isolated: parent shell survives and owned empty paths are cleaned', () => {
+  const block = extractBootstrapBlock();
+  assert.ok(block, 'R2 bootstrap code block must be present.');
+  const isolatedBlock = block
+    .replace("SHA='<SHA-40-hex-del-release-aprobado>'", `SHA='${sourceSha}'`)
+    .replace(
+      'BASE=/home/ubuntu/dusema-delivery-preflight',
+      'BASE="$TEST_ROOT/dusema-delivery-preflight"',
+    )
+    .replaceAll('/home/ubuntu', '$TEST_HOME');
+  assert.notEqual(isolatedBlock, block, 'test harness must replace the live paths and sample SHA.');
+
+  const harness = `
+set +e
+TEST_ROOT="$(mktemp -d)" || exit 90
+TEST_HOME="$TEST_ROOT/operator-home"
+mkdir() {
+  if [[ "$1" == -m ]]; then command mkdir -- "$3"; else command mkdir "$@"; fi
+}
+mkdir -m 0700 "$TEST_HOME" || exit 91
+EXPECTED_SHA='${sourceSha}'
+PARENT_FLAGS="$-"
+PARENT_PIPEFAIL="$(set -o | awk '$1 == "pipefail" {print $2}')"
+id() {
+  case "$1" in
+    -un) printf 'ubuntu\\n' ;;
+    -u|-g) printf '1001\\n' ;;
+    *) return 2 ;;
+  esac
+}
+stat() {
+  local format="$2" target="\${@: -1}"
+  case "$format" in
+    %u) printf '1001\\n' ;;
+    %u:%a) printf '1001:700\\n' ;;
+    %d:%i)
+      case "$target" in
+        "$TEST_ROOT/dusema-delivery-preflight") printf '1:101\\n' ;;
+        "$BASE") printf '1:101\\n' ;;
+        "$LAB") printf '1:102\\n' ;;
+        "$SOURCE") printf '1:103\\n' ;;
+        *) return 1 ;;
+      esac ;;
+    *) return 2 ;;
+  esac
+}
+date() { printf '20261215000000\\n'; }
+git() {
+  case "$*" in
+    *' rev-parse HEAD') printf '%s\\n' "$EXPECTED_SHA" ;;
+    *' status --porcelain') return 0 ;;
+    *) return 0 ;;
+  esac
+}
+bash() { printf 'MOCK_RUNNER_FAILED_BEFORE_BUILD\\n'; return 23; }
+${isolatedBlock}
+status=$?
+[[ "$status" == 23 ]] || { printf 'unexpected child status=%s\\n' "$status" >&2; exit 92; }
+[[ "$-" == "$PARENT_FLAGS" ]] || { printf '%s\\n' 'parent shell options changed' >&2; exit 95; }
+[[ "$(set -o | awk '$1 == "pipefail" {print $2}')" == "$PARENT_PIPEFAIL" ]] || { printf '%s\\n' 'parent pipefail option changed' >&2; exit 96; }
+[[ -d "$TEST_ROOT" ]] || exit 93
+[[ ! -e "$TEST_ROOT/dusema-delivery-preflight" ]] || { printf '%s\\n' 'owned bootstrap paths were not cleaned' >&2; exit 94; }
+printf 'PARENT_SHELL_ALIVE status=%s options-preserved=1\\n' "$status"
+rmdir -- "$TEST_HOME"
+rmdir -- "$TEST_ROOT"
+`;
+  const result = spawnSync(bash, ['-c', harness], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+  });
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  assert.match(result.stdout, /MOCK_RUNNER_FAILED_BEFORE_BUILD/u);
+  assert.match(result.stdout, /PARENT_SHELL_ALIVE status=23/u);
 });
 
 test('the runner scopes cleanup to recorded identities and preserves attempted journals', () => {
@@ -153,4 +317,14 @@ test('the runner scopes cleanup to recorded identities and preserves attempted j
   assert.doesNotMatch(source, /docker compose[^\n]*--remove-orphans/u);
   assert.doesNotMatch(source, /docker system prune|docker volume prune/u);
   assert.match(source, /COMPOSE_RUN_STARTED" != 1/u);
+  const journalWrite = source.indexOf("printf 'ATTEMPT_STARTED_UTC=%s\\nIMAGE_ID=%s\\n'");
+  const attemptFlag = source.indexOf('COMPOSE_RUN_STARTED=1', journalWrite);
+  const providerRequest = source.indexOf('"${COMPOSE[@]}" run --pull never', attemptFlag);
+  assert.ok(journalWrite >= 0 && attemptFlag > journalWrite && providerRequest > attemptFlag);
+  const journalRemoval = source.indexOf('rm -- "$JOURNAL"');
+  assert.ok(journalRemoval >= 0 && journalRemoval < journalWrite);
+  assert.match(
+    source,
+    /if \[\[ "\$cleanup_failed" == 0 && "\$COMPOSE_RUN_STARTED" != 1 \]\]; then[\s\S]*?rm -- "\$JOURNAL"/u,
+  );
 });
