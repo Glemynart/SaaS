@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {
+    "deploymentEnabled": {
+      "codex/delivery-preflight-arch-bootstrap-fix-20261215": false
+    }
+  }
+}
