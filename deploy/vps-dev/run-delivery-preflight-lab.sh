@@ -375,13 +375,26 @@ ENV_ID="$(directory_identity "$ENV_FILE")"
   if [[ "$PROVIDER" == r2 ]]; then
     printf 'DUSEMA_R2_PREFLIGHT_SECRETS_DIR=%s\nDUSEMA_R2_ENDPOINT=%s\nDUSEMA_R2_BUCKET=dusema-dev-private\n' "$SECRETS" "$R2_ENDPOINT"
   else
-    printf 'DUSEMA_OCI_PREFLIGHT_SECRETS_DIR=%s\nDUSEMA_EXTERNAL_EMAIL_FROM=no-reply@dusema.com\nDUSEMA_OCI_SMTP_HOST=smtp.email.sa-bogota-1.oci.oraclecloud.com\n'
+    printf 'DUSEMA_OCI_PREFLIGHT_SECRETS_DIR=%s\nDUSEMA_EXTERNAL_EMAIL_FROM=no-reply@dusema.com\nDUSEMA_OCI_SMTP_HOST=smtp.email.sa-bogota-1.oci.oraclecloud.com\n' "$SECRETS"
   fi
 } >> "$ENV_FILE"
 chmod 0600 -- "$ENV_FILE"
 [[ "$(stat -c '%u:%a' -- "$ENV_FILE")" == "$(id -u):600" ]] || die 'runner.env owner or permissions are invalid.'
 
 for secret_name in "${SECRET_NAMES[@]}"; do create_secret_file "$SECRETS/$secret_name"; done
+
+# Check interpolation with protected empty secret files before requesting credentials.
+COMPOSE=(docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" --file "$COMPOSE_YAML")
+if ! (
+  unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES \
+    DUSEMA_PREFLIGHT_SHA DUSEMA_PREFLIGHT_IMAGE \
+    DUSEMA_R2_PREFLIGHT_SECRETS_DIR DUSEMA_R2_ENDPOINT DUSEMA_R2_BUCKET \
+    DUSEMA_OCI_PREFLIGHT_SECRETS_DIR DUSEMA_EXTERNAL_EMAIL_FROM DUSEMA_OCI_SMTP_HOST
+  "${COMPOSE[@]}" config --quiet
+); then
+  die 'Compose configuration validation failed before credential entry.'
+fi
+
 if [[ "$PROVIDER" == r2 ]]; then
   write_secret 'R2 access key ID' "$SECRETS/r2-access-key-id"
   write_secret 'R2 secret access key' "$SECRETS/r2-secret-access-key"
@@ -394,7 +407,6 @@ unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES \
   DUSEMA_PREFLIGHT_SHA DUSEMA_PREFLIGHT_IMAGE \
   DUSEMA_R2_PREFLIGHT_SECRETS_DIR DUSEMA_R2_ENDPOINT DUSEMA_R2_BUCKET \
   DUSEMA_OCI_PREFLIGHT_SECRETS_DIR DUSEMA_EXTERNAL_EMAIL_FROM DUSEMA_OCI_SMTP_HOST
-COMPOSE=(docker compose --project-name "$PROJECT" --env-file "$ENV_FILE" --file "$COMPOSE_YAML")
 "${COMPOSE[@]}" config --quiet
 if project_resource_state; then
   die 'Compose project resources appeared before start; preserving the collision.'
