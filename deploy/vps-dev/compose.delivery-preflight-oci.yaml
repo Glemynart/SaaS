@@ -6,7 +6,7 @@ x-delivery-preflight-bounded-logs: &delivery_preflight_bounded_logs
 
 services:
   delivery-preflight-oci:
-    image: dusema-dev-clean-api:${DUSEMA_PREFLIGHT_SHA:?Set the exact 40-character source SHA}
+    image: ${DUSEMA_PREFLIGHT_IMAGE:?Set the unique image built from the exact source SHA}
     platform: linux/arm64
     user: '1000:1000'
     entrypoint: ['node', 'apps/api/dist/src/ops/delivery-preflight-cli.js']

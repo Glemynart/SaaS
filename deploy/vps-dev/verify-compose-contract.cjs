@@ -307,14 +307,7 @@ function assertExternalDeliveryContract(model, secretDirectory) {
 
 function assertStandaloneDeliveryPreflight(
   model,
-  {
-    provider,
-    serviceName,
-    expectedSecrets,
-    secretDirectory,
-    sourceSha,
-    image,
-  },
+  { provider, serviceName, expectedSecrets, secretDirectory, sourceSha, image },
 ) {
   const service = model.services?.[serviceName];
   const network = model.networks?.external_egress;
@@ -356,7 +349,9 @@ function assertStandaloneDeliveryPreflight(
   assert(
     service.image === image &&
       /^[0-9a-f]{40}$/u.test(sourceSha) &&
-      image === `dusema-dev-clean-api:${sourceSha}` &&
+      new RegExp(`^dusema-delivery-preflight-api:${sourceSha}-[0-9]{14}-[0-9]+$`, 'u').test(
+        image,
+      ) &&
       service.platform === 'linux/arm64' &&
       service.user === '1000:1000',
     `${serviceName} image, source SHA, platform, or user identity is invalid.`,
@@ -421,7 +416,9 @@ function assertStandaloneDeliveryPreflight(
   );
   assert(
     secretSources(service).join(',') === [...expectedSecrets].sort().join(',') &&
-      Object.keys(model.secrets ?? {}).sort().join(',') === [...expectedSecrets].sort().join(','),
+      Object.keys(model.secrets ?? {})
+        .sort()
+        .join(',') === [...expectedSecrets].sort().join(','),
     `${serviceName} Compose file must declare only its own two credential files.`,
   );
   assert(
@@ -842,6 +839,7 @@ try {
   const r2PreflightEnv = path.join(temporaryRoot, 'r2-preflight.env');
   writeEnv(r2PreflightEnv, {
     DUSEMA_PREFLIGHT_SHA: sha,
+    DUSEMA_PREFLIGHT_IMAGE: `dusema-delivery-preflight-api:${sha}-20261214235959-12345`,
     DUSEMA_R2_PREFLIGHT_SECRETS_DIR: r2PreflightSecrets,
     DUSEMA_R2_ENDPOINT: `https://${'a'.repeat(32)}.r2.cloudflarestorage.com`,
     DUSEMA_R2_BUCKET: 'dusema-contract-r2-bucket',
@@ -850,6 +848,7 @@ try {
   const ociPreflightEnv = path.join(temporaryRoot, 'oci-preflight.env');
   writeEnv(ociPreflightEnv, {
     DUSEMA_PREFLIGHT_SHA: sha,
+    DUSEMA_PREFLIGHT_IMAGE: `dusema-delivery-preflight-api:${sha}-20261214235959-12345`,
     DUSEMA_OCI_PREFLIGHT_SECRETS_DIR: ociPreflightSecrets,
     DUSEMA_EXTERNAL_EMAIL_FROM: 'no-reply@example.test',
     DUSEMA_OCI_SMTP_HOST: 'smtp.email.sa-bogota-1.oci.oraclecloud.com',
@@ -888,16 +887,12 @@ try {
     [],
     [externalDeliveryEnv],
   );
-  const r2Preflight = config(
-    'dusema-contract-preflight-r2',
-    r2PreflightEnv,
-    [path.join(__dirname, 'compose.delivery-preflight-r2.yaml')],
-  );
-  const ociPreflight = config(
-    'dusema-contract-preflight-oci',
-    ociPreflightEnv,
-    [path.join(__dirname, 'compose.delivery-preflight-oci.yaml')],
-  );
+  const r2Preflight = config('dusema-contract-preflight-r2', r2PreflightEnv, [
+    path.join(__dirname, 'compose.delivery-preflight-r2.yaml'),
+  ]);
+  const ociPreflight = config('dusema-contract-preflight-oci', ociPreflightEnv, [
+    path.join(__dirname, 'compose.delivery-preflight-oci.yaml'),
+  ]);
 
   assertAllNetworksInternal(demo, 'Persistent demo');
   assertAllNetworksInternal(demoAllProfiles, 'Persistent demo with validation services modeled');
