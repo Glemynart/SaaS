@@ -7,6 +7,8 @@ const path = require('node:path');
 const test = require('node:test');
 
 const script = path.join(__dirname, 'run-delivery-preflight-lab.sh');
+const secretOps = path.join(__dirname, 'delivery-preflight-secret-ops.sh');
+const secretOpsIntegration = path.join(__dirname, 'delivery-preflight-secret-ops.integration.sh');
 const readme = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8');
 const bash =
   process.platform === 'win32'
@@ -53,6 +55,46 @@ test('the runner shell script parses without invoking Docker or a provider', () 
     windowsHide: true,
   });
   assert.equal(result.status, 0, result.stderr);
+});
+
+test('protected secret operations use sudo for metadata, writes, and identity-scoped cleanup', () => {
+  const source = fs.readFileSync(script, 'utf8');
+  const secretSource = fs.readFileSync(secretOps, 'utf8');
+  const cleanup = source.slice(
+    source.indexOf('cleanup_lab()'),
+    source.indexOf('\ntrap cleanup_lab EXIT'),
+  );
+  const secretFunctions = source.slice(
+    source.indexOf('create_secret_file()'),
+    source.indexOf('if [[ "$PROVIDER" == r2 ]]'),
+  );
+
+  assert.match(source, /source "\$SOURCE\/deploy\/vps-dev\/delivery-preflight-secret-ops\.sh"/u);
+  assert.match(source, /delivery_secret_create_directory "\$SECRETS"/u);
+  assert.match(source, /delivery_secret_assert_absent "\$SECRETS"/u);
+  assert.match(secretFunctions, /delivery_secret_create_file "\$SECRETS" "\$SECRETS_ID"/u);
+  assert.match(secretFunctions, /delivery_secret_assert_file/u);
+  assert.match(secretFunctions, /delivery_secret_write_from_stdin/u);
+  assert.doesNotMatch(secretFunctions, /-f "\$target"|-L "\$target"|! -e "\$target"/u);
+  assert.match(cleanup, /delivery_secret_remove_file/u);
+  assert.match(cleanup, /delivery_secret_remove_directory/u);
+  assert.doesNotMatch(
+    cleanup,
+    /\[\[ -[fd] "\$secret_path"|\[\[ -d "\$SECRETS"|sudo test -e "\$secret_path"/u,
+  );
+  assert.match(secretSource, /sudo stat -c '%d:%i:%F:%u:%g:%a'/u);
+  assert.match(secretSource, /chmod 0750 -- "\$path"/u);
+  assert.match(secretSource, /chmod 000 -- "\$path"/u);
+  assert.match(secretSource, /chmod 0440 -- "\$path"/u);
+  assert.match(secretSource, /rmdir -- "\$path"/u);
+
+  const integration = fs.readFileSync(secretOpsIntegration, 'utf8');
+  assert.match(integration, /id -u\)" == 1001 && "\$\(id -g\)" == 1001/u);
+  assert.match(integration, /GID 1000/u);
+  assert.match(integration, /delivery_secret_create_file/u);
+  assert.match(integration, /delivery_secret_write_from_stdin/u);
+  assert.match(integration, /delivery_secret_remove_file/u);
+  assert.match(integration, /delivery_secret_remove_directory/u);
 });
 
 test('runbook bootstraps source in the unique lab and never depends on the persistent checkout', () => {
